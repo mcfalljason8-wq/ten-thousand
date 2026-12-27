@@ -96,6 +96,7 @@ public class GameView extends View {
 
     /** Queue something for the game's next frame. May come from any thread. */
     void event(String line) {
+        if (BuildConfig.DEBUG && !line.startsWith("move")) Log.d("TenThousand", "event " + line);
         synchronized (events) {
             events.append(line).append('\n');
         }

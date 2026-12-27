@@ -64,8 +64,8 @@ def wait(check, what, seconds=40):
             return found, labels
         rest(.2)
     shot("stuck")
-    print(sorted(labels), adb("logcat", "-d", "-t", "60", "*:S", "AndroidRuntime:E", "TenThousand:V", "python.stderr:V", "WindowManager:I"),
-          adb("shell", "dumpsys", "window", "windows")[-1500:])
+    print(sorted(labels), adb("logcat", "-d", "-t", "60", "*:S", "AndroidRuntime:E", "TenThousand:V", "python.stderr:V"),
+          re.findall("mCurrentFocus.*|mFocusedApp.*", adb("shell", "dumpsys", "window")))
     raise SystemExit(f"never saw {what}")
 
 
@@ -165,6 +165,7 @@ def update_itself(apk):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")     # of other programs
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     adb("shell", "run-as", APP, "sh", "-c", "'mkdir -p files; touch files/watch'")
