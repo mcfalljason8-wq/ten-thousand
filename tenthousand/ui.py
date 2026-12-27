@@ -161,6 +161,27 @@ class UI:
                 return True
         return False
 
+    def typing(self, text, limit):
+        """The text after this frame's typing."""
+        for ch in self.typed:
+            if ch.isprintable() and len(text) < limit:
+                text += ch
+        return text[:-1] if self.take((pygame.K_BACKSPACE,)) else text
+
+    def field(self, r, text, focused, hint=""):
+        """Text box; returns True when clicked."""
+        x, y, w, h = r
+        self.box(r, (250, 243, 224), 6, BRASS if focused else PAPER_LINE, 2)
+        shown = text
+        while self.width(shown, "bold", 19) > w - 28:
+            shown = shown[1:]
+        self.text(shown or hint, x + 12, y + h / 2 - 1, "bold" if shown else "ui", 19,
+                  INK if shown else FADED)
+        if focused and pygame.time.get_ticks() % 1000 < 550:
+            cx = x + 13 + self.width(shown, "bold", 19)
+            self.line(cx, y + 11, cx, y + h - 11, INK, 2)
+        return self.clicked(r)
+
     def toggle(self, x, y, on, enabled=True):
         """Switch centred on y; returns the new value."""
         r = (x, y - 14, 52, 28)
