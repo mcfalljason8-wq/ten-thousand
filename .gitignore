@@ -12,3 +12,7 @@ android/local.properties
 *.apk
 *.keystore
 pc-data/
+
+# Server
+server.json
+server.log*

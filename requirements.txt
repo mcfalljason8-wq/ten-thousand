@@ -1,4 +1,5 @@
 pygame-ce
+websockets
 # Only for building the exe, tests, and regenerating sounds and pictures:
 pyinstaller
 pytest
