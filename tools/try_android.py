@@ -172,15 +172,6 @@ def main():
     wait(lambda seen: "Start game" in seen, "the first screen", 90)
     shot("setup")
     rest(5)                             # let a slow emulator settle
-    x, y = (str(round(v)) for v in screen()[1]["Players"][:2])
-    for how in (["tap", x, y], ["touchscreen", "swipe", x, y, x, y, "120"]):
-        adb("logcat", "-c")
-        done = subprocess.run(["adb", "shell", "input", *how], capture_output=True, text=True)
-        rest(2)
-        heard = [line[-60:] for line in adb("logcat", "-d", "-s", "TenThousand").splitlines() if "event" in line]
-        print("touch check", how, done.returncode, done.stdout[-300:], done.stderr[-300:], heard, flush=True)
-    if not heard:
-        print(adb("shell", "dumpsys", "input")[:200], re.findall(r"name='[^']*'.*?touchableRegion=\S+", adb("shell", "dumpsys", "input"))[:12])
     tap("Player 1")
     type_in("Zoe")
     shot("typing")

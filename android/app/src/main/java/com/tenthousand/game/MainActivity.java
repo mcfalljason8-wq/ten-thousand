@@ -17,6 +17,7 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
+import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         view = new GameView(this);
+        fillScreen();
         setContentView(view);
         loadSounds();
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
@@ -69,6 +71,17 @@ public class MainActivity extends Activity {
         } catch (RuntimeException e) {
             view.fail(e);
         }
+    }
+
+    /** Draw behind the system bars, as Android 15 does by itself. GameView keeps clear of them. */
+    @SuppressWarnings("deprecation")
+    private void fillScreen() {
+        WindowManager.LayoutParams look = getWindow().getAttributes();
+        look.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        getWindow().setAttributes(look);
+        if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
+        else view.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     private void loadSounds() {

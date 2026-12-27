@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 35]
+        api: [29, 33, 35]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -60,7 +60,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: ${{ matrix.api == 35 && 'google_apis' || 'default' }}
+          target: ${{ matrix.api > 29 && 'google_apis' || 'default' }}
           profile: pixel_6
           disable-animations: true
           script: |
