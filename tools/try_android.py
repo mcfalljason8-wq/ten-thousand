@@ -75,14 +75,30 @@ def tap(label, seconds=40):
     rest(.5)
 
 
-def type_in(text):
-    for _ in range(20):                 # the box opens in its own window
+def type_in(label, text, picture=None):
+    """Tap label and type text. Emulated typing sometimes loses a key, so this checks what
+    the app was given, and says so and types again if it was something else."""
+    for _ in range(4):
+        tap(label)
+        for _ in range(20):             # the box opens in its own window
+            rest(.5)
+            if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+                break
+        rest(1)
+        adb("shell", "input", "text", text)
         rest(.5)
-        if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
-            break
-    rest(1)
-    adb("shell", "input", "text", text)
-    rest(.5)
+        if picture:
+            shot(picture)
+        adb("logcat", "-c")
+        adb("shell", "input", "keyevent", "66")
+        rest(1)
+        got = re.findall(r"event text (.*)", adb("logcat", "-d", "-s", "TenThousand"))
+        if got and got[-1].strip() == text:
+            return
+        print(f"emulator typed {got} instead of {text}", flush=True)
+        if label not in screen()[1] and got:
+            label = got[-1].strip()     # a name box shows what it was given
+    raise SystemExit(f"could not type {text}")
 
 
 def play(seconds, stop=lambda: False):
@@ -172,10 +188,7 @@ def main():
     wait(lambda seen: "Start game" in seen, "the first screen", 90)
     shot("setup")
     rest(5)                             # let a slow emulator settle
-    tap("Player 1")
-    type_in("Zoe")
-    shot("typing")
-    adb("shell", "input", "keyevent", "66")
+    type_in("Player 1", "Zoe", "typing")
     wait(lambda seen: "Zoe" in seen, "the new name")
     tap("House rules")
     shot("rules")
@@ -204,10 +217,12 @@ def main():
     wire = net.Host([A.seat("PC")], pc.settings.rules, "", 0)
     pc.go_lobby(wire)
     tap("Network play")
-    tap("Join by address")
-    type_in(f"10.0.2.2:{wire.port}")
-    adb("shell", "input", "keyevent", "66")
-    wait(lambda seen: "Waiting for the host to start…" in seen, "the host's room")
+    for k in range(5):                  # joining has to work every time
+        type_in("Join by address", f"10.0.2.2:{wire.port}")
+        wait(lambda seen: "Waiting for the host to start…" in seen, "the host's room")
+        print("joined", k + 1, flush=True)
+        if k < 4:
+            tap("Leave")
     shot("joined")
     wire.start()
     pc.go_table(wire)
