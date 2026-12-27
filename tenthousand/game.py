@@ -14,6 +14,7 @@ class Player:
     cpu: bool = False
     total: int = 0
     history: list = field(default_factory=list)   # running total per turn, None for a bust
+    lost: dict = field(default_factory=dict)      # place in history -> points that bust cost
 
 
 class Game:
@@ -120,6 +121,7 @@ class Game:
     def end_bust(self):
         if self.phase != BUST:
             raise ValueError("not a bust")
+        self.player.lost[len(self.player.history)] = self.turn_points
         self.player.history.append(None)
         self._advance()
 

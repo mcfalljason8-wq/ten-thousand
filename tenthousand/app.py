@@ -5,13 +5,14 @@ import json
 import math
 import os
 import random
+import sys
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
 import pygame
 
-from . import ai, dice3d, net
+from . import ai, dice3d, net, update
 from .game import BUST, OVER, Game, Player
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
@@ -35,6 +36,7 @@ def settings_path():
     return Path(os.environ.get("APPDATA", Path.home())) / "TenThousand" / "settings.json"
 
 
+BUSTS = {"points": "points lost", "word": "shown", "hide": "hidden"}     # on the score pad
 SWATCHES = (dice3d.IVORY, (255, 255, 255), (32, 30, 36), (178, 32, 38), (226, 118, 34),
             (226, 180, 62), (32, 122, 68), (36, 80, 176), (106, 54, 154), (228, 122, 164))
 
@@ -58,6 +60,7 @@ class Settings:
         self.players = [seat("Player 1"), seat("Computer", True)]
         self.rules = Rules()
         self.sound = True
+        self.busts = "points"
         try:
             data = json.loads(settings_path().read_text("utf-8"))
             rules = read_rules(data["rules"])
@@ -69,6 +72,8 @@ class Settings:
                 self.players = players
             self.rules = rules
             self.sound = bool(data["sound"])
+            if data.get("busts") in list(BUSTS):
+                self.busts = data["busts"]
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -76,7 +81,8 @@ class Settings:
         try:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
-                {"players": self.players, "rules": asdict(self.rules), "sound": self.sound},
+                {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
+                 "busts": self.busts},
                 indent=1), "utf-8")
         except OSError:
             pass
@@ -734,6 +740,17 @@ class Table:
         elif bank:
             self.do("bank", self.selected)
 
+    def pad_lines(self, player):
+        """A player's column on the pad: totals as numbers, busts as text."""
+        style, lines = self.app.settings.busts, []
+        for k, total in enumerate(player.history):
+            if total is not None:
+                lines.append(total)
+            elif style != "hide":
+                lost = player.lost.get(k, 0) if style == "points" else 0
+                lines.append(f"bust −{lost:,}" if lost else "bust")
+        return lines
+
     def draw_pad(self):
         ui, game = self.ui, self.game
         x, y, w, _ = PAD
@@ -768,12 +785,14 @@ class Table:
             ui.text(ui.fit(p.name, "hand", size - 1, col - 6), cx, top + 8, "hand", size - 1, FADED, "center")
             if i:
                 ui.line(cx - col / 2, top, cx - col / 2, top + 26 + rows * 24, PAPER_LINE)
-            shown = p.history[-rows:]
-            last = max((k for k, v in enumerate(shown) if v is not None), default=-1)
+            shown = self.pad_lines(p)[-rows:]
+            last = max((k for k, v in enumerate(shown) if type(v) is int), default=-1)
             for k, value in enumerate(shown):
                 cy = top + 26 + 24 * k + 12
-                if value is None:
-                    ui.text("bust", cx, cy, "hand", size - 2, RED, "center")
+                if type(value) is str:
+                    if ui.width(value, "hand", size - 2) > col - 6:
+                        value = value.removeprefix("bust ")
+                    ui.text(value, cx, cy, "hand", size - 2, RED, "center")
                     continue
                 r = ui.text(f"{value:,}", cx, cy, "hand", size, INK if k == last else FADED, "center")
                 if k != last:
@@ -1211,25 +1230,29 @@ class App:
                          key=(pygame.K_ESCAPE,) + BANK_KEYS):
                 self.overlay = None
             return
-        ui.box((470, 144, 340, 512), PAPER, 10)
-        ui.text("Menu" if self.scene.wire else "Paused", 640, 190, "display", 30, INK, "center")
+        ui.box((470, 112, 340, 576), PAPER, 10)
+        ui.text("Menu" if self.scene.wire else "Paused", 640, 158, "display", 30, INK, "center")
         x, w = 506, 268
-        if ui.button((x, 230, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
+        if ui.button((x, 198, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
             self.overlay = None
-        elif ui.button((x, 294, w, 52), "Records", ink=True):
+        elif ui.button((x, 262, w, 52), "Records", ink=True):
             self.show_records("menu")
-        elif ui.button((x, 358, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
+        elif ui.button((x, 390, w, 52), f"Busts on pad: {BUSTS[self.settings.busts]}", ink=True, size=18):
+            styles = list(BUSTS)
+            self.settings.busts = styles[(styles.index(self.settings.busts) + 1) % len(styles)]
+            self.settings.save()
+        elif ui.button((x, 326, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
             self.settings.sound = not self.settings.sound
             self.settings.save()
-        elif ui.button((x, 422, w, 52), "Window" if self.full else "Full screen", ink=True):
+        elif ui.button((x, 454, w, 52), "Window" if self.full else "Full screen", ink=True):
             self.toggle_full()
-        elif ui.button((x, 486, w, 52), "End game, change setup" if not self.scene.wire
+        elif ui.button((x, 518, w, 52), "End game, change setup" if not self.scene.wire
                          else "End game, back to lobby" if self.scene.wire.is_host else "Leave game",
                          ink=True, size=18):
             self.scene.quit_game()
-        elif ui.button((x, 550, w, 52), "Quit", ink=True):
+        elif ui.button((x, 582, w, 52), "Quit", ink=True):
             self.running = False
-        ui.text("Space rolls, Enter banks, A best pick", 640, 630, "ui", 15, FADED, "center")
+        ui.text("Space rolls, Enter banks, A best pick", 640, 662, "ui", 15, FADED, "center")
 
     def show_records(self, back=None):
         self.overlay, self.back, self.sure = "records", back, False
@@ -1341,4 +1364,9 @@ class App:
 
 
 def main():
-    App().run()
+    update.clean_up()
+    app = App()
+    if len(sys.argv) == 3 and sys.argv[1] == "--join":      # restarted by an update
+        app.scene = Lobby(app)
+        app.scene.join(sys.argv[2])
+    app.run()

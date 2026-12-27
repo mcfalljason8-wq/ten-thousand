@@ -238,3 +238,23 @@ def test_record_book(tmp_path):
     book.path.write_text("{broken")
     assert A.Records(book.path).best == {}
     assert (tmp_path / "records.damaged.json").read_text() == "{broken"
+
+
+def test_busts_on_the_pad(app):
+    t = turn(app, [1, 2, 3, 3, 4, 6, 2, 3, 4, 6, 6], house=False)
+    step(app, keys=[pygame.K_a])
+    step(app, keys=[pygame.K_SPACE])            # keeps 100, then busts
+    while t.seat == 0:
+        step(app)
+    a = t.game.players[0]
+    a.history += [700, None]                    # and later a bust on the first throw
+    a.lost[2] = 0
+    assert t.pad_lines(a) == ["bust −100", 700, "bust"]
+    app.overlay = "menu"
+    step(app, click=(640, 416))
+    assert t.pad_lines(a) == ["bust", 700, "bust"]
+    step(app, click=(640, 416))
+    assert t.pad_lines(a) == [700]
+    assert A.Settings().busts == "hide"         # remembered
+    step(app, click=(640, 416))
+    assert app.settings.busts == "points"

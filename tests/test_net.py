@@ -10,7 +10,7 @@ import pygame
 import pytest
 
 from tenthousand import app as A
-from tenthousand import net
+from tenthousand import net, update
 from tenthousand.lobby import Lobby
 from tenthousand.rules import Rules
 
@@ -208,6 +208,120 @@ def refused(world, host, **changes):
     client.hello.update(changes)
     until(lambda: client.poll() or client.ended, host)
     return client.ended
+
+
+OLD, NEW = "1.0.0", "9.9.9"
+
+
+@pytest.fixture
+def signer(monkeypatch):
+    """Signs with a throwaway key that the app is made to trust."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from tools import sign
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(update, "PUBLIC_KEY", sign.public(key))
+    return lambda version, body=b"MZ" + bytes(range(256)) * 900: sign.sign(body, version, key)
+
+
+def offered(world, monkeypatch, package):
+    """A host with a package, and an older copy that has been offered it."""
+    monkeypatch.setattr(update, "FROZEN", True)
+    host, app = world(), world()
+    host.go_lobby(net.Host([A.seat("Ann")], Rules(), HERE, 0, package=package))
+    app.scene.close()
+    client = net.Client(f"{HERE}:{host.scene.wire.port}", "Bo", (1, 2, 3), (4, 5, 6))
+    monkeypatch.setattr(net, "VERSION", NEW)            # the host's side of the conversation
+    client.hello["v"] = OLD
+    host.scene.wire.poll()
+    app.go_lobby(client)
+    monkeypatch.setattr("tenthousand.lobby.VERSION", OLD)
+    real = client._offered
+
+    def old_view(msg):
+        with monkeypatch.context() as m:
+            m.setattr(net, "VERSION", OLD)
+            return real(msg)
+    client._offered = old_view
+    until(lambda: client.offer or client.ended, host, app)
+    return host, app, client
+
+
+def test_update_from_host(world, monkeypatch, signer):
+    package, installed = signer(NEW), []
+    monkeypatch.setattr(update, "install", lambda data, address: installed.append((data, address)))
+    host, app, client = offered(world, monkeypatch, package)
+    assert client.offer == (NEW, len(package))
+    for _ in range(20):
+        tick(host, app, keys=[pygame.K_RETURN, pygame.K_SPACE])
+    assert client.got is None and host.scene.wire.updating      # nothing without a click
+    app.ui.click = app.ui.mouse = (200, 510)
+    app.ui.keys = []
+    app.frame(.05)
+    until(lambda: not app.running, host, app)
+    assert installed == [(package, client.address)]
+    assert len(host.scene.wire.players) == 1
+
+
+@pytest.mark.parametrize("kind", ["unsigned", "tampered", "old", "relabelled"])
+def test_bad_updates_are_never_installed(world, monkeypatch, signer, kind):
+    good = signer(NEW)
+    package = {"unsigned": good[:-96], "old": signer("0.9.0"),
+               "tampered": good[:500] + b"!" + good[501:],
+               "relabelled": signer("0.9.0")[:-32] + NEW.encode().ljust(16, b"\0") + update.MAGIC}[kind]
+    monkeypatch.setattr(update, "install", lambda *a: pytest.fail("installed!"))
+    host, app, client = offered(world, monkeypatch, package)
+    client.fetch()
+    until(lambda: app.scene.wire is None, host, app)
+    assert "not genuine" in app.scene.note and app.running
+
+
+def test_newer_guest_is_told_to_host(world, monkeypatch):
+    host, _ = connect(world)
+    assert "Host the game yourself" in refused(world, host, v="99.0.0")
+
+
+def test_signature_check_matches_a_real_library():
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from tools import sign
+    for i in range(12):
+        key = Ed25519PrivateKey.generate()
+        text = os.urandom(i * 7)
+        good = key.sign(text)
+        assert update.signed_by(sign.public(key), text, good)
+        assert not update.signed_by(sign.public(key), text + b".", good)
+        bad = bytearray(good)
+        bad[random.randrange(64)] ^= 1 << random.randrange(8)
+        assert not update.signed_by(sign.public(key), text, bytes(bad))
+    # RFC 8032, test 1
+    assert update.signed_by(
+        bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"), b"", bytes.fromhex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46b"
+            "d25bf5f0595bbe24655141438e7a100b"))
+
+
+def test_install_swaps_and_rolls_back(tmp_path):
+    exe = tmp_path / "Game.exe"
+    exe.write_bytes(b"old")
+    started = []
+    assert update.install(b"new", "1.2.3.4", exe, lambda args, **k: started.append((args, k["env"]))) is None
+    assert exe.read_bytes() == b"new" and started[0][0] == [str(exe), "--join", "1.2.3.4"]
+    assert started[0][1]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    update.clean_up(exe).join(5)
+    assert [p.name for p in tmp_path.iterdir()] == ["Game.exe"]
+
+    def broken(*a, **k):
+        raise OSError
+    assert "nothing was changed" in update.install(b"newer", "x", exe, broken)
+    assert exe.read_bytes() == b"new"
+    assert "Could not write" in update.install(b"x", "x", tmp_path / "gone" / "Game.exe")
+
+
+def test_version_order():
+    assert update.newer("1.10.0", "1.9.9") and not update.newer("1.3.0", "1.3.0")
+    for junk in (None, 5, "", "1.2", "1.2.3.4", "a.b.c", "1.2.3\n", "٣.1.1"):
+        assert not update.newer(junk, "0.0.1") and not update.newer("9.9.9", junk)
 
 
 def test_refusals(world, monkeypatch):

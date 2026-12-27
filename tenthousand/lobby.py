@@ -1,7 +1,7 @@
 """Screens for hosting and joining a network game."""
 import pygame
 
-from . import dice3d, net
+from . import VERSION, dice3d, net, update
 from .ui import BRASS, CREAM, FADED, INK, PAPER_LINE, SOFT
 
 PALE = (158, 196, 188)
@@ -86,6 +86,21 @@ class Lobby:
                     return
         if wire.ended:
             self.disconnect(wire.ended)
+        elif wire.package:
+            self.install()
+
+    def install(self):
+        """Check a downloaded update, then swap it in and restart into the host's game."""
+        wire = self.wire
+        if not update.newer(update.check(wire.package), VERSION):
+            self.disconnect("That update is not genuine, so it was not installed.")
+            return
+        problem = update.install(wire.package, wire.address)
+        if problem:
+            self.disconnect(problem)
+        else:
+            self.disconnect()
+            self.app.running = False
 
     # -- drawing -------------------------------------------------------------------
     def draw(self):
@@ -95,8 +110,39 @@ class Lobby:
         ui.text("One PC hosts and the others join. Everyone plays at the same table.", 62, 128, "ui", 19, SOFT)
         if self.wire and self.wire.players:
             self.draw_room()
+        elif self.wire and not self.wire.is_host and self.wire.offer:
+            self.draw_offer()
         else:
             self.draw_find()
+
+    def draw_offer(self):
+        ui, wire = self.ui, self.wire
+        version, size = wire.offer
+        ui.text("Update needed", 92, 212, "handb", 28, INK)
+        for i, (what, value) in enumerate((("Host", wire.address), ("Host’s version", version),
+                                           ("Your version", VERSION), ("Download", f"{size / 1e6:.0f} MB"))):
+            ui.text(what, 92, 276 + 42 * i, "ui", 19, FADED)
+            ui.text(ui.fit(value, "bold", 20, 300), 568, 276 + 42 * i, "bold", 20, INK, "midright")
+            ui.line(92, 297 + 42 * i, 568, 297 + 42 * i, PAPER_LINE)
+        ui.text("What happens", 680, 214, "display", 26)
+        ui.line(680, 246, 1180, 246, (44, 112, 106), 2)
+        for i, line in enumerate(("The new version is copied from the host’s PC.",
+                                  "It is checked to be a genuine copy of this game.",
+                                  "The game restarts and joins the host again.",
+                                  "Your players, colors, rules and records are kept.")):
+            ui.text(line, 680, 284 + 40 * i, "ui", 19)
+        if wire.got is None:
+            # No keyboard shortcut: installing a program should take a deliberate click.
+            if ui.button((92, 484, 230, 54), "Update and join", True, True, 20):
+                wire.fetch()
+        else:
+            share = len(wire.got) / size
+            ui.box((92, 496, 476, 26), (222, 211, 184), 13)
+            ui.box((92, 496, max(26, 476 * share), 26), BRASS, 13)
+            ui.text(f"Copying… {100 * share:.0f}%", 92, 546, "ui", 18, INK)
+        if ui.button((58, 722, 160, 50), "Not now" if wire.got is None else "Cancel", size=18,
+                     key=(pygame.K_ESCAPE,)):
+            self.disconnect()
 
     def draw_find(self):
         ui, me = self.ui, self.me
@@ -125,10 +171,11 @@ class Lobby:
         for i, g in enumerate(games):
             y = 284 + 54 * i
             ui.text(f"{g['name']}’s game", 680, y, "bold", 19)
-            state = ("different version" if not g["same"] else "started or full" if not g["open"]
+            state = (f"version {g['version']}" if not g["same"] else "started or full" if not g["open"]
                      else f"{g['players']} player{'s' if g['players'] != 1 else ''}")
             ui.text(state, 1060, y, "ui", 17, PALE, "midright")
-            if ui.button((1080, y - 20, 100, 40), "Join", g["same"] and g["open"] and not busy, True, 17):
+            if ui.button((1080, y - 20, 100, 40), "Update" if g["update"] else "Join",
+                         (g["update"] or g["same"] and g["open"]) and not busy, True, 17):
                 self.join(g["address"])
                 return
         ui.text("Or join by address", 680, 574, "bold", 18)
@@ -153,6 +200,8 @@ class Lobby:
     def draw_room(self):
         ui, wire = self.ui, self.wire
         ui.text("Players", 92, 212, "handb", 28, INK)
+        if wire.is_host and wire.updating:
+            ui.text("a PC is updating…", 568, 216, "hand", 16, FADED, "midright")
         remove = None
         for i, (name, cpu, body, pips) in enumerate(wire.players):
             y = 270 + 62 * i
