@@ -1,0 +1,1051 @@
+"""The window: setup screen, table, score pad."""
+import colorsys
+import ctypes
+import json
+import math
+import os
+import random
+from dataclasses import asdict, fields
+from pathlib import Path
+
+import pygame
+
+from . import ai, dice3d
+from .game import BUST, OVER, Game, Player
+from .rules import WINNING_SCORE, Rules, best, kind_value
+from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
+                 SOFT, UI, H, W)
+
+TRAY = (30, 30, 830, 620)
+FELT = (52, 52, 786, 576)
+RAIL = (140, 68, 610, 78)
+PAD = (890, 30, 360, 672)
+DIE, KEPT = 82, 52
+START = (940, 890)                      # off the bottom edge: the player's right hand
+ROLL_KEYS = (pygame.K_SPACE, pygame.K_r)
+ENTER_KEYS = (pygame.K_RETURN, pygame.K_KP_ENTER)
+BANK_KEYS = (pygame.K_b,) + ENTER_KEYS
+MAX_PLAYERS = 6
+
+
+def settings_path():
+    return Path(os.environ.get("APPDATA", Path.home())) / "TenThousand" / "settings.json"
+
+
+SWATCHES = (dice3d.IVORY, (255, 255, 255), (32, 30, 36), (178, 32, 38), (226, 118, 34),
+            (226, 180, 62), (32, 122, 68), (36, 80, 176), (106, 54, 154), (228, 122, 164))
+
+
+def seat(name, cpu=False, body=dice3d.IVORY, pips=dice3d.PIP):
+    """One line of the player list."""
+    return [name, cpu, body, pips]
+
+
+def read_color(value, default):
+    try:
+        r, g, b = (max(0, min(255, int(v))) for v in value)
+        return r, g, b
+    except (TypeError, ValueError):
+        return default
+
+
+def contrast(a, b):
+    """1 (identical) to 21 (black on white)."""
+    def light(color):
+        parts = [(v / 255 / 12.92 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4) for v in color]
+        return .2126 * parts[0] + .7152 * parts[1] + .0722 * parts[2] + .05
+    x, y = light(a), light(b)
+    return max(x, y) / min(x, y)
+
+
+class Settings:
+    def __init__(self):
+        self.players = [seat("Player 1"), seat("Computer", True)]
+        self.rules = Rules()
+        self.sound = True
+        try:
+            data = json.loads(settings_path().read_text("utf-8"))
+            names = {f.name for f in fields(Rules)}
+            rules = Rules(**{k: v for k, v in data["rules"].items() if k in names})
+            players = [seat(str(p[0])[:12], bool(p[1]),
+                            read_color(p[2] if len(p) > 2 else None, dice3d.IVORY),
+                            read_color(p[3] if len(p) > 3 else None, dice3d.PIP))
+                       for p in data["players"]][:MAX_PLAYERS]
+            if len(players) >= 2:
+                self.players = players
+            self.rules = rules
+            self.sound = bool(data["sound"])
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            pass                        # first run or a damaged file: use the defaults
+
+    def save(self):
+        try:
+            settings_path().parent.mkdir(parents=True, exist_ok=True)
+            settings_path().write_text(json.dumps(
+                {"players": self.players, "rules": asdict(self.rules), "sound": self.sound},
+                indent=1), "utf-8")
+        except OSError:
+            pass
+
+    def set_rule(self, **change):
+        self.rules = Rules(**{**asdict(self.rules), **change})
+
+
+class Sounds:
+    def __init__(self, settings):
+        self.settings = settings
+        self.bank = {}
+        try:
+            pygame.mixer.init(44100, -16, 2, 512)
+            pygame.mixer.set_num_channels(24)
+            self.bank = {p.stem: pygame.mixer.Sound(str(p)) for p in ASSETS.glob("*.wav")}
+        except pygame.error:
+            pass                        # no sound device; play silently
+
+    def play(self, name, volume=1.0):
+        if self.settings.sound and name in self.bank:
+            channel = self.bank[name].play()
+            if channel:
+                channel.set_volume(volume)
+
+    def clack(self, force):
+        self.play(f"clack{random.randrange(6)}", (.2 + .8 * force) * random.uniform(.75, 1))
+
+
+def scoring_lines(rules):
+    lines = [("Each 1", "100"), ("Each 5", "50"),
+             ("Three 1s", f"{kind_value(1, 3):,}"),
+             ("Three of any other kind", "face × 100"),
+             ("Four, five, six of a kind", "doubles each time"),
+             ("Straight 1–6", "1,500")]
+    if rules.on("small_straight"):
+        lines.append(("Small straight, five in a row", "500"))
+    if rules.on("chase_straight"):
+        lines.append(("One die off a straight", "re-roll it, miss = bust"))
+    if rules.on("full_house"):
+        lines.append(("Full house", "500, or the three if higher"))
+    if rules.on("three_pairs"):
+        lines.append(("Three pairs", "1,000"))
+    if rules.on("four_plus_pair"):
+        lines.append(("Four of a kind + pair", "four + 500"))
+    if rules.on("two_triples"):
+        lines.append(("Two three of a kinds", "both + 1,500"))
+    if rules.opening_min:
+        lines.append(("First score to get on the board", f"{rules.opening_min:,}"))
+    return lines
+
+
+class Die:
+    """What one die looks like right now. The engine decides what it rolled."""
+    def __init__(self):
+        self.shown = False
+        self.paint = dice3d.IVORY, dice3d.PIP
+        self.reset()
+
+    def reset(self):
+        self.throw = None
+        self.pos, self.side, self.z = START, DIE, DIE / 2
+        self.r = dice3d.IDENT
+        self.glide = None
+        self.kept = self.dim = False
+        self.lift = 0.0
+        self._cache = None
+
+    def toss(self, face, target, delay):
+        self.reset()
+        self.shown = True
+        start = (START[0] + random.uniform(-60, 60), START[1] + random.uniform(-40, 40))
+        self.throw = dice3d.Throw(face, start, target, DIE, delay)
+        self.pos = start
+
+    def glide_to(self, target, side=None, time=.35):
+        self.glide = (self.pos, target, self.side, side or self.side, 0.0, time)
+
+    def update(self, dt, selected, sounds):
+        if self.throw:
+            hit = self.throw.update(dt)
+            if hit:
+                sounds.clack(hit)
+            self.pos, self.z, self.r = self.throw.pos, self.throw.z, self.throw.r
+            if self.throw.done:
+                self.throw = None
+        if self.glide:
+            a, b, s0, s1, t, total = self.glide
+            t = min(total, t + dt)
+            k = t / total
+            k = k * k * (3 - 2 * k)
+            self.pos = a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k
+            self.side = s0 + (s1 - s0) * k
+            self.z = self.side / 2 + 30 * math.sin(math.pi * k)
+            self.glide = (a, b, s0, s1, t, total) if t < total else None
+        self.lift += ((1 if selected else 0) - self.lift) * min(1, dt * 16)
+
+    def draw(self, ui, selected):
+        side = ui.px(self.side)
+        up = dice3d.screen_lift(self.z, self.side) + self.lift * 12
+        height = max(0, self.z / self.side - .5) + self.lift * .25
+        blob = dice3d.shadow(side // 4 * 4, min(5, int(height * 3.5)))
+        x, y = self.pos
+        ui.screen.blit(blob, blob.get_rect(center=ui.pt(x + 7 + height * 22, y + 17 + height * 14)))
+        if selected:
+            half = self.side * .84
+            ui.box((x - half, y - half - 5, half * 2, half * 2), (32, 96, 90), 22, BRASS, 3)
+        key = side, self.dim, self.r, self.paint
+        if self._cache is None or self._cache[0] != key:
+            img = dice3d.render(self.r, side, body=self.paint[0], pips=self.paint[1])
+            if self.dim:
+                img.fill((150, 158, 160, 255), special_flags=pygame.BLEND_RGBA_MULT)
+            self._cache = key, img
+        img = self._cache[1]
+        ui.screen.blit(img, img.get_rect(center=ui.pt(x, y - up)))
+
+
+class Table:
+    """A game in progress."""
+    def __init__(self, app):
+        self.app, self.ui, self.sounds = app, app.ui, app.sounds
+        setup = app.settings
+        players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
+        self.paints = [(p[2], p[3]) for p in setup.players]
+        self.needed = None              # face wanted while chasing a straight
+        self.game = Game(players, setup.rules)
+        self.dice = [Die() for _ in range(6)]
+        self.selected = set()
+        self.kept = 0                   # slots used on the rail
+        self.seat = None                # whose turn is on show (None during the roll-off)
+        self.contenders = list(range(len(players)))
+        self.off_rolls = {}
+        self.timer = 0.0
+        self.banner = None
+        self.plan = None                # what a computer player has decided
+        self.after = None               # what to do when the timer runs out
+        self.confetti = []
+        self.mode = "off_wait"
+        pygame.key.set_repeat()         # a held key must not roll twice
+
+    # -- helpers ---------------------------------------------------------------
+    def wait(self, seconds, then, mode="busy"):
+        self.mode, self.timer, self.after = mode, seconds, then
+
+    def say(self, text, sub="", seconds=1.6, color=CREAM):
+        self.banner = [text, sub, 0.0, seconds, color]
+
+    def spots(self, n):
+        cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
+        return [(x + random.uniform(-38, 38) + 55, y + random.uniform(-20, 20))
+                for x, y in random.sample(cells, n)]
+
+    @property
+    def settled(self):
+        return not any(d.throw or d.glide for d in self.dice)
+
+    @property
+    def human(self):
+        return self.seat is not None and not self.game.player.cpu
+
+    # -- who goes first ----------------------------------------------------------
+    def roll_off(self):
+        rolls, top = self.game.roll_off(self.contenders)
+        self.off_rolls.update(rolls)
+        self.sounds.play("shake")
+        n = len(self.game.players)
+        step = min(150, 700 / n)
+        def go():
+            for k, i in enumerate(rolls):
+                self.dice[i].paint = self.paints[i]
+                x = 445 + (i - (n - 1) / 2) * step
+                self.dice[i].toss(rolls[i], (x, 360), k * .05)
+            self.mode = "off_roll"
+        for i in self.contenders:
+            self.dice[i].shown = False
+        self.contenders = top
+        self.wait(.5, go)
+
+    def off_done(self):
+        for i in range(len(self.game.players)):
+            self.dice[i].dim = i not in self.contenders
+        if len(self.contenders) > 1:
+            self.mode = "off_wait"
+            return
+        first = self.contenders[0]
+        self.game.set_first(first)
+        self.sounds.play("hot", .7)
+        self.wait(2.2, self.start_turn, "off_won")
+
+    # -- turns -------------------------------------------------------------------
+    def start_turn(self):
+        if self.game.phase == OVER:
+            self.finish()
+            return
+        self.seat = self.game.current
+        for d in self.dice:
+            d.shown = False
+            d.reset()
+            d.paint = self.paints[self.seat]
+        self.needed = None
+        self.selected.clear()
+        self.kept = 0
+        self.plan = None
+        self.mode = "ready"
+        self.timer = .8
+
+    def roll(self):
+        self.sounds.play("shake")
+        self.mode = "busy"
+        for i in self.game.active:
+            if self.dice[i].shown and not self.dice[i].kept:
+                self.dice[i].glide_to(START, time=.4)
+        self.wait(.55, self.throw)
+
+    def throw(self):
+        if self.kept == 6:
+            self.kept = 0
+            for d in self.dice:
+                d.shown = False
+        values = self.game.roll()
+        for k, (i, spot) in enumerate(zip(values, self.spots(len(values)))):
+            self.dice[i].toss(values[i], spot, k * .045)
+        self.mode = "rolling"
+
+    def landed(self):
+        game = self.game
+        self.plan = None
+        self.timer = .7
+        if game.phase == BUST:
+            lost = f"{game.turn_points:,} points lost" if game.turn_points else "Nothing scored"
+            if self.needed:
+                lost = f"Needed a {self.needed}" + (f". {lost}" if game.turn_points else "")
+            for i in game.active:
+                self.dice[i].dim = True
+            self.sounds.play("bust")
+            self.say("Bust", lost, 1.9, (240, 140, 120))
+            def on():
+                game.end_bust()
+                self.start_turn()
+            self.wait(1.9, on, "bust")
+        else:
+            self.mode = "choose"
+            if self.needed:
+                self.sounds.play("hot")
+                self.say("Straight!", "1,500 points, and all six dice are yours to roll again", 1.6, BRASS)
+                self.selected = set(game.active)
+                self.timer = 1.8
+        self.needed = None
+
+    def chase(self):
+        """Re-roll one of the matching dice, hoping to complete the straight."""
+        self.selected.clear()
+        self.needed = self.game.straight_chance()[1]
+        die = self.game.chase_straight()
+        spot = self.dice[die].pos
+        self.sounds.play("shake")
+        self.dice[die].glide_to(START, time=.4)
+        def go():
+            self.dice[die].toss(self.game.values[die], spot, 0)
+            self.mode = "rolling"
+        self.wait(.7, go)
+
+    def pick(self, die):
+        """Click a die. Dice that only score as a set come and go as a set."""
+        game, face = self.game, self.game.values[die]
+        twins = [d for d in game.active if game.values[d] == face]
+        if die in self.selected:
+            self.selected.discard(die)
+            left = [d for d in twins if d in self.selected]
+            if face not in (1, 5) and len(left) < 3 <= len(twins):
+                self.selected -= set(twins)
+        elif face not in (1, 5) and len(twins) >= 3:
+            self.selected |= set(twins)
+        else:
+            self.selected.add(die)
+        self.sounds.play("pick")
+
+    def pick_best(self):
+        keep, _ = best(self.game.values.values(), self.game.rules)
+        keep = list(keep)
+        self.selected.clear()
+        for d, face in self.game.values.items():
+            if face in keep:
+                keep.remove(face)
+                self.selected.add(d)
+        self.sounds.play("pick")
+
+    def set_aside(self):
+        """Keep the selected dice and slide them up to the rail."""
+        chosen = sorted(self.selected, key=lambda d: self.game.values[d])
+        faces = {d: self.game.values[d] for d in chosen}
+        self.game.keep(chosen)
+        for d in chosen:
+            die = self.dice[d]
+            die.r = dice3d.FACE_UP[faces[d]]
+            die.kept = True
+            die.glide_to((RAIL[0] + 55 + 100 * self.kept, RAIL[1] + 34), KEPT)
+            self.kept += 1
+        self.selected.clear()
+
+    def keep_and_roll(self):
+        self.set_aside()
+        if self.game.hot:
+            self.sounds.play("hot")
+            self.say("Hot dice!", "All six scored. Roll them all again.", 1.5, BRASS)
+            self.wait(1.5, self.roll)
+        else:
+            self.roll()
+
+    def bank(self):
+        game, player = self.game, self.game.player
+        was_final = game.final_by is not None
+        self.set_aside()
+        points = game.turn_points
+        game.bank()
+        self.sounds.play("bank")
+        self.say(f"+{points:,}", f"{player.name} has {player.total:,}", 1.4)
+        if game.final_by is not None and not was_final:
+            def final():
+                self.sounds.play("final")
+                self.say("Final round", f"Everyone else gets one turn to beat {player.total:,}", 2.8, BRASS)
+                self.wait(2.8, self.start_turn)
+            self.wait(1.4, final)
+        else:
+            self.wait(1.4, self.start_turn)
+
+    def finish(self):
+        self.mode = "over"
+        self.seat = None
+        self.sounds.play("win")
+        colors = (BRASS, CREAM, (196, 78, 62), (62, 142, 134), (120, 134, 190))
+        self.confetti = [[random.uniform(0, W), random.uniform(-700, 0), random.uniform(110, 230),
+                          random.uniform(0, 6), random.choice(colors)] for _ in range(150)]
+
+    # -- every frame -------------------------------------------------------------
+    def update(self, dt):
+        for i, d in enumerate(self.dice):
+            d.update(dt, i in self.selected, self.sounds)
+        if self.banner:
+            self.banner[2] += dt
+            if self.banner[2] >= self.banner[3]:
+                self.banner = None
+        self.timer = max(0, self.timer - dt)
+        if self.mode in ("busy", "bust", "off_won"):
+            if self.timer <= 0:
+                self.after()
+        elif self.mode == "off_roll" and self.settled:
+            self.off_done()
+        elif self.mode == "rolling" and self.settled:
+            self.landed()
+        elif self.mode == "off_wait" and all(self.game.players[i].cpu for i in self.contenders):
+            self.roll_off()
+        elif self.mode == "ready" and not self.human and self.timer <= 0:
+            self.roll()
+        elif self.mode == "choose" and not self.human and self.timer <= 0:
+            if self.plan is None and ai.wants_straight(self.game):
+                self.chase()
+            elif self.plan is None:
+                self.plan = ai.decide(self.game)
+                self.selected = set(self.plan[0])
+                self.sounds.play("pick")
+                self.timer = 1.0
+            elif self.plan[1]:
+                self.bank()
+            else:
+                self.keep_and_roll()
+
+    def draw(self):
+        ui = self.ui
+        ui.screen.blit(self.app.backdrop("table"), (0, 0))
+        if self.mode.startswith("off") or self.seat is None and self.mode == "busy":
+            self.draw_roll_off()
+        self.draw_pad()
+        self.draw_controls()
+        order = sorted((i for i in range(6) if self.dice[i].shown), key=lambda i: self.dice[i].pos[1])
+        for i in order:
+            self.dice[i].draw(ui, i in self.selected)
+        self.draw_banner()
+
+    def draw_roll_off(self):
+        ui, players = self.ui, self.game.players
+        n = len(players)
+        step = min(150, 700 / n)
+        for i, p in enumerate(players):
+            x = 445 + (i - (n - 1) / 2) * step
+            live = i in self.contenders or self.mode in ("off_roll", "busy")
+            name = ui.fit(p.name, "bold", 18, step - 10)
+            ui.text(name, x, 445, "bold", 18, CREAM if live else (110, 150, 146), "center")
+        if self.mode == "off_won":
+            ui.text(f"{players[self.contenders[0]].name} goes first", 445, 540, "display", 34, BRASS, "center")
+        elif self.mode == "off_wait" and self.off_rolls:
+            ui.text("Tie for highest. Those players roll again.", 445, 540, "display", 26, CREAM, "center")
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        if self.mode == "over":
+            return
+        if self.seat is None:
+            ui.text("Who goes first?", 34, 696, "display", 28)
+            ui.text("Everyone rolls one die. Highest goes first.", 34, 734, "ui", 18, SOFT)
+            if ui.button((640, 682, 220, 72), "Roll for first", self.mode == "off_wait",
+                         True, 21, ROLL_KEYS + BANK_KEYS):
+                self.roll_off()
+            return
+
+        player = game.players[self.seat]
+        choosing = self.mode == "choose" and self.human
+        if choosing:
+            for i in game.active:
+                x, y = self.dice[i].pos
+                if ui.clicked((x - DIE * .65, y - DIE * .75, DIE * 1.3, DIE * 1.4)):
+                    self.pick(i)
+            for face in range(1, 7):
+                if ui.take((pygame.K_0 + face, pygame.K_KP1 + face - 1)):
+                    same = [d for d in game.active if game.values[d] == face]
+                    free = [d for d in same if d not in self.selected]
+                    if same:
+                        self.pick((free or same)[0])
+        found = game.score_of(self.selected) if self.selected and self.mode == "choose" else None
+        gain = found.points if found else 0
+        turn = game.turn_points + gain if game.current == self.seat else 0
+        may_bank = choosing and found and game.can_bank(turn)
+
+        hint = ""
+        if self.mode == "ready" and self.human:
+            hint = "Roll all six dice"
+        elif choosing:
+            if not self.selected:
+                hint = "Pick the dice you want to keep"
+            elif not found:
+                hint = "Every die you keep has to score"
+            elif not may_bank:
+                hint = f"Need {game.rules.opening_min:,} to get on the board"
+            elif player.total + turn < game.leader_total and game.final_by is not None:
+                hint = f"{game.leader_total - player.total - turn:,} short of the lead"
+            else:
+                hint = "Roll on, or bank it"
+        elif player.cpu and self.mode in ("ready", "choose", "rolling"):
+            hint = "Computer is playing"
+        ui.text(ui.fit(f"{player.name}’s turn", "display", 28, 310), 34, 696, "display", 28)
+        ui.text(hint, 34, 734, "ui", 18, SOFT)
+
+        ui.text("This turn", 405, 684, "ui", 16, SOFT, "center")
+        ui.text(f"{turn:,}", 405, 722, "display", 42, BRASS if turn else SOFT, "center")
+        if found:
+            parts = "   +   ".join(f"{label}  =  {points:,}" for label, points in found.parts)
+            w = ui.width(parts, "bold", 19) + 36
+            ui.box((445 - w / 2, 580, w, 36), FELT_DARK, 18)
+            ui.text(parts, 445, 597, "bold", 19, CREAM, "center")
+
+        chance = game.straight_chance() if choosing else None
+        if chance and ui.button((255, 82, 380, 50), f"Go for the straight: roll a {chance[1]} or bust",
+                                size=19, key=(pygame.K_s,)):
+            self.chase()
+            return
+        if ui.button((476, 692, 104, 52), "Best pick", choosing, size=17, key=(pygame.K_a,)):
+            self.pick_best()
+        left = len(game.active) - len(self.selected) or 6
+        ready = self.mode == "ready" and self.human
+        label = f"Roll {left if choosing and found else len(game.active)}"
+        roll = ui.button((592, 682, 130, 72), label, bool(ready or choosing and found), True, 23, ROLL_KEYS)
+        bank = ui.button((732, 682, 130, 72), f"Bank {turn:,}" if may_bank else "Bank",
+                         bool(may_bank), True, 23 if turn < 1000 else 20, BANK_KEYS)
+        if roll:
+            self.roll() if ready else self.keep_and_roll()
+        elif bank:
+            self.bank()
+
+    def draw_pad(self):
+        ui, game = self.ui, self.game
+        x, y, w, _ = PAD
+        n = len(game.players)
+        ui.text("Score", x + 24, y + 44, "handb", 26, INK)
+        final = game.final_by is not None
+        ui.text(f"final round, beat {game.leader_total:,}" if final else "first to 10,000",
+                x + w - 22, y + 48, "hand", 15, RED if final else FADED, "midright")
+        top, row = y + 78, 52
+        for i, p in enumerate(game.players):
+            cy = top + i * row + 20
+            active = i == self.seat
+            if active:
+                ui.box((x + 10, cy - 22, w - 20, 48), (250, 218, 140), 8)
+            total = f"{p.total:,}"
+            room = w - 60 - ui.width(total, "handb", 23)
+            ui.text(ui.fit(p.name, "handb" if active else "hand", 20, room), x + 24, cy - 4,
+                    "handb" if active else "hand", 20, INK)
+            ui.text(total, x + w - 24, cy - 4, "handb", 23, INK, "midright")
+            ui.line(x + 24, cy + 18, x + w - 24, cy + 18, (214, 204, 178), 3)
+            share = min(1, p.total / WINNING_SCORE)
+            if share:
+                ui.line(x + 24, cy + 18, x + 24 + (w - 48) * share, cy + 18,
+                        RED if share == 1 else INK, 3)
+
+        top += n * row + 14
+        col = (w - 32) / n
+        size = 16 if n <= 4 else 14 if n == 5 else 12
+        rows = int((PAD[1] + PAD[3] - 18 - top - 26) // 24)
+        for i, p in enumerate(game.players):
+            cx = x + 16 + col * (i + .5)
+            ui.text(ui.fit(p.name, "hand", size - 1, col - 6), cx, top + 8, "hand", size - 1, FADED, "center")
+            if i:
+                ui.line(cx - col / 2, top, cx - col / 2, top + 26 + rows * 24, PAPER_LINE)
+            shown = p.history[-rows:]
+            last = max((k for k, v in enumerate(shown) if v is not None), default=-1)
+            for k, value in enumerate(shown):
+                cy = top + 26 + 24 * k + 12
+                if value is None:
+                    ui.text("bust", cx, cy, "hand", size - 2, RED, "center")
+                    continue
+                r = ui.text(f"{value:,}", cx, cy, "hand", size, INK if k == last else FADED, "center")
+                if k != last:
+                    pygame.draw.line(ui.screen, FADED, (r.left - 2, r.centery + ui.px(3)),
+                                     (r.right + 2, r.centery - ui.px(2)), ui.px(1.4))
+        ui.line(x + 16, top + 24, x + w - 16, top + 24, PAPER_LINE, 2)
+
+        if ui.button((890, 718, 174, 44), "Scoring", size=17):
+            self.app.overlay = "scoring"
+        if ui.button((1076, 718, 174, 44), "Menu", size=17):
+            self.app.overlay = "menu"
+
+    def draw_banner(self):
+        if not self.banner:
+            return
+        ui = self.ui
+        text, sub, age, total, color = self.banner
+        a = max(0, min(1, age / .15, (total - age) / .25))
+        ui.box((FELT[0], 300, FELT[2], 150), (12, 30, 30), 0, alpha=int(225 * a))
+        ui.text(text, 445, 356 + 10 * (1 - a), "display", 60, color, "center", int(255 * a))
+        ui.text(sub, 445, 416, "ui", 21, CREAM, "center", int(255 * a))
+
+    def draw_result(self, dt):
+        ui, game = self.ui, self.game
+        ui.shade(130)
+        for bit in self.confetti:
+            bit[1] += bit[2] * dt
+            bit[3] += dt * 5
+            if bit[1] > H + 20:
+                bit[1] = -20
+            w = 3 + 6 * abs(math.sin(bit[3]))
+            pygame.draw.rect(ui.screen, bit[4], ui.rect((bit[0] + 14 * math.sin(bit[3] * .5), bit[1], w, 12)))
+        ranks = sorted(game.players, key=lambda p: -p.total)
+        h = 230 + 46 * len(ranks)
+        x, y = 400, (H - h) / 2
+        ui.box((x, y, 480, h), PAPER, 12)
+        winners = game.winners
+        title = f"{winners[0].name} wins!" if len(winners) == 1 else "It’s a tie!"
+        size = 40
+        while ui.width(title, "display", size) > 430:
+            size -= 2
+        ui.text(title, 640, y + 62, "display", size, INK, "center")
+        for i, p in enumerate(ranks):
+            cy = y + 126 + 46 * i
+            won = p in winners
+            if won:
+                ui.box((x + 30, cy - 20, 420, 42), (250, 218, 140), 8)
+            ui.text(p.name, x + 48, cy, "handb" if won else "hand", 21, INK)
+            ui.text(f"{p.total:,}", x + 432, cy, "handb" if won else "hand", 21, INK, "midright")
+        if ui.button((x + 30, y + h - 82, 200, 54), "Change setup", ink=True):
+            self.app.scene = Setup(self.app)
+        elif ui.button((x + 250, y + h - 82, 200, 54), "Play again", primary=True, key=BANK_KEYS + ROLL_KEYS):
+            self.app.scene = Table(self.app)
+
+
+class Setup:
+    """Players and house rules."""
+    ROWS = (("full_house", "Full house", "500, or the three if higher"),
+            ("three_pairs", "Three pairs", "1,000"),
+            ("four_plus_pair", "Four of a kind + pair", "four of a kind + 500"),
+            ("two_triples", "Two three of a kinds", "both + 1,500"),
+            ("small_straight", "Small straight", "five in a row, 500"),
+            ("chase_straight", "One die off a straight", "re-roll it, miss = bust"),
+            ("opening", "Minimum first score", "to get on the board"))
+
+    def __init__(self, app):
+        self.app, self.ui = app, app.ui
+        self.focus = None
+        self.blink = 0.0
+        self.editing = None             # player whose dice are being colored
+        self.part = 2                   # 2 = body, 3 = pips, as in seat()
+        self.hsv = [0.0, 0.0, 0.0]
+        self.drag = None
+        self.turn = 0.0
+        pygame.key.set_repeat(400, 40)
+
+    def update(self, dt):
+        self.blink += dt
+
+    def draw(self):
+        ui, cfg = self.ui, self.app.settings
+        ui.screen.blit(self.app.backdrop("setup"), (0, 0))
+        ui.text("10,000", 58, 74, "display", 68, CREAM)
+        ui.text("Six dice. Push your luck. First to ten thousand starts the final round.",
+                62, 128, "ui", 19, SOFT)
+        self.draw_players(ui, cfg)
+        self.draw_rules(ui, cfg)
+        if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
+            cfg.save()
+            self.app.scene = Table(self.app)
+
+    def draw_players(self, ui, cfg):
+        ui.text("Players", 92, 212, "handb", 28, INK)
+        ui.text("turns go down the list", 570, 216, "hand", 15, FADED, "midright")
+        clicked_name = False
+        if self.focus is not None:
+            name = cfg.players[self.focus][0]
+            for ch in ui.typed:
+                if ch.isprintable() and len(name) < 12:
+                    name += ch
+            if ui.take((pygame.K_BACKSPACE,)):
+                name = name[:-1]
+            cfg.players[self.focus][0] = name
+            if ui.take((pygame.K_TAB,)):
+                self.focus = (self.focus + 1) % len(cfg.players)
+                self.blink = 0
+        remove = None
+        for i, (name, cpu, body, pips) in enumerate(cfg.players):
+            y = 270 + i * 62
+            ui.text(f"{i + 1}.", 92, y, "hand", 21, FADED)
+            field = (122, y - 24, 178, 46)
+            focused = self.focus == i
+            if focused or ui.over(field):
+                ui.box(field, (250, 243, 224), 6, BRASS if focused else PAPER_LINE, 2)
+            r = ui.text(name, 132, y - 2, "handb", 21, INK)
+            if not name:
+                ui.text(f"Player {i + 1}", 132, y - 2, "hand", 21, PAPER_LINE)
+            if focused and self.blink % 1 < .55:
+                cx = ui.page(r.topright)[0] + 2 if name else 132
+                ui.line(cx, y - 15, cx, y + 13, INK, 2)
+            ui.line(124, y + 24, 298, y + 24, PAPER_LINE, 1)
+            if ui.clicked(field):
+                self.focus, clicked_name, self.blink = i, True, 0
+            if ui.button((308, y - 21, 46, 42), "", ink=True):
+                self.edit(i)
+            img = dice3d.still(dice3d.FACE_UP[5], ui.px(25), body=body, pips=pips)
+            ui.screen.blit(img, img.get_rect(center=ui.pt(331, y)))
+            if ui.button((362, y - 21, 130, 42), "Computer" if cpu else "Person", size=17, ink=True):
+                cfg.players[i][1] = not cpu
+            if ui.button((506, y - 21, 62, 42), "×", len(cfg.players) > 2, size=22, ink=True):
+                remove = i
+        if remove is not None:
+            cfg.players.pop(remove)
+            self.focus = None
+        n = len(cfg.players)
+        if n < MAX_PLAYERS and ui.button((122, 252 + n * 62, 150, 42), "Add player", size=17, ink=True):
+            taken = {p[0] for p in cfg.players}
+            name = next(f"Player {k}" for k in (n + 1, *range(1, 9)) if f"Player {k}" not in taken)
+            cfg.players.append(seat(name))
+        if ui.click and not clicked_name:
+            self.focus = None
+
+    # -- dice colors ---------------------------------------------------------------
+    def edit(self, index):
+        self.editing, self.focus, self.drag = index, None, None
+        self.show_part(2)
+        self.app.overlay = "dice"
+
+    def show_part(self, part):
+        self.part = part
+        color = self.app.settings.players[self.editing][part]
+        self.hsv = list(colorsys.rgb_to_hsv(*(v / 255 for v in color)))
+
+    def set_color(self, color):
+        player = self.app.settings.players[self.editing]
+        player[self.part] = tuple(color)
+        if self.part == 2 and contrast(player[2], player[3]) < 2.5:     # keep the pips readable
+            player[3] = max((dice3d.PIP, dice3d.IVORY), key=lambda c: contrast(c, player[2]))
+
+    def draw_picker(self, dt):
+        ui, players = self.ui, self.app.settings.players
+        player = players[self.editing]
+        ui.box((290, 120, 700, 560), PAPER, 10)
+        ui.text(f"{player[0].strip() or f'Player {self.editing + 1}'}’s dice", 322, 164, "handb", 28, INK)
+        ui.box((322, 206, 244, 330), (24, 84, 80), 14, (46, 27, 19), 4)
+        self.turn += dt
+        r = dice3d.mul(dice3d.rot((0, 0, 1), self.turn * .7),
+                       dice3d.rot((1, .35, 0), self.turn * .9 + .4))
+        side = ui.px(118)
+        blob = dice3d.shadow(side // 4 * 4, 2)
+        ui.screen.blit(blob, blob.get_rect(center=ui.pt(464, 402)))
+        img = dice3d.render(r, side, body=player[2], pips=player[3])
+        ui.screen.blit(img, img.get_rect(center=ui.pt(444, 366)))
+
+        for part, label, x in ((2, "Dice", 600), (3, "Pips", 784)):
+            on = self.part == part
+            if ui.button((x, 206, 174, 44), label, primary=on, ink=not on, size=18):
+                self.show_part(part)
+        for i, color in enumerate(SWATCHES):
+            r = (600 + 74 * (i % 5), 270 + 54 * (i // 5), 62, 42)
+            chosen = player[self.part] == color
+            ui.box(r, color, 8, INK if chosen else (170, 160, 140), 4 if chosen else 2)
+            if ui.clicked(r):
+                self.app.sounds.play("tap")
+                self.set_color(color)
+                self.show_part(self.part)
+
+        x, w = 706, 252
+        if not ui.held:
+            self.drag = None
+        for k, label in enumerate(("Hue", "Strength", "Brightness")):
+            y = 404 + 46 * k
+            ui.text(label, 600, y, "ui", 17, INK)
+            for step in range(28):
+                shade = list(self.hsv)
+                shade[k] = step / 27
+                if k == 0:
+                    shade[1:] = 1, .9       # show the hues even while the color is gray
+                fill = [int(255 * v) for v in colorsys.hsv_to_rgb(*shade)]
+                pygame.draw.rect(ui.screen, fill, ui.rect((x + step * w / 28, y - 9, w / 28 + 1, 18)))
+            grab = (x - 12, y - 18, w + 24, 36)
+            pressed = ui.clicked(grab)
+            if pressed:
+                self.drag = k
+            if pressed or self.drag == k:
+                self.hsv[k] = max(0.0, min(1.0, (ui.mouse[0] - x) / w))
+                self.set_color(round(255 * v) for v in colorsys.hsv_to_rgb(*self.hsv))
+            cx = x + w * self.hsv[k]
+            ui.box((cx - 7, y - 15, 14, 30), CREAM, 6, INK, 2)
+        if contrast(player[2], player[3]) < 1.8:
+            ui.text("These pips will be hard to see.", 600, 546, "ui", 17, RED)
+
+        if ui.button((322, 602, 180, 50), "Use for everyone", ink=True, size=18):
+            for p in players:
+                p[2:] = player[2:]
+        if ui.button((514, 602, 180, 50), "Classic ivory", ink=True, size=18):
+            player[2:] = dice3d.IVORY, dice3d.PIP
+            self.show_part(self.part)
+        if ui.button((778, 602, 180, 50), "Done", primary=True, key=(pygame.K_ESCAPE,) + ENTER_KEYS):
+            self.app.overlay = None
+            self.app.settings.save()
+
+    def draw_rules(self, ui, cfg):
+        rules = cfg.rules
+        ui.text("House rules", 680, 214, "display", 28)
+        ui.text("On" if rules.house else "Off", 1112, 214, "bold", 18, BRASS if rules.house else SOFT, "midright")
+        house = ui.toggle(1126, 214, rules.house)
+        if house != rules.house:
+            cfg.set_rule(house=house)
+        ui.line(680, 246, 1180, 246, (44, 112, 106), 2)
+        alpha = 255 if rules.house else 95
+        for k, (name, label, detail) in enumerate(self.ROWS):
+            y = 280 + k * 54
+            on = getattr(rules, name)
+            ui.text(label, 680, y, "bold", 19, CREAM, alpha=alpha)
+            if name != "opening":
+                ui.text(detail, 1104, y, "ui", 17, (158, 196, 188), "midright", alpha)
+            else:
+                able = rules.house and on
+                points = rules.opening_score
+                if ui.button((938, y - 18, 38, 36), "−", able and points > 50, size=20):
+                    cfg.set_rule(opening_score=points - 50)
+                ui.text(f"{points:,}", 1021, y, "bold", 20, CREAM, "center", 255 if able else 95)
+                if ui.button((1066, y - 18, 38, 36), "+", able and points < 2000, size=20):
+                    cfg.set_rule(opening_score=points + 50)
+            new = ui.toggle(1126, y, on, rules.house)
+            if new != on:
+                cfg.set_rule(**{name: new})
+        if not rules.house:
+            ui.text("Standard scoring only. Turn house rules on to choose extras.",
+                    680, 664, "ui", 17, (158, 196, 188))
+
+
+class App:
+    def __init__(self, size=None):
+        if os.name == "nt":
+            try:                        # sharp on scaled displays, own taskbar icon
+                ctypes.windll.user32.SetProcessDPIAware()
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("TenThousand.Game")
+            except (AttributeError, OSError):
+                pass
+        pygame.mixer.pre_init(44100, -16, 2, 512)
+        # Not pygame.init(): that also starts game controller support, which the
+        # game has no use for and which can crash event handling.
+        pygame.display.init()
+        pygame.font.init()
+        pygame.display.set_icon(pygame.image.load(str(ASSETS / "icon.png")))
+        pygame.display.set_caption("10,000")
+        if size is None:
+            dw, dh = pygame.display.get_desktop_sizes()[0]
+            k = min(dw * .86 / W, dh * .84 / H)
+            size = int(W * k), int(H * k)
+        self.window = size
+        self.full = False
+        pygame.display.set_mode(size, pygame.RESIZABLE)
+        self.ui = UI()
+        self.settings = Settings()
+        self.sounds = Sounds(self.settings)
+        self.ui.on_tap = lambda: self.sounds.play("tap")
+        self.wood = pygame.image.load(str(ASSETS / "wood.jpg")).convert()
+        self.felt = pygame.image.load(str(ASSETS / "felt.png")).convert()
+        self._backdrops = {}
+        self.overlay = None
+        self.running = True
+        self.scene = Setup(self)
+
+    # -- scenery -------------------------------------------------------------------
+    def backdrop(self, kind):
+        """Wood, tray and paper: drawn once per window size."""
+        if kind in self._backdrops:
+            return self._backdrops[kind]
+        ui, real = self.ui, self.ui.screen
+        w, h = real.get_size()
+        k = max(w / self.wood.get_width(), h / self.wood.get_height())
+        art = pygame.transform.smoothscale(
+            self.wood, (math.ceil(self.wood.get_width() * k), math.ceil(self.wood.get_height() * k)))
+        page = pygame.Surface((w, h)).convert()
+        page.blit(art, (0, 0))
+        ui.screen = page
+        if kind == "table":
+            self.tray(TRAY, FELT)
+            ui.box(RAIL, FELT_DARK, 12, (12, 46, 45), 2)
+            for i in range(6):
+                ui.box((RAIL[0] + 28 + 100 * i, RAIL[1] + 12, 54, 54), (19, 66, 63), 10)
+            self.paper(PAD)
+        else:
+            self.paper((58, 170, 542, 530))
+            self.tray((632, 162, 590, 540), (650, 180, 554, 504))
+        ui.screen = real
+        self._backdrops[kind] = page
+        return page
+
+    def soft_shadow(self, r, spread=16, drop=10, alpha=170):
+        ui = self.ui
+        box, m = ui.rect(r), ui.px(spread * 2)
+        s = pygame.Surface((box.w + 2 * m, box.h + 2 * m), pygame.SRCALPHA)
+        pygame.draw.rect(s, (8, 4, 2, alpha), (m, m, box.w, box.h), border_radius=ui.px(16))
+        s = pygame.transform.gaussian_blur(s, ui.px(spread / 2))
+        ui.screen.blit(s, (box.x - m, box.y - m + ui.px(drop)))
+
+    def tray(self, outer, inner):
+        ui = self.ui
+        self.soft_shadow(outer)
+        ui.box(outer, (104, 65, 44), 22, (140, 94, 64), 2)
+        x, y, w, h = inner
+        ui.box((x - 4, y - 4, w + 8, h + 8), (46, 27, 19), 14)
+        r = ui.rect(inner)
+        cloth = pygame.Surface(r.size).convert()
+        for cx in range(0, r.w, self.felt.get_width()):
+            for cy in range(0, r.h, self.felt.get_height()):
+                cloth.blit(self.felt, (cx, cy))
+        # Light pools in the middle, and the wall shades the top and left edge.
+        glow = pygame.Surface((48, 36))
+        for gx in range(48):
+            for gy in range(36):
+                d = math.hypot((gx - 23) / 30, (gy - 16) / 24)
+                v = max(0, min(255, int(255 * (1.04 - .42 * d * d))))
+                edge = min(1, .62 + .19 * min(gx, gy * 1.2))
+                glow.set_at((gx, gy), (int(v * edge),) * 3)
+        cloth.blit(pygame.transform.smoothscale(glow, r.size), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        ui.screen.blit(cloth, r)
+
+    def paper(self, r):
+        ui = self.ui
+        self.soft_shadow(r, 12, 8)
+        x, y, w, h = r
+        ui.box((x + 3, y + 4, w, h), (214, 202, 174), 4)
+        ui.box(r, PAPER, 4)
+        ui.box((x, y, w, 12), (150, 48, 40), 3)       # gummed strip of the pad
+
+    # -- overlays --------------------------------------------------------------------
+    def draw_overlay(self, dt):
+        ui = self.ui
+        ui.shade(150)
+        if self.overlay == "dice":
+            self.scene.draw_picker(dt)
+            return
+        if self.overlay == "scoring":
+            lines = scoring_lines(self.settings.rules)
+            h = 150 + 38 * len(lines)
+            y = (H - h) / 2
+            ui.box((390, y, 500, h), PAPER, 10)
+            ui.text("Scoring", 422, y + 44, "handb", 28, INK)
+            ui.text("in a single throw", 858, y + 48, "hand", 15, FADED, "midright")
+            for i, (what, points) in enumerate(lines):
+                cy = y + 96 + 38 * i
+                ui.text(what, 422, cy, "ui", 19, INK)
+                ui.text(points, 858, cy, "bold", 19, INK, "midright")
+                ui.line(422, cy + 19, 858, cy + 19, (218, 209, 186))
+            if ui.button((690, y + h - 58, 168, 42), "Back to game", size=17, ink=True,
+                         key=(pygame.K_ESCAPE,) + BANK_KEYS):
+                self.overlay = None
+            return
+        ui.box((470, 176, 340, 448), PAPER, 10)
+        ui.text("Paused", 640, 222, "display", 30, INK, "center")
+        x, w = 506, 268
+        if ui.button((x, 262, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
+            self.overlay = None
+        elif ui.button((x, 326, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
+            self.settings.sound = not self.settings.sound
+            self.settings.save()
+        elif ui.button((x, 390, w, 52), "Window" if self.full else "Full screen", ink=True):
+            self.toggle_full()
+        elif ui.button((x, 454, w, 52), "End game, change setup", ink=True, size=18):
+            self.overlay, self.scene = None, Setup(self)
+        elif ui.button((x, 518, w, 52), "Quit", ink=True):
+            self.running = False
+        ui.text("Space rolls, Enter banks, A best pick", 640, 598, "ui", 15, FADED, "center")
+
+    def toggle_full(self):
+        self.full = not self.full
+        if self.full:
+            self.window = pygame.display.get_window_size()
+            pygame.display.set_mode(pygame.display.get_desktop_sizes()[0], pygame.FULLSCREEN)
+        else:
+            pygame.display.set_mode(self.window, pygame.RESIZABLE)
+        self.resized()
+
+    def resized(self):
+        self.ui.resize(pygame.display.get_surface())
+        self._backdrops.clear()
+
+    # -- main loop ---------------------------------------------------------------------
+    def events(self):
+        ui = self.ui
+        ui.click, ui.keys, ui.typed, ui.hot = None, [], "", False
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                self.running = False
+            elif e.type == pygame.VIDEORESIZE:
+                self.resized()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                ui.click = ui.page(e.pos)
+            elif e.type == pygame.TEXTINPUT:
+                ui.typed += e.text
+            elif e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_F11:
+                    self.toggle_full()
+                else:
+                    ui.keys.append(e.key)
+        ui.mouse = ui.click or ui.page(pygame.mouse.get_pos())
+        ui.held = pygame.mouse.get_pressed()[0]
+
+    def frame(self, dt):
+        ui, scene = self.ui, self.scene
+        result = isinstance(scene, Table) and scene.mode == "over"
+        saved = ui.mouse, ui.click, ui.keys
+        if self.overlay or result:      # the scene behind is only scenery
+            ui.mouse, ui.click, ui.keys = (-1, -1), None, []
+        elif isinstance(scene, Table) and ui.take((pygame.K_ESCAPE,)):
+            self.overlay = "menu"
+        if not self.overlay:
+            scene.update(dt)
+        scene.draw()
+        if self.overlay or result:
+            ui.mouse, ui.click, ui.keys = saved
+        if result:
+            scene.draw_result(dt)
+        elif self.overlay and scene is self.scene:
+            self.draw_overlay(dt)
+
+    def run(self):
+        clock = pygame.time.Clock()
+        hand = False
+        while self.running:
+            dt = min(.05, clock.tick(60) / 1000)
+            self.events()
+            self.frame(dt)
+            if self.ui.hot != hand:
+                hand = self.ui.hot
+                pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hand else pygame.SYSTEM_CURSOR_ARROW)
+            pygame.display.flip()
+        self.settings.save()
+        pygame.quit()
+
+
+def main():
+    App().run()

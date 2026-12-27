@@ -1,0 +1,173 @@
+"""Drawing helpers. Everything is laid out on a 1280 x 800 page and scaled to
+the window, so text and shapes stay sharp at any size."""
+import sys
+from pathlib import Path
+
+import pygame
+
+W, H = 1280, 800
+ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent.parent)) / "tenthousand" / "assets"
+
+PAPER = (240, 230, 205)
+PAPER_LINE = (196, 200, 196)
+INK = (42, 48, 82)
+FADED = (134, 134, 148)
+RED = (178, 52, 44)
+CREAM = (245, 236, 216)
+SOFT = (196, 178, 154)
+BRASS = (222, 174, 88)
+BRASS_HOT = (240, 197, 116)
+DARK = (34, 21, 16)
+FELT_DARK = (15, 56, 54)
+
+FONTS = {"display": ("palab.ttf", "palatinolinotype"), "ui": ("segoeui.ttf", "segoeui"),
+         "bold": ("seguisb.ttf", "segoeui"), "hand": ("segoepr.ttf", "segoeprint"),
+         "handb": ("segoeprb.ttf", "segoeprint")}
+
+
+class UI:
+    def __init__(self):
+        self.mouse = (-1, -1)
+        self.click = None
+        self.held = False
+        self.keys = []
+        self.typed = ""
+        self.hot = False
+        self.on_tap = lambda: None
+        self.resize(pygame.display.get_surface())
+
+    def resize(self, screen):
+        self.screen = screen
+        w, h = screen.get_size()
+        self.s = max(.3, min(w / W, h / H))
+        self.ox, self.oy = (w - W * self.s) / 2, (h - H * self.s) / 2
+        self._fonts, self._texts, self._boxes = {}, {}, {}
+
+    # -- coordinates ---------------------------------------------------------
+    def px(self, v):
+        return max(1, round(v * self.s))
+
+    def pt(self, x, y):
+        return self.ox + x * self.s, self.oy + y * self.s
+
+    def rect(self, r):
+        x, y = self.pt(r[0], r[1])
+        return pygame.Rect(round(x), round(y), self.px(r[2]), self.px(r[3]))
+
+    def page(self, pos):
+        return (pos[0] - self.ox) / self.s, (pos[1] - self.oy) / self.s
+
+    # -- text ------------------------------------------------------------------
+    def font(self, name, size):
+        key = name, self.px(size)
+        if key not in self._fonts:
+            file, family = FONTS[name]
+            path = Path("C:/Windows/Fonts") / file
+            self._fonts[key] = (pygame.font.Font(str(path), key[1]) if path.exists()
+                                else pygame.font.SysFont(family, key[1]))
+        return self._fonts[key]
+
+    def width(self, text, font, size):
+        return self.font(font, size).size(text)[0] / self.s
+
+    def fit(self, text, font, size, width):
+        if self.width(text, font, size) <= width:
+            return text
+        while text and self.width(text + "…", font, size) > width:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def text(self, text, x, y, font="ui", size=18, color=CREAM, anchor="midleft", alpha=255):
+        key = text, font, self.px(size), tuple(color)
+        img = self._texts.get(key)
+        if img is None:
+            if len(self._texts) > 600:
+                self._texts.clear()
+            img = self._texts[key] = self.font(font, size).render(text, True, color)
+        if font == "display":
+            y += size * .22             # Palatino sits high in its line box
+        img.set_alpha(alpha)
+        r = img.get_rect(**{anchor: tuple(round(v) for v in self.pt(x, y))})
+        self.screen.blit(img, r)
+        return r
+
+    # -- shapes ----------------------------------------------------------------
+    def box(self, r, color, radius=10, border=None, line=2, alpha=255):
+        r = self.rect(r)
+        key = r.size, tuple(color), radius, border, line
+        img = self._boxes.get(key)
+        if img is None:
+            if len(self._boxes) > 300:
+                self._boxes.clear()
+            k = 3
+            big = pygame.Surface((r.w * k, r.h * k), pygame.SRCALPHA)
+            big.fill((*(border or color)[:3], 0))
+            rad = self.px(radius) * k
+            pygame.draw.rect(big, border or color, big.get_rect(), border_radius=rad)
+            if border:
+                b = self.px(line) * k
+                inner = big.get_rect().inflate(-2 * b, -2 * b)
+                pygame.draw.rect(big, color, inner, border_radius=max(0, rad - b))
+            img = self._boxes[key] = pygame.transform.smoothscale(big, r.size)
+        img.set_alpha(alpha)
+        self.screen.blit(img, r)
+
+    def line(self, x1, y1, x2, y2, color, width=1):
+        pygame.draw.line(self.screen, color, self.pt(x1, y1), self.pt(x2, y2), self.px(width))
+
+    def shade(self, alpha):
+        veil = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        veil.fill((14, 8, 6, alpha))
+        self.screen.blit(veil, (0, 0))
+
+    # -- controls ----------------------------------------------------------------
+    def over(self, r):
+        x, y = self.mouse
+        return r[0] <= x < r[0] + r[2] and r[1] <= y < r[1] + r[3]
+
+    def clicked(self, r):
+        """True when r was clicked this frame. Also shows the hand cursor."""
+        if self.over(r):
+            self.hot = True
+            if self.click:
+                self.click = None
+                return True
+        return False
+
+    def button(self, r, label, enabled=True, primary=False, size=19, key=None, ink=False):
+        x, y, w, h = r
+        hover = enabled and self.over(r)
+        if hover and self.held:
+            y += 2
+        if primary:
+            fill, edge, text = (BRASS_HOT if hover else BRASS), (122, 84, 34), DARK
+        elif ink:
+            fill, edge, text = ((250, 243, 224) if hover else PAPER), FADED, INK
+        else:
+            fill, edge, text = ((92, 60, 44) if hover else (62, 39, 29)), (138, 100, 72), CREAM
+        alpha = 255 if enabled else 95
+        self.box((x, y, w, h), fill, 10, edge, 2, alpha)
+        self.text(label, x + w / 2, y + h / 2 - 1, "bold", size, text, "center", alpha)
+        pressed = enabled and (self.clicked(r) or (key and self.take(key)))
+        if pressed:
+            self.on_tap()
+        return bool(pressed)
+
+    def take(self, wanted):
+        """Use up a key press if one of the wanted keys was hit."""
+        for k in wanted:
+            if k in self.keys:
+                self.keys.remove(k)
+                return True
+        return False
+
+    def toggle(self, x, y, on, enabled=True):
+        """Switch centred on y; returns the new value."""
+        r = (x, y - 14, 52, 28)
+        alpha = 255 if enabled else 90
+        self.box(r, BRASS if on else (30, 72, 70), 14, (12, 40, 40), 2, alpha)
+        self.box((x + (27 if on else 4), y - 10, 21, 20), CREAM if on else SOFT, 10, alpha=alpha)
+        if enabled and self.clicked(r):
+            self.on_tap()
+            return not on
+        return on

@@ -1,0 +1,141 @@
+"""Generates every sound, texture and the icon. Only needed to change them; run from the project root."""
+import os
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import pygame  # noqa: E402
+
+OUT = Path(__file__).parent.parent / "tenthousand" / "assets"
+SR = 44100
+rng = np.random.default_rng(10_000)
+
+
+# ---- sound -----------------------------------------------------------------
+def t(sec):
+    return np.arange(int(SR * sec)) / SR
+
+
+def save(name, x, peak=0.8):
+    x = x / np.abs(x).max() * peak
+    fade = min(400, len(x))
+    x[-fade:] *= np.linspace(1, 0, fade)
+    with wave.open(str(OUT / f"{name}.wav"), "wb") as f:
+        f.setparams((1, 2, SR, 0, "NONE", ""))
+        f.writeframes((x * 32767).astype("<i2").tobytes())
+
+
+def smooth(x, n):
+    return np.convolve(x, np.ones(n) / n, "same")
+
+
+def mix(length, parts):
+    out = np.zeros(int(SR * length))
+    for at, x in parts:
+        i = int(at * SR)
+        x = x[:max(0, len(out) - i)]
+        out[i:i + len(x)] += x
+    return out
+
+
+def clack(pitch=1.0, body=0.5):
+    """Hard plastic on felted wood: a few fast-dying ring modes, a click and a thud."""
+    s = t(0.16)
+    x = sum(a * np.sin(2 * np.pi * f * pitch * s + rng.uniform(0, 6)) * np.exp(-s * d)
+            for f, a, d in ((1750, .7, 85), (2900, .5, 120), (4350, .35, 160), (6100, .2, 220)))
+    x += smooth(rng.normal(size=len(s)), 3) * np.exp(-s * 420) * 0.9
+    return x + body * np.sin(2 * np.pi * 165 * pitch * s) * np.exp(-s * 38)
+
+
+def bell(freq, sec, decay=4.0):
+    s = t(sec)
+    return sum(a * np.sin(2 * np.pi * freq * r * s) * np.exp(-s * decay * k)
+               for r, a, k in ((1, 1, 1), (2.0, .4, 1.6), (3.01, .22, 2.4), (5.4, .08, 4)))
+
+
+def scratch(sec):
+    s = t(sec)
+    x = rng.normal(size=len(s))
+    x = smooth(x, 4) - smooth(x, 22)
+    return x * np.sin(np.pi * s / sec) ** 0.6 * (0.6 + 0.4 * np.sin(2 * np.pi * 31 * s))
+
+
+def sounds():
+    for i in range(6):
+        save(f"clack{i}", clack(rng.uniform(0.82, 1.2), rng.uniform(.5, .9)))
+    save("shake", mix(0.62, [(at, clack(rng.uniform(.7, 1.0), .25) * rng.uniform(.3, 1))
+                             for at in np.sort(rng.uniform(0, .5, 26))]), 0.6)
+    save("pick", clack(1.25, .2)[:3500], 0.4)
+    save("tap", clack(.6, .8)[:3500], 0.35)
+    save("bank", mix(0.95, [(0, scratch(.14) * .6), (.17, scratch(.2) * .6),
+                            (.40, bell(1046, .5, 7) * .28), (.47, bell(1568, .45, 7) * .25)]), 0.55)
+    s = t(0.7)
+    slide = np.cumsum(np.interp(s, [0, .7], [210, 82])) * 2 * np.pi / SR
+    save("bust", (np.sin(slide) + .35 * np.sin(2 * slide) + .15 * np.sin(3 * slide))
+         * np.exp(-s * 4.2), 0.6)
+    save("hot", mix(1.1, [(i * .075, bell(f, .8, 5)) for i, f in
+                          enumerate((523, 659, 784, 1046, 1318))]), 0.5)
+    save("final", mix(2.2, [(0, bell(392, 2.0, 2.2)), (.38, bell(392, 1.8, 2.2))]), 0.6)
+    win = [(0, 523), (.15, 659), (.3, 784), (.45, 1046), (.75, 784), (.9, 1046), (.9, 1318), (.9, 1568)]
+    save("win", mix(2.6, [(at, bell(f, 1.7, 3)) for at, f in win]), 0.6)
+
+
+# ---- pictures ----------------------------------------------------------------
+def blur1(a, n, axis):
+    k = np.ones(n) / n
+    pad = [(n, n) if ax == axis else (0, 0) for ax in range(a.ndim)]
+    b = np.apply_along_axis(lambda v: np.convolve(v, k, "same"), axis, np.pad(a, pad, "wrap"))
+    return np.take(b, range(n, b.shape[axis] - n), axis=axis)
+
+
+def norm(a):
+    return (a - a.mean()) / a.std()
+
+
+def save_img(name, rgb):
+    arr = np.clip(rgb, 0, 255).astype("uint8").swapaxes(0, 1)
+    pygame.image.save(pygame.surfarray.make_surface(arr), str(OUT / name))
+
+
+def textures():
+    # Walnut planks: long streaks along x, one tone shift per board.
+    h, w = 900, 1440
+    grain = norm(blur1(blur1(rng.normal(size=(h, w)), 260, 1), 2, 0))
+    broad = norm(blur1(blur1(rng.normal(size=(h, w)), 500, 1), 14, 0))
+    tone = .5 * grain + .8 * broad
+    boards = 6
+    size = h // boards
+    for b in range(boards):
+        tone[b * size:(b + 1) * size] += rng.normal() * .7
+    k = 1 + tone[..., None] * .085
+    for b in range(1, boards):
+        k[b * size - 1:b * size + 1] *= .5
+        k[b * size + 1:b * size + 2] *= 1.15
+    save_img("wood.jpg", np.array([74, 47, 34]) * k)
+    n = 512
+    felt = norm(rng.normal(size=(n, n))) * .5 + norm(blur1(blur1(rng.normal(size=(n, n)), 5, 0), 3, 1))
+    save_img("felt.png", np.array([24, 84, 80]) * (1 + felt[..., None] * .05))
+
+
+def icon():
+    from tenthousand import dice3d
+    big = pygame.Surface((256, 256), pygame.SRCALPHA)
+    r = dice3d.mul(dice3d.rot((0, 0, 1), .62), dice3d.FACE_UP[5])
+    die = dice3d.render(r, 150, tilt=.75)
+    big.blit(die, die.get_rect(center=(128, 128)))
+    pygame.image.save(big, str(OUT / "icon.png"))
+    from PIL import Image
+    Image.open(OUT / "icon.png").save(OUT / "icon.ico", sizes=[(s, s) for s in (16, 32, 48, 64, 128, 256)])
+
+
+if __name__ == "__main__":
+    pygame.init()
+    pygame.display.set_mode((64, 64))
+    OUT.mkdir(exist_ok=True)
+    steps = {"sounds": sounds, "textures": textures, "icon": icon}
+    for step in sys.argv[1:] or steps:      # e.g. "make_assets.py icon" for just one
+        steps[step]()

@@ -1,0 +1,6 @@
+pygame-ce
+# Only for building the exe, tests, and regenerating sounds and pictures:
+pyinstaller
+pytest
+numpy
+pillow
