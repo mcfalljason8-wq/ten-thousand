@@ -5,7 +5,6 @@ import json
 import math
 import os
 import random
-import sys
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
@@ -932,6 +931,11 @@ class Setup:
         if ui.button((230, 722, 180, 50), "Network play", size=18):
             cfg.save()
             self.app.scene = Lobby(self.app)
+            return
+        release = self.app.updater.release
+        if release and ui.button((422, 722, 210, 50), f"Update to {release[0]}", size=18):
+            self.focus = None
+            self.app.overlay = "update"
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
             self.app.scene = Table(self.app)
@@ -1124,6 +1128,7 @@ class App:
         self.settings = Settings()
         self.sounds = Sounds(self.settings)
         self.records = Records(settings_path().with_name("records.json"))
+        self.updater = update.Updater()
         self.back = None                # overlay to return to from the records
         self.sure = False               # "clear records" was clicked once
         self.ui.on_tap = lambda: self.sounds.play("tap")
@@ -1222,6 +1227,9 @@ class App:
         if self.overlay == "records":
             self.draw_records()
             return
+        if self.overlay == "update":
+            self.draw_update()
+            return
         if self.overlay == "scoring":
             lines = scoring_lines(self.scene.game.rules)
             h = 150 + 38 * len(lines)
@@ -1261,6 +1269,45 @@ class App:
         elif ui.button((x, 582, w, 52), "Quit", ink=True):
             self.running = False
         ui.text("Space rolls, Enter banks, A best pick", 640, 662, "ui", 15, FADED, "center")
+
+    def draw_update(self):
+        ui, up = self.ui, self.updater
+        version, _, size, _ = up.release
+        loading = up.job and not up.problem
+        ui.box((390, 210, 500, 380), PAPER, 10)
+        ui.box((390, 210, 500, 12), (150, 48, 40), 3)
+        ui.text("Update available", 426, 262, "handb", 30, INK)
+        for i, (what, value) in enumerate((("New version", version), ("Your version", VERSION),
+                                           ("Download", f"{size / 1e6:.0f} MB from GitHub"))):
+            y = 320 + 40 * i
+            ui.text(what, 426, y, "ui", 19, FADED)
+            ui.text(value, 854, y, "bold", 19, INK, "midright")
+            ui.line(426, y + 20, 854, y + 20, PAPER_LINE)
+        if loading:
+            share = up.got / size
+            ui.box((426, 444, 428, 24), (222, 211, 184), 12)
+            ui.box((426, 444, max(24, 428 * share), 24), BRASS, 12)
+            ui.text(f"Downloading… {100 * share:.0f}%", 426, 492, "ui", 17, INK)
+        elif up.problem:
+            for i, line in enumerate(up.problem.split(". ", 1)):
+                ui.text(line.rstrip(".") + ".", 426, 448 + 26 * i, "bold", 17, RED)
+        else:
+            ui.text("The game restarts when it is done.", 426, 448, "ui", 17, INK)
+            ui.text("Your players, rules and records are kept.", 426, 474, "ui", 17, INK)
+        # No keyboard shortcut: installing a program should take a deliberate click.
+        if not loading and ui.button((426, 520, 230, 48), "Try again" if up.problem else "Update now",
+                                     primary=True, size=19):
+            up.download()
+        elif ui.button((694, 520, 160, 48), "Cancel" if loading else "Not now", size=18, ink=True,
+                       key=(pygame.K_ESCAPE,)):
+            up.reset()
+            self.overlay = None
+        elif up.package:
+            package = up.package
+            up.reset()
+            self.settings.save()
+            up.problem = update.install(package)
+            self.running = bool(up.problem)
 
     def show_records(self, back=None):
         self.overlay, self.back, self.sure = "records", back, False
@@ -1354,6 +1401,12 @@ class App:
         if self.overlay and scene is self.scene:
             ui.mouse, ui.click, ui.keys = saved
             self.draw_overlay(dt)
+        # Ask once, on the first screen, and never in the middle of something.
+        if (self.updater.release and not self.updater.asked and not self.overlay
+                and isinstance(self.scene, Setup)):
+            self.updater.asked = True
+            self.scene.focus = None
+            self.overlay = "update"
 
     def run(self):
         clock = pygame.time.Clock()
@@ -1374,7 +1427,6 @@ class App:
 def main():
     update.clean_up()
     app = App()
-    if len(sys.argv) == 3 and sys.argv[1] == "--join":      # restarted by an update
-        app.scene = Lobby(app)
-        app.scene.join(sys.argv[2])
+    if update.FROZEN:                   # from source, git does the updating
+        app.updater.check()
     app.run()

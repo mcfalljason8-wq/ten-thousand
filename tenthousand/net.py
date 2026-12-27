@@ -4,7 +4,6 @@ One PC hosts. It rolls every die and checks every move; each PC then plays the
 same list of moves through its own copy of the game. Messages are JSON, one per
 line. Anything read from the network is checked before it is used.
 """
-import base64
 import json
 import queue
 import secrets
@@ -20,7 +19,6 @@ from .rules import Rules
 PORT = 47810
 MAX_PLAYERS = 6
 MAX_LINE = 65_536
-PART = 45_000                   # bytes of an update per message
 MOVES = ("rolloff", "roll", "keep", "bank", "chase")
 QUERY = b'{"find": "tenthousand"}'
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
@@ -142,9 +140,7 @@ def my_address():
 class Host:
     is_host = True
 
-    def __init__(self, players, rules, bind="", port=PORT, package=None):
-        self.package = package                  # signed exe that older copies may fetch
-        self.updating = {}                      # link -> deadline
+    def __init__(self, players, rules, bind="", port=PORT):
         self.players = [list(p) for p in players]
         self.links = [None] * len(players)      # None: played on this PC
         self.rules = rules
@@ -167,8 +163,6 @@ class Host:
             self.server.close()
             raise
         self.port = self.server.getsockname()[1]
-        if package is None:
-            threading.Thread(target=self._pack, daemon=True).start()
         threading.Thread(target=self._accept, daemon=True).start()
         try:                                    # without this, joining by address still works
             self.finder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -179,9 +173,6 @@ class Host:
             self.finder.close()
 
     # -- background threads --
-    def _pack(self):
-        self.package = update.own_package()
-
     def _accept(self):
         while not self.closed:
             try:
@@ -202,7 +193,6 @@ class Host:
                     self.finder.sendto(json.dumps({
                         "game": "tenthousand", "v": VERSION, "id": self.id, "port": self.port,
                         "name": self.players[0][0] if self.players else "", "players": len(self.players),
-                        "offer": self.package is not None,
                         "open": not self.playing and len(self.players) < MAX_PLAYERS}).encode(), who)
             except OSError:
                 if self.closed:
@@ -213,11 +203,10 @@ class Host:
     def poll(self):
         while not self.fresh.empty():
             self.waiting[self.fresh.get()] = time.monotonic() + 10
-        for group in (self.waiting, self.updating):
-            for link, deadline in list(group.items()):
-                if time.monotonic() > deadline:
-                    link.close()
-                    del group[link]
+        for link, deadline in list(self.waiting.items()):
+            if time.monotonic() > deadline:
+                link.close()
+                del self.waiting[link]
         for _ in range(200):
             try:
                 link, msg = self.inbox.get_nowait()
@@ -225,13 +214,10 @@ class Host:
                 return
             if msg is None:
                 self.waiting.pop(link, None)
-                self.updating.pop(link, None)
                 self._drop(link)
             elif link in self.waiting:
                 del self.waiting[link]
                 self._join(link, msg)
-            elif link in self.updating:
-                self._serve(link, msg)
             elif link in self.links and self.playing and msg.get("g") == self.game_no:
                 seat = self.links.index(link)
                 if msg.get("t") == "want":
@@ -244,13 +230,9 @@ class Host:
         if msg.get("t") != "hello":
             why = "That was not a 10,000 game."
         elif update.newer(VERSION, msg.get("v")):
-            why = f"The host has a newer version, {VERSION}. You need the same one to join."
-            if self.package and len(self.updating) < 5:
-                link.send(t="no", why=why, v=VERSION, offer=len(self.package))
-                self.updating[link] = time.monotonic() + 120
-                return
+            why = f"The host has a newer version, {VERSION}. Get it at {update.PAGE}"
         elif update.newer(msg.get("v"), VERSION):
-            why = f"The host has an older version, {VERSION}. Host the game yourself and they can update from you."
+            why = f"The host has an older version, {VERSION}. The host needs to update first."
         elif msg.get("v") != VERSION:
             why = f"The host has version {VERSION}. Everyone needs the same version."
         elif self.playing:
@@ -268,16 +250,6 @@ class Host:
         self.players.append([name, False, read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)])
         self.links.append(link)
         self.sync()
-
-    # The three update messages must stay as they are: old versions rely on them.
-    #   no {v, offer: size}  ->  get {at}  ->  part {at, data}
-    def _serve(self, link, msg):
-        """Send an older copy a piece of this version."""
-        at = msg.get("at")
-        if msg.get("t") == "get" and type(at) is int and 0 <= at < len(self.package):
-            data = base64.b64encode(self.package[at:at + PART]).decode()
-            link.send(t="part", at=at, data=data)
-            self.updating[link] = time.monotonic() + 120
 
     def _drop(self, link):
         if link not in self.links:
@@ -343,7 +315,7 @@ class Host:
         self.server.close()
         if self.finder:
             self.finder.close()
-        for link in [*self.links, *self.waiting, *self.updating]:
+        for link in [*self.links, *self.waiting]:
             if link:
                 link.close()
 
@@ -353,10 +325,6 @@ class Client:
     is_host = False
 
     def __init__(self, address, name, body, pips):
-        self.address = address.strip()
-        self.offer = None                       # (version, size) the host can send us
-        self.got = None                         # what has arrived of it
-        self.package = None                     # all of it, not yet checked
         self.hello = {"t": "hello", "v": VERSION, "name": name, "body": body, "pips": pips}
         self.players, self.rules, self.you, self.game_no = [], Rules(), -1, 0
         self.stream, self.sels = deque(), deque()
@@ -391,52 +359,12 @@ class Client:
                 return
             if msg is None:
                 self.ended = self.ended or "The host closed the game, or the connection was lost."
-            elif msg.get("t") == "no" and self._offered(msg):
-                pass
-            elif msg.get("t") == "part":
-                self._part(msg)
             elif msg.get("t") == "no":
                 self.ended = "".join(c for c in str(msg.get("why")) if c.isprintable())[:120]
             elif msg.get("t") == "sel":
                 self.sels.append((None, msg))
             elif msg.get("t") in ("lobby", "start", "act", "cpu", "redo"):
                 self.stream.append(msg)
-
-    # -- updating --
-    def _offered(self, msg):
-        version, size = msg.get("v"), msg.get("offer")
-        if (update.FROZEN and update.newer(version, VERSION) and type(size) is int
-                and 0 < size <= update.MAX_SIZE):
-            self.offer = version, size
-            return True
-        return False
-
-    def fetch(self):
-        """Start downloading. Only call this once the player has agreed."""
-        self.got, self.wanted = bytearray(), 0
-        self._ask_more()
-
-    def _ask_more(self):
-        while self.wanted < self.offer[1] and self.wanted - len(self.got) < 16 * PART:
-            self.link.send(t="get", at=self.wanted)
-            self.wanted += PART
-
-    def _part(self, msg):
-        if self.got is None or self.package or self.ended:
-            return
-        at, size = len(self.got), self.offer[1]
-        try:
-            data = base64.b64decode(msg["data"], validate=True)
-        except (KeyError, ValueError, TypeError):
-            data = b""
-        if msg.get("at") != at or len(data) != min(PART, size - at):
-            self.ended = "The download was damaged. Nothing was changed."
-            return
-        self.got += data
-        if len(self.got) == size:
-            self.package = bytes(self.got)
-        else:
-            self._ask_more()
 
     def load(self, msg):
         """Take in the players and rules of a lobby or start message."""
@@ -519,7 +447,6 @@ class Finder:
                 "players": int(msg["players"]), "open": bool(msg["open"]),
                 "same": msg["v"] == VERSION,
                 "version": msg["v"] if update.number(msg["v"]) else "?",
-                "update": bool(msg.get("offer")) and update.newer(msg["v"], VERSION),
                 "seen": time.monotonic()}
         except (ValueError, KeyError, TypeError, RecursionError):
             pass

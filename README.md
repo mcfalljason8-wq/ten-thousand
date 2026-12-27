@@ -1,11 +1,26 @@
 # 10,000
 
-The dice game, for 2 to 6 people or computer players, on one PC or over a network.
+The dice game, for 2 to 6 people or computer players, on one Windows PC or over a network.
 
-- **Play:** double-click `dist\TenThousand.exe`, or run `python main.py` (it uses the project's `.venv` by itself).
+**[Download TenThousand.exe](https://github.com/mcfalljason8-wq/ten-thousand/releases/latest/download/TenThousand.exe)**
+and double-click it. There is nothing to install. Put it in a folder of your own, such as Documents, so it can update
+itself. The exe is not code-signed, so Windows may warn about an unknown publisher the first time:
+choose **More info > Run anyway**.
+
 - **Keys:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
+- **Updates:** when it starts, the game asks GitHub whether there is a newer version, and offers it if so. Nothing is
+  downloaded unless you click **Update now**. The download is checked against the SHA-256 GitHub lists for it.
+
+## From source
+
+Needs Python 3.13. Source copies do not update themselves.
+
+- **Set up:** `python -m venv .venv`, then `.venv\Scripts\python -m pip install -r requirements.txt`
+- **Run:** `python main.py` (it uses the project's `.venv` by itself)
 - **Build the exe:** `powershell -ExecutionPolicy Bypass -File build.ps1`
 - **Test:** `.venv\Scripts\python -m pytest`
+- **Release:** raise `VERSION` in `tenthousand/__init__.py`, build, and publish a GitHub release tagged `v` + that version
+  with `TenThousand.exe` attached. Copies in use find it the next time they start.
 
 ## Network play
 
@@ -17,23 +32,13 @@ address the host's screen shows. Everyone needs the same version.
 - To play over the internet, use a VPN such as Tailscale and join by its address, or forward TCP port 47810 to the host.
 - The connection is not encrypted and has no password, so only host on networks you trust.
 
-### Updating over the network
-
-When someone with an older exe (1.3.0 or later) joins a newer host, they are offered the host's version. If they accept,
-it is copied over, checked, swapped in, and the game restarts and joins again.
-
-Only exes signed with the author's private key are accepted. `build.ps1` signs each build with
-`%APPDATA%\TenThousand-signing\private.key`, which is not part of this project. Keep a backup and never share it:
-anyone who has it can make updates that every copy trusts, and without it no more updates can be made this way.
-Raise `VERSION` in `tenthousand/__init__.py` for every release.
-
 | File | What it does |
 |---|---|
 | `tenthousand/rules.py` | Scoring and house rules |
 | `tenthousand/game.py` | Turns, busting, banking, final round |
 | `tenthousand/records.py` | All-time records |
 | `tenthousand/net.py`, `lobby.py` | Network play and its screens |
-| `tenthousand/update.py`, `tools/sign.py` | Updating from the host, and signing builds |
+| `tenthousand/update.py` | Updating from GitHub releases |
 | `tenthousand/ai.py` | Computer player |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py` | Screens |
