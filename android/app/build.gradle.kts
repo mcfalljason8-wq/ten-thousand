@@ -24,14 +24,12 @@ android {
         targetSdk = 35
         versionName = version
         versionCode = version.split(".").fold(0) { n, part -> n * 100 + part.toInt() }
+        // Phones need arm64-v8a, emulators on a PC x86_64.   gradle -Pabis=arm64-v8a,x86_64 ...
+        ndk { abiFilters += (findProperty("abis") as String? ?: "arm64-v8a").split(",") }
     }
     buildFeatures { buildConfig = true }
     buildTypes {
-        debug { ndk { abiFilters += listOf("arm64-v8a", "x86_64") } }
-        release {                               // signed afterwards, with a key that is not in here
-            isMinifyEnabled = false
-            ndk { abiFilters += listOf("arm64-v8a") }
-        }
+        release { isMinifyEnabled = false }     // signed afterwards, with a key that is not in here
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
