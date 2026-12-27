@@ -249,12 +249,19 @@ def test_busts_on_the_pad(app):
     a = t.game.players[0]
     a.history += [700, None]                    # and later a bust on the first throw
     a.lost[2] = 0
-    assert t.pad_lines(a) == ["bust −100", 700, "bust"]
+    assert t.pad_lines(a) == [("bust", "bust −100"), ("total", "700"), ("bust", "bust")]
     app.overlay = "menu"
     step(app, click=(640, 416))
-    assert t.pad_lines(a) == ["bust", 700, "bust"]
+    assert t.pad_lines(a) == [("bust", "bust"), ("total", "700"), ("bust", "bust")]
     step(app, click=(640, 416))
-    assert t.pad_lines(a) == [700]
+    assert t.pad_lines(a) == [("total", "700")]
+    a.history.append(1500)                      # hidden busts do not break the sum
+    assert t.pad_lines(a)[1:] == [("add", "+ 800"), ("total", "1,500")]
     assert A.Settings().busts == "hide"         # remembered
     step(app, click=(640, 416))
     assert app.settings.busts == "points"
+
+
+def test_title_bar_shows_the_version(app):
+    from tenthousand import VERSION
+    assert pygame.display.get_caption()[0] == f"10,000  v{VERSION}"

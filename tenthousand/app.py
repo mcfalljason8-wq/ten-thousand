@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pygame
 
-from . import ai, dice3d, net, update
+from . import VERSION, ai, dice3d, net, update
 from .game import BUST, OVER, Game, Player
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
@@ -741,14 +741,18 @@ class Table:
             self.do("bank", self.selected)
 
     def pad_lines(self, player):
-        """A player's column on the pad: totals as numbers, busts as text."""
-        style, lines = self.app.settings.busts, []
+        """A player's column on the pad, worked like a sum on paper:
+        (kind, text) with kind "total", "add" or "bust"."""
+        style, lines, before = self.app.settings.busts, [], 0
         for k, total in enumerate(player.history):
             if total is not None:
-                lines.append(total)
+                if before:
+                    lines.append(("add", f"+ {total - before:,}"))
+                lines.append(("total", f"{total:,}"))
+                before = total
             elif style != "hide":
                 lost = player.lost.get(k, 0) if style == "points" else 0
-                lines.append(f"bust −{lost:,}" if lost else "bust")
+                lines.append(("bust", f"bust −{lost:,}" if lost else "bust"))
         return lines
 
     def draw_pad(self):
@@ -778,26 +782,30 @@ class Table:
 
         top += n * row + 14
         col = (w - 32) / n
-        size = 16 if n <= 4 else 14 if n == 5 else 12
-        rows = int((PAD[1] + PAD[3] - 18 - top - 26) // 24)
+        size = 16 if n <= 4 else 13 if n == 5 else 11
+        pitch = 21
+        rows = int((PAD[1] + PAD[3] - 18 - top - 28) // pitch)
         for i, p in enumerate(game.players):
             cx = x + 16 + col * (i + .5)
             ui.text(ui.fit(p.name, "hand", size - 1, col - 6), cx, top + 8, "hand", size - 1, FADED, "center")
             if i:
-                ui.line(cx - col / 2, top, cx - col / 2, top + 26 + rows * 24, PAPER_LINE)
+                ui.line(cx - col / 2, top, cx - col / 2, top + 28 + rows * pitch, PAPER_LINE)
             shown = self.pad_lines(p)[-rows:]
-            last = max((k for k, v in enumerate(shown) if type(v) is int), default=-1)
-            for k, value in enumerate(shown):
-                cy = top + 26 + 24 * k + 12
-                if type(value) is str:
-                    if ui.width(value, "hand", size - 2) > col - 6:
-                        value = value.removeprefix("bust ")
-                    ui.text(value, cx, cy, "hand", size - 2, RED, "center")
+            if shown and shown[0][0] == "add":      # its first number has scrolled off
+                shown = shown[1:]
+            last = max((k for k, line in enumerate(shown) if line[0] == "total"), default=-1)
+            half = ui.width("+ 1,000", "hand", size) / 2
+            for k, (kind, text) in enumerate(shown):
+                cy = top + 28 + pitch * (k + .5)
+                if kind == "bust":
+                    if ui.width(text, "hand", size - 2) > col - 6:
+                        text = text.removeprefix("bust ")
+                    ui.text(text, cx, cy, "hand", size - 2, RED, "center")
                     continue
-                r = ui.text(f"{value:,}", cx, cy, "hand", size, INK if k == last else FADED, "center")
-                if k != last:
-                    pygame.draw.line(ui.screen, FADED, (r.left - 2, r.centery + ui.px(3)),
-                                     (r.right + 2, r.centery - ui.px(2)), ui.px(1.4))
+                ui.text(text, cx + half, cy, "handb" if k == last else "hand", size,
+                        INK if kind == "add" or k == last else FADED, "midright")
+                if k and shown[k - 1][0] == "add":
+                    ui.line(cx - half, cy - pitch / 2, cx + half, cy - pitch / 2, INK, 1.4)
         ui.line(x + 16, top + 24, x + w - 16, top + 24, PAPER_LINE, 2)
 
         if ui.button((890, 718, 174, 44), "Scoring", size=17):
@@ -1104,7 +1112,7 @@ class App:
         pygame.display.init()
         pygame.font.init()
         pygame.display.set_icon(pygame.image.load(str(ASSETS / "icon.png")))
-        pygame.display.set_caption("10,000")
+        pygame.display.set_caption(f"10,000  v{VERSION}")
         if size is None:
             dw, dh = pygame.display.get_desktop_sizes()[0]
             k = min(dw * .86 / W, dh * .84 / H)
