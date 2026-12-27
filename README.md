@@ -11,9 +11,10 @@ The dice game, for 2 to 6 people or computer players on one PC.
 |---|---|
 | `tenthousand/rules.py` | Scoring and house rules |
 | `tenthousand/game.py` | Turns, busting, banking, final round |
+| `tenthousand/records.py` | All-time records |
 | `tenthousand/ai.py` | Computer player |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py` | Screens |
 | `tools/make_assets.py` | Regenerates sounds, textures and icon |
 
-Names, rules and sound settings are saved in `%APPDATA%\TenThousand\settings.json`.
+Players, rules and sound settings are saved in `%APPDATA%\TenThousand\settings.json`, and records in `records.json` next to it.

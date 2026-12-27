@@ -43,6 +43,8 @@ class Game:
 
     def _begin_turn(self):
         self.turn_points = 0
+        self.turn_rolls = 0
+        self.turn_hots = 0        # times all six scored this turn
         self.active = list(DICE)  # dice still to be rolled
         self.values = {}          # die -> face for the throw on the table
         self.hot = False          # all six just scored
@@ -52,6 +54,7 @@ class Game:
         if self.phase != READY:
             raise ValueError("cannot roll now")
         self.hot = False
+        self.turn_rolls += 1
         self.values = {d: self.rng.randint(1, 6) for d in self.active}
         self.phase = CHOOSE if best(self.values.values(), self.rules)[1] else BUST
         return self.values
@@ -93,6 +96,7 @@ class Game:
         self.active = [d for d in self.active if d not in dice]
         if not self.active:
             self.hot = True
+            self.turn_hots += 1
             self.active = list(DICE)
         self.phase = READY
         return found

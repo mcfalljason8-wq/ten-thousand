@@ -176,3 +176,65 @@ def test_color_sliders_drag(app):
     app.ui.held, app.ui.mouse = False, (958, 404)
     app.frame(.05)
     assert app.scene.hsv[0] == .5
+
+
+def test_records_from_play(app):
+    t = turn(app, [1, 1, 1, 5, 2, 3, 5, 2], house=False)
+    step(app, keys=[pygame.K_a])
+    step(app, keys=[pygame.K_SPACE])            # 1,050 from one throw, then two dice
+    while t.mode != "choose":
+        step(app)
+    step(app, keys=[pygame.K_a])
+    step(app, keys=[pygame.K_RETURN])
+    best = A.Records(app.records.path).best     # as saved on disk
+    assert (best["roll"]["value"], best["roll"]["detail"]) == (1050, "Three 1s + 5")
+    assert (best["turn"]["value"], best["turn"]["detail"], best["turn"]["name"]) == (1100, "2 rolls", "A")
+    assert t.toast is None and "bust" not in best
+
+
+def test_records_for_wins_busts_and_beaten_ones(app):
+    app.records.offer("roll", 50, "Old")
+    t = turn(app, [1, 2, 3, 3, 4, 6, 2, 3, 4, 6, 6], house=False)
+    step(app, keys=[pygame.K_a])
+    step(app, keys=[pygame.K_SPACE])
+    assert t.toast[0] == "New record!  Highest single roll: 100"
+    while t.mode != "bust":
+        step(app)
+    assert app.records.value("bust") == 100
+    a, b = t.game.players
+    a.total, b.total, a.history = 10_400, 9_000, [None] * 12
+    t.finish()
+    assert [app.records.value(k) for k in ("win", "margin", "close", "quick")] == [10_400, 1_400, 1_400, 12]
+    step(app)
+    y = (800 - (230 + 92 + 30)) / 2 + 352 - 55
+    step(app, click=(625, y))                   # Records button on the result
+    assert app.overlay == "records" and app.scene is t
+    step(app, keys=[pygame.K_ESCAPE])
+    assert app.overlay is None and app.scene is t
+
+
+def test_computers_do_not_set_records(app):
+    t = turn(app, [1, 1, 1, 5, 2, 3], house=False)
+    t.game.players[0].cpu = True
+    t.selected = {0, 1, 2}
+    t.bank()
+    assert app.records.best == {}
+
+
+def test_clearing_records_takes_two_clicks(app):
+    app.records.offer("win", 10_000, "A")
+    step(app, click=(138, 747))
+    assert app.overlay == "records"
+    step(app, click=(390, 680))
+    assert app.records.best
+    step(app, click=(390, 680))
+    assert A.Records(app.records.path).best == {}
+
+
+def test_record_book(tmp_path):
+    book = A.Records(tmp_path / "records.json")
+    assert book.offer("close", 200, "A") and not book.offer("close", 300, "B") and book.offer("close", 50, "C")
+    assert book.offer("win", 10_000, "A") and not book.offer("win", 10_000, "B")
+    book.path.write_text("{broken")
+    assert A.Records(book.path).best == {}
+    assert (tmp_path / "records.damaged.json").read_text() == "{broken"

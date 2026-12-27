@@ -6,12 +6,14 @@ import math
 import os
 import random
 from dataclasses import asdict, fields
+from datetime import date
 from pathlib import Path
 
 import pygame
 
 from . import ai, dice3d
 from .game import BUST, OVER, Game, Player
+from .records import KINDS, Records, beats
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
                  SOFT, UI, H, W)
@@ -208,6 +210,9 @@ class Table:
         players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
         self.paints = [(p[2], p[3]) for p in setup.players]
         self.needed = None              # face wanted while chasing a straight
+        self.before = {k: app.records.value(k) for k in KINDS}
+        self.broken = set()             # records set during this game
+        self.toast = None
         self.game = Game(players, setup.rules)
         self.dice = [Die() for _ in range(6)]
         self.selected = set()
@@ -229,6 +234,18 @@ class Table:
 
     def say(self, text, sub="", seconds=1.6, color=CREAM):
         self.banner = [text, sub, 0.0, seconds, color]
+
+    def record(self, kind, value, player, detail=""):
+        """Offer a result to the record book. Only people set records."""
+        if player.cpu:
+            return
+        if self.game.rules.house:
+            detail += ", house rules" if detail else "house rules"
+        if self.app.records.offer(kind, value, player.name, detail):
+            self.broken.add(kind)
+            old = self.before[kind]
+            if old is not None and beats(kind, value, old):     # stay quiet while the book is new
+                self.toast = [f"New record!  {KINDS[kind][0]}: {value:,}", 0.0]
 
     def spots(self, n):
         cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
@@ -313,6 +330,8 @@ class Table:
         self.timer = .7
         if game.phase == BUST:
             lost = f"{game.turn_points:,} points lost" if game.turn_points else "Nothing scored"
+            if game.turn_points:
+                self.record("bust", game.turn_points, game.player, f"on roll {game.turn_rolls}")
             if self.needed:
                 lost = f"Needed a {self.needed}" + (f". {lost}" if game.turn_points else "")
             for i in game.active:
@@ -374,7 +393,11 @@ class Table:
         """Keep the selected dice and slide them up to the rail."""
         chosen = sorted(self.selected, key=lambda d: self.game.values[d])
         faces = {d: self.game.values[d] for d in chosen}
-        self.game.keep(chosen)
+        found = self.game.keep(chosen)
+        player = self.game.player
+        self.record("roll", found.points, player, " + ".join(label for label, _ in found.parts))
+        if self.game.hot:
+            self.record("hot", self.game.turn_hots, player)
         for d in chosen:
             die = self.dice[d]
             die.r = dice3d.FACE_UP[faces[d]]
@@ -397,6 +420,8 @@ class Table:
         was_final = game.final_by is not None
         self.set_aside()
         points = game.turn_points
+        self.record("turn", points, player,
+                    f"{game.turn_rolls} roll{'s' if game.turn_rolls > 1 else ''}")
         game.bank()
         self.sounds.play("bank")
         self.say(f"+{points:,}", f"{player.name} has {player.total:,}", 1.4)
@@ -413,6 +438,14 @@ class Table:
         self.mode = "over"
         self.seat = None
         self.sounds.play("win")
+        if len(self.game.winners) == 1:
+            winner = self.game.winners[0]
+            second = max((p for p in self.game.players if p is not winner), key=lambda p: p.total)
+            margin = winner.total - second.total
+            self.record("win", winner.total, winner, f"against {second.name}")
+            self.record("margin", margin, winner, f"{winner.total:,} to {second.total:,}")
+            self.record("close", margin, winner, f"{winner.total:,} to {second.total:,}")
+            self.record("quick", len(winner.history), winner, f"with {winner.total:,}")
         colors = (BRASS, CREAM, (196, 78, 62), (62, 142, 134), (120, 134, 190))
         self.confetti = [[random.uniform(0, W), random.uniform(-700, 0), random.uniform(110, 230),
                           random.uniform(0, 6), random.choice(colors)] for _ in range(150)]
@@ -425,6 +458,10 @@ class Table:
             self.banner[2] += dt
             if self.banner[2] >= self.banner[3]:
                 self.banner = None
+        if self.toast:
+            self.toast[1] += dt
+            if self.toast[1] >= 3:
+                self.toast = None
         self.timer = max(0, self.timer - dt)
         if self.mode in ("busy", "bust", "off_won"):
             if self.timer <= 0:
@@ -604,9 +641,15 @@ class Table:
             self.app.overlay = "menu"
 
     def draw_banner(self):
+        ui = self.ui
+        if self.toast:
+            text, age = self.toast
+            a = int(255 * max(0, min(1, age / .2, (3 - age) / .4)))
+            w = ui.width(text, "bold", 19) + 44
+            ui.box((445 - w / 2, 158, w, 40), BRASS, 20, (122, 84, 34), 2, a)
+            ui.text(text, 445, 177, "bold", 19, DARK, "center", a)
         if not self.banner:
             return
-        ui = self.ui
         text, sub, age, total, color = self.banner
         a = max(0, min(1, age / .15, (total - age) / .25))
         ui.box((FELT[0], 300, FELT[2], 150), (12, 30, 30), 0, alpha=int(225 * a))
@@ -624,7 +667,8 @@ class Table:
             w = 3 + 6 * abs(math.sin(bit[3]))
             pygame.draw.rect(ui.screen, bit[4], ui.rect((bit[0] + 14 * math.sin(bit[3] * .5), bit[1], w, 12)))
         ranks = sorted(game.players, key=lambda p: -p.total)
-        h = 230 + 46 * len(ranks)
+        news = len(self.broken)
+        h = 230 + 46 * len(ranks) + (30 if news else 0)
         x, y = 400, (H - h) / 2
         ui.box((x, y, 480, h), PAPER, 12)
         winners = game.winners
@@ -640,9 +684,14 @@ class Table:
                 ui.box((x + 30, cy - 20, 420, 42), (250, 218, 140), 8)
             ui.text(p.name, x + 48, cy, "handb" if won else "hand", 21, INK)
             ui.text(f"{p.total:,}", x + 432, cy, "handb" if won else "hand", 21, INK, "midright")
-        if ui.button((x + 30, y + h - 82, 200, 54), "Change setup", ink=True):
+        if news:
+            ui.text(f"{news} new record{'s' if news > 1 else ''} this game", 640, y + h - 112,
+                    "handb", 19, RED, "center")
+        if ui.button((x + 30, y + h - 82, 130, 54), "Change setup", ink=True, size=17):
             self.app.scene = Setup(self.app)
-        elif ui.button((x + 250, y + h - 82, 200, 54), "Play again", primary=True, key=BANK_KEYS + ROLL_KEYS):
+        elif ui.button((x + 170, y + h - 82, 110, 54), "Records", ink=True, size=17):
+            self.app.show_records()
+        elif ui.button((x + 290, y + h - 82, 160, 54), "Play again", primary=True, key=BANK_KEYS + ROLL_KEYS):
             self.app.scene = Table(self.app)
 
 
@@ -678,6 +727,9 @@ class Setup:
                 62, 128, "ui", 19, SOFT)
         self.draw_players(ui, cfg)
         self.draw_rules(ui, cfg)
+        if ui.button((58, 722, 160, 50), "Records", size=18):
+            self.focus = None
+            self.app.show_records()
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
             self.app.scene = Table(self.app)
@@ -869,6 +921,9 @@ class App:
         self.ui = UI()
         self.settings = Settings()
         self.sounds = Sounds(self.settings)
+        self.records = Records(settings_path().with_name("records.json"))
+        self.back = None                # overlay to return to from the records
+        self.sure = False               # "clear records" was clicked once
         self.ui.on_tap = lambda: self.sounds.play("tap")
         self.wood = pygame.image.load(str(ASSETS / "wood.jpg")).convert()
         self.felt = pygame.image.load(str(ASSETS / "felt.png")).convert()
@@ -948,6 +1003,9 @@ class App:
         if self.overlay == "dice":
             self.scene.draw_picker(dt)
             return
+        if self.overlay == "records":
+            self.draw_records()
+            return
         if self.overlay == "scoring":
             lines = scoring_lines(self.settings.rules)
             h = 150 + 38 * len(lines)
@@ -964,21 +1022,58 @@ class App:
                          key=(pygame.K_ESCAPE,) + BANK_KEYS):
                 self.overlay = None
             return
-        ui.box((470, 176, 340, 448), PAPER, 10)
-        ui.text("Paused", 640, 222, "display", 30, INK, "center")
+        ui.box((470, 144, 340, 512), PAPER, 10)
+        ui.text("Paused", 640, 190, "display", 30, INK, "center")
         x, w = 506, 268
-        if ui.button((x, 262, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
+        if ui.button((x, 230, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
             self.overlay = None
-        elif ui.button((x, 326, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
+        elif ui.button((x, 294, w, 52), "Records", ink=True):
+            self.show_records("menu")
+        elif ui.button((x, 358, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
             self.settings.sound = not self.settings.sound
             self.settings.save()
-        elif ui.button((x, 390, w, 52), "Window" if self.full else "Full screen", ink=True):
+        elif ui.button((x, 422, w, 52), "Window" if self.full else "Full screen", ink=True):
             self.toggle_full()
-        elif ui.button((x, 454, w, 52), "End game, change setup", ink=True, size=18):
+        elif ui.button((x, 486, w, 52), "End game, change setup", ink=True, size=18):
             self.overlay, self.scene = None, Setup(self)
-        elif ui.button((x, 518, w, 52), "Quit", ink=True):
+        elif ui.button((x, 550, w, 52), "Quit", ink=True):
             self.running = False
-        ui.text("Space rolls, Enter banks, A best pick", 640, 598, "ui", 15, FADED, "center")
+        ui.text("Space rolls, Enter banks, A best pick", 640, 630, "ui", 15, FADED, "center")
+
+    def show_records(self, back=None):
+        self.overlay, self.back, self.sure = "records", back, False
+
+    def draw_records(self):
+        ui, book = self.ui, self.records
+        ui.box((250, 74, 780, 652), PAPER, 10)
+        ui.box((250, 74, 780, 12), (150, 48, 40), 3)
+        ui.text("Records", 286, 124, "handb", 30, INK)
+        ui.text("set by people, not computer players", 994, 128, "hand", 15, FADED, "midright")
+        for i, (kind, (title, _)) in enumerate(KINDS.items()):
+            y = 184 + 58 * i
+            ui.line(286, y + 28, 994, y + 28, (218, 209, 186))
+            ui.text(title, 286, y, "bold", 19, INK)
+            best = book.best.get(kind)
+            if not best:
+                ui.text("not set yet", 706, y, "hand", 16, FADED)
+                continue
+            value = f"{best['value']:,}" + (" turns" if kind == "quick" else "")
+            ui.text(value, 670, y, "handb", 23, INK, "midright")
+            ui.text(ui.fit(best["name"], "handb", 18, 190), 706, y - 11, "handb", 18, INK)
+            try:
+                day = date.fromisoformat(best["date"])
+                when = f"{day:%b} {day.day}, {day.year}"
+            except ValueError:
+                when = best["date"]
+            ui.text(when, 994, y - 9, "ui", 14, FADED, "midright")
+            ui.text(ui.fit(best["detail"], "ui", 14, 288), 706, y + 13, "ui", 14, FADED)
+        if ui.button((286, 658, 210, 46), "Click again to clear" if self.sure else "Clear records",
+                     bool(book.best), size=17, ink=True):
+            if self.sure:
+                book.clear()
+            self.sure = not self.sure
+        if ui.button((834, 658, 160, 46), "Back", primary=True, key=(pygame.K_ESCAPE,) + ENTER_KEYS):
+            self.overlay = self.back
 
     def toggle_full(self):
         self.full = not self.full
@@ -1025,11 +1120,13 @@ class App:
         if not self.overlay:
             scene.update(dt)
         scene.draw()
-        if self.overlay or result:
-            ui.mouse, ui.click, ui.keys = saved
         if result:
+            if not self.overlay:
+                ui.mouse, ui.click, ui.keys = saved
+                saved = (-1, -1), None, []      # used up; not for an overlay it opens
             scene.draw_result(dt)
-        elif self.overlay and scene is self.scene:
+        if self.overlay and scene is self.scene:
+            ui.mouse, ui.click, ui.keys = saved
             self.draw_overlay(dt)
 
     def run(self):
