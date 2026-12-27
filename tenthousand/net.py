@@ -98,6 +98,7 @@ class Link:
                 if msg is None:
                     self.sock.shutdown(socket.SHUT_WR)
                     time.sleep(.3)      # let the last message be read before the socket goes
+                    hang_up(self.sock)
                     break
                 self.sock.sendall(json.dumps(msg).encode() + b"\n")
         except OSError:
@@ -124,6 +125,16 @@ class Link:
             pass
         self.close()
         self.inbox.put((self, None))
+
+
+def hang_up(sock):
+    """Close a socket that another thread may be waiting on. Outside Windows,
+    closing alone leaves that thread waiting and the port taken."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
 
 
 def my_address():
@@ -157,6 +168,8 @@ class Host:
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 self.server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:                               # Android: allow hosting again straight away
+                self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.server.bind((bind, port))
             self.server.listen(8)
         except OSError:
@@ -167,6 +180,7 @@ class Host:
         try:                                    # without this, joining by address still works
             self.finder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.finder.bind((bind, port))
+            self.finder.settimeout(1)           # so that it notices when hosting stops
             self.find_port = self.finder.getsockname()[1]
             threading.Thread(target=self._answer, daemon=True).start()
         except OSError:
@@ -194,6 +208,8 @@ class Host:
                         "game": "tenthousand", "v": VERSION, "id": self.id, "port": self.port,
                         "name": self.players[0][0] if self.players else "", "players": len(self.players),
                         "open": not self.playing and len(self.players) < MAX_PLAYERS}).encode(), who)
+            except TimeoutError:
+                pass
             except OSError:
                 if self.closed:
                     return
@@ -312,7 +328,7 @@ class Host:
 
     def close(self):
         self.closed = True
-        self.server.close()
+        hang_up(self.server)
         if self.finder:
             self.finder.close()
         for link in [*self.links, *self.waiting]:
@@ -403,7 +419,8 @@ class Finder:
     def _sockets(self):
         """One per network card, as a broadcast only leaves through one of them."""
         try:
-            cards = socket.gethostbyname_ex(socket.gethostname())[2]
+            cards = [c for c in socket.gethostbyname_ex(socket.gethostname())[2]
+                     if not c.startswith("127.")]       # all a phone gives here is itself
         except OSError:
             cards = []
         for card in (cards or [""]) if self.targets is None else [""]:

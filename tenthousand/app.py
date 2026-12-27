@@ -141,14 +141,15 @@ def scoring_lines(rules):
 
 class Die:
     """What one die looks like right now. The engine decides what it rolled."""
-    def __init__(self):
+    def __init__(self, size=DIE, start=START):
+        self.size, self.start = size, start
         self.shown = False
         self.paint = dice3d.IVORY, dice3d.PIP
         self.reset()
 
     def reset(self):
         self.throw = None
-        self.pos, self.side, self.z = START, DIE, DIE / 2
+        self.pos, self.side, self.z = self.start, self.size, self.size / 2
         self.r = dice3d.IDENT
         self.glide = None
         self.kept = self.dim = False
@@ -158,8 +159,8 @@ class Die:
     def toss(self, face, target, delay):
         self.reset()
         self.shown = True
-        start = (START[0] + random.uniform(-60, 60), START[1] + random.uniform(-40, 40))
-        self.throw = dice3d.Throw(face, start, target, DIE, delay)
+        start = (self.start[0] + random.uniform(-60, 60), self.start[1] + random.uniform(-40, 40))
+        self.throw = dice3d.Throw(face, start, target, self.size, delay)
         self.pos = start
 
     def glide_to(self, target, side=None, time=.35):
@@ -204,13 +205,6 @@ class Die:
         ui.screen.blit(img, img.get_rect(center=ui.pt(x, y - up)))
 
 
-def spots(n):
-    """Places in the tray for n dice to land without touching."""
-    cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
-    return [(x + random.uniform(-38, 38) + 55, y + random.uniform(-20, 20))
-            for x, y in random.sample(cells, n)]
-
-
 class Table:
     """A game in progress."""
     def __init__(self, app, wire=None):
@@ -227,7 +221,7 @@ class Table:
         self.broken = set()             # records set during this game
         self.toast = None
         self.game = Game(players, setup.rules, net.Feed() if wire else None)
-        self.dice = [Die() for _ in range(6)]
+        self.dice = [self.new_die() for _ in range(6)]
         self.selected = set()
         self.kept = 0                   # slots used on the rail
         self.seat = None                # whose turn is on show (None during the roll-off)
@@ -240,6 +234,25 @@ class Table:
         self.confetti = []
         self.mode = "off_wait"
         pygame.key.set_repeat()         # a held key must not roll twice
+
+    # -- where things go; the phone has its own layout -----------------------------
+    def new_die(self):
+        return Die()
+
+    def spots(self, n):
+        """Places in the tray for n dice to land without touching."""
+        cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
+        return [(x + random.uniform(-38, 38) + 55, y + random.uniform(-20, 20))
+                for x, y in random.sample(cells, n)]
+
+    def rail_spot(self, k):
+        """Middle of place k for kept dice, and how big they are there."""
+        return (RAIL[0] + 55 + 100 * k, RAIL[1] + 34), KEPT
+
+    def off_spot(self, i):
+        """Where player i's die lands in the roll-off."""
+        n = len(self.game.players)
+        return 445 + (i - (n - 1) / 2) * min(150, 700 / n), 360
 
     # -- helpers ---------------------------------------------------------------
     def wait(self, seconds, then, mode="busy"):
@@ -415,13 +428,10 @@ class Table:
         rolls, top = self.game.roll_off(self.contenders)
         self.off_rolls.update(rolls)
         self.sounds.play("shake")
-        n = len(self.game.players)
-        step = min(150, 700 / n)
         def go():
             for k, i in enumerate(rolls):
                 self.dice[i].paint = self.paints[i]
-                x = 445 + (i - (n - 1) / 2) * step
-                self.dice[i].toss(rolls[i], (x, 360), k * .05)
+                self.dice[i].toss(rolls[i], self.off_spot(i), k * .05)
             self.mode = "off_roll"
         for i in self.contenders:
             self.dice[i].shown = False
@@ -461,7 +471,7 @@ class Table:
         self.mode = "busy"
         for i in self.game.active:
             if self.dice[i].shown and not self.dice[i].kept:
-                self.dice[i].glide_to(START, time=.4)
+                self.dice[i].glide_to(self.dice[i].start, time=.4)
         self.wait(.55, self.throw)
 
     def throw(self):
@@ -470,7 +480,7 @@ class Table:
             for d in self.dice:
                 d.shown = False
         values = self.game.roll()
-        for k, (i, spot) in enumerate(zip(values, spots(len(values)))):
+        for k, (i, spot) in enumerate(zip(values, self.spots(len(values)))):
             self.dice[i].toss(values[i], spot, k * .045)
         self.mode = "rolling"
 
@@ -512,7 +522,7 @@ class Table:
         die = self.game.chase_straight()
         spot = self.dice[die].pos
         self.sounds.play("shake")
-        self.dice[die].glide_to(START, time=.4)
+        self.dice[die].glide_to(self.dice[die].start, time=.4)
         def go():
             self.dice[die].toss(self.game.values[die], spot, 0)
             self.mode = "rolling"
@@ -558,7 +568,7 @@ class Table:
             die = self.dice[d]
             die.r = dice3d.FACE_UP[faces[d]]
             die.kept = True
-            die.glide_to((RAIL[0] + 55 + 100 * self.kept, RAIL[1] + 34), KEPT)
+            die.glide_to(*self.rail_spot(self.kept))
             self.kept += 1
         self.selected.clear()
 
@@ -678,7 +688,8 @@ class Table:
         ui, game = self.ui, self.game
         for i in game.active:
             x, y = self.dice[i].pos
-            if ui.clicked((x - DIE * .65, y - DIE * .75, DIE * 1.3, DIE * 1.4)):
+            size = self.dice[i].size
+            if ui.clicked((x - size * .65, y - size * .75, size * 1.3, size * 1.4)):
                 self.pick(i)
         for face in range(1, 7):
             if ui.take((pygame.K_0 + face, pygame.K_KP1 + face - 1)):

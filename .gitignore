@@ -3,3 +3,12 @@
 dist/
 __pycache__/
 .pytest_cache/
+
+# Android
+.gradle/
+android/app/build/
+android/build/
+android/local.properties
+*.apk
+*.keystore
+pc-data/

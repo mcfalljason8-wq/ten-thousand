@@ -21,7 +21,7 @@ REPO = "mcfalljason8-wq/ten-thousand"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 FILES = f"https://github.com/{REPO}/releases/download/"
 PAGE = f"github.com/{REPO}/releases"
-ASSET = "TenThousand.exe"
+ASSET, HEAD = "TenThousand.exe", b"MZ"   # the file to fetch, and how it must begin
 MAX_SIZE = 100_000_000
 FROZEN = bool(getattr(sys, "frozen", False))     # running as the exe, not from source
 
@@ -98,7 +98,7 @@ class Updater:
                     data += chunk
                     if self.job is me:
                         self.got = len(data)
-            if len(data) != size or data[:2] != b"MZ" or hashlib.sha256(data).hexdigest() != digest:
+            if len(data) != size or data[:2] != HEAD or hashlib.sha256(data).hexdigest() != digest:
                 problem = "The download was damaged. Nothing was changed."
         except Exception:
             problem = "The download did not finish. Check the internet connection."

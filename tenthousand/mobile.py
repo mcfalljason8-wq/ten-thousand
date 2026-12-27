@@ -1,0 +1,959 @@
+"""The phone version: upright screens for the same game.
+
+Rules, turns, network play and records are the Windows game's own code. Only the
+drawing is new. Nothing is painted here: every frame becomes a list of drawing
+commands, one per line, which the Android side (GameView.java) carries out.
+tools/phone.py does the same on a PC, to try the screens without a phone.
+"""
+import colorsys
+import math
+import os
+import random
+from pathlib import Path
+
+import pygame
+
+from . import VERSION, dice3d, net, update
+from . import app as A
+from .app import BUSTS, SWATCHES, contrast, scoring_lines
+from .lobby import Lobby
+from .net import MAX_PLAYERS
+from .records import KINDS, Records
+from .rules import WINNING_SCORE
+from .ui import (BRASS, BRASS_HOT, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, UI)
+
+W, MIN_H = 720, 1280                    # the page; taller phones get a taller page
+BACK = (pygame.K_ESCAPE,)
+PALE = (158, 196, 188)
+GOLD = (250, 218, 140)
+
+
+class Screen(UI):
+    """The same drawing helpers, writing commands instead of painting."""
+    def __init__(self, platform):
+        self.platform = platform
+        self.mouse, self.click, self.held, self.down = (-1, -1), None, False, False
+        self.keys, self.typed, self.hot = [], "", False
+        self.on_tap = lambda: None
+        self.waiting = None             # what to do with the text being typed
+        self.out, self._widths = [], {}
+        self.fit_to(W, MIN_H, 0, 0)
+
+    def fit_to(self, w, h, top, bottom):
+        """top and bottom are kept clear for the camera and the system bars."""
+        self.size = w, h
+        tall = h - top - bottom
+        self.s = max(.1, min(w / W, tall / MIN_H))
+        self.H = tall / self.s
+        self.ox, self.oy = (w - W * self.s) / 2, top
+
+    def put(self, *parts):
+        self.out.append("\t".join(f"{p:.1f}" if isinstance(p, float) else str(p) for p in parts))
+
+    @staticmethod
+    def ink(color, alpha=255):
+        r, g, b = (max(0, min(255, int(c))) for c in color[:3])
+        return f"{max(0, min(255, int(alpha))):02x}{r:02x}{g:02x}{b:02x}"
+
+    def area(self, r):
+        x, y = self.pt(r[0], r[1])
+        return float(x), float(y), float(r[2] * self.s), float(r[3] * self.s)
+
+    def width(self, text, font, size):
+        key = text, font
+        if key not in self._widths:
+            if len(self._widths) > 2000:
+                self._widths.clear()
+            self._widths[key] = self.platform.width(text, font)     # at size 100
+        return self._widths[key] * size / 100
+
+    def text(self, text, x, y, font="ui", size=28, color=CREAM, anchor="midleft", alpha=255):
+        x, y = self.pt(x, y)
+        text = "".join(c for c in str(text) if c.isprintable())
+        self.put("T", float(x), float(y), font, float(size * self.s), self.ink(color, alpha),
+                 {"midleft": 0, "center": 1, "midright": 2}[anchor], text)
+
+    def box(self, r, color, radius=16, border=None, line=2, alpha=255):
+        self.put("B", *self.area(r), float(radius * self.s), self.ink(color, alpha),
+                 self.ink(border, alpha) if border else "0", float(line * self.s))
+
+    def line(self, x1, y1, x2, y2, color, width=2):
+        a, b = self.pt(x1, y1), self.pt(x2, y2)
+        self.put("L", float(a[0]), float(a[1]), float(b[0]), float(b[1]), self.ink(color), float(width * self.s))
+
+    def shade(self, alpha):
+        self.put("V", self.ink((14, 8, 6), alpha))
+
+    def wood(self):
+        self.put("W")
+
+    def tray(self, r):
+        self.put("F", *self.area(r), float(self.s))
+
+    def paper(self, r):
+        self.put("P", *self.area(r), float(self.s))
+
+    def die(self, x, y, side, r, body, pips, dim=False):
+        x, y = self.pt(x, y)
+        self.put("D", float(x), float(y), float(side * self.s), *(f"{v:.4f}" for row in r for v in row),
+                 self.ink(body), self.ink(pips), int(dim))
+
+    def shadow(self, x, y, side, soft):
+        x, y = self.pt(x, y)
+        self.put("S", float(x), float(y), float(side * self.s), float(soft))
+
+    # -- controls --
+    def button(self, r, label, enabled=True, primary=False, size=28, key=None, ink=False):
+        x, y, w, h = r
+        press = enabled and self.held and self.over(r)
+        if primary:
+            fill, edge, text = (BRASS_HOT if press else BRASS), (122, 84, 34), DARK
+        elif ink:
+            fill, edge, text = ((255, 250, 236) if press else PAPER), FADED, INK
+        else:
+            fill, edge, text = ((92, 60, 44) if press else (62, 39, 29)), (138, 100, 72), CREAM
+        alpha = 255 if enabled else 95
+        self.box((x, y + 3 * press, w, h), fill, 18, edge, 3, alpha)
+        while self.width(label, "bold", size) > w - 20:
+            size -= 1
+        self.text(label, x + w / 2, y + h / 2 + 3 * press, "bold", size, text, "center", alpha)
+        pressed = enabled and (self.clicked(r) or (key and self.take(key)))
+        if pressed:
+            self.on_tap()
+        return bool(pressed)
+
+    def toggle(self, x, y, on, enabled=True):
+        """Switch centred on y, 100 wide; returns the new value."""
+        alpha = 255 if enabled else 90
+        self.box((x, y - 27, 100, 54), BRASS if on else (30, 72, 70), 27, (12, 40, 40), 3, alpha)
+        self.box((x + (52 if on else 7), y - 20, 41, 40), CREAM if on else SOFT, 20, alpha=alpha)
+        if enabled and self.clicked((x - 14, y - 40, 128, 80)):
+            self.on_tap()
+            return not on
+        return on
+
+    def field(self, r, text, hint=""):
+        """A text box; the phone's own keyboard opens when it is tapped."""
+        x, y, w, h = r
+        self.box(r, (250, 243, 224), 10, PAPER_LINE, 3)
+        self.text(self.fit(text or hint, "bold", 30, w - 32), x + 18, y + h / 2, "bold" if text else "ui", 30,
+                  INK if text else FADED)
+        return self.clicked(r)
+
+    def ask(self, title, text, limit, then):
+        self.waiting = then
+        self.platform.ask(title, text, limit)
+
+
+class Sounds(A.Sounds):
+    def __init__(self, settings, platform):
+        self.settings, self.platform = settings, platform
+
+    def play(self, name, volume=1.0):
+        if self.settings.sound:
+            self.platform.play(name, float(volume))
+        if name in ("shake", "bust", "hot", "win"):
+            self.platform.buzz(name != "shake")
+
+
+class Die(A.Die):
+    def draw(self, ui, selected):
+        up = dice3d.screen_lift(self.z, self.side) + self.lift * 14
+        height = max(0, self.z / self.side - .5) + self.lift * .25
+        x, y = self.pos
+        k = self.side / 82
+        ui.shadow(x + (7 + height * 22) * k, y + (17 + height * 14) * k, self.side, min(5, height * 3.5))
+        if selected:
+            half = self.side * .77
+            ui.box((x - half, y - half - 5, half * 2, half * 2), (32, 96, 90), 26, BRASS, 4)
+        ui.die(x, y - up, self.side, self.r, *self.paint, self.dim)
+
+
+# ---- the table ---------------------------------------------------------------------
+class Upright:
+    """How a table looks on a phone. Goes in front of Table or FreeRoll."""
+    SIDE, KEPT = 120, 74
+
+    def layout(self):
+        """(tray, top and bottom of the open felt)."""
+        top = 24 + self.bar_height
+        tray = (16, top, W - 32, self.ui.H - 330 - top)
+        return tray, top + 122, top + tray[3] - 82
+
+    @property
+    def bar_height(self):
+        return 100 if len(self.game.players) <= 3 else 180
+
+    def new_die(self):
+        return Die(self.SIDE, (560, self.ui.H + 120))
+
+    def spots(self, n):
+        _, y0, y1 = self.layout()
+        row = (y1 - y0) / 3
+        wobble = max(0, min(34, (row - 172) / 2))
+        cells = [(W / 2 + 165 * c, y0 + row * (r + .5)) for r in range(3) for c in (-1, 1)]
+        return [(x + random.uniform(-52, 52), y + random.uniform(-wobble, wobble))
+                for x, y in random.sample(cells, n)]
+
+    def rail_spot(self, k):
+        return (W / 2 + 104 * (k - 2.5), self.layout()[0][1] + 62), self.KEPT
+
+    def off_spot(self, i):
+        n = len(self.game.players)
+        _, y0, y1 = self.layout()
+        across = n if n <= 3 else 3
+        row, rows = i // across, (n + across - 1) // across
+        here = min(across, n - row * across)
+        return (W / 2 + (i % across - (here - 1) / 2) * 212,
+                (y0 + y1) / 2 - 50 + (row - (rows - 1) / 2) * 210)
+
+    def draw(self):
+        ui = self.ui
+        tray, _, _ = self.layout()
+        ui.wood()
+        ui.tray(tray)
+        ui.box((36, tray[1] + 18, W - 72, 92), FELT_DARK, 16, (12, 46, 45), 3)
+        for k in range(6):
+            x, y = self.rail_spot(k)[0]
+            ui.box((x - 40, y - 38, 80, 80), (19, 66, 63), 12)
+        off = self.seat is None and (self.mode.startswith("off") or self.mode == "busy")
+        if off:
+            self.draw_roll_off()
+        self.draw_bar()
+        if self.mode != "over":
+            self.draw_controls()
+        for i in sorted((i for i in range(6) if self.dice[i].shown), key=lambda i: self.dice[i].pos[1]):
+            self.dice[i].draw(ui, i in self.selected)
+        self.draw_banner()
+
+    def draw_roll_off(self):
+        ui, players = self.ui, self.game.players
+        for i, p in enumerate(players):
+            x, y = self.off_spot(i)
+            live = i in self.contenders or self.mode in ("off_roll", "busy")
+            ui.text(ui.fit(p.name, "bold", 28, 200), x, y + 106, "bold", 28, CREAM if live else (110, 150, 146), "center")
+        y = self.layout()[2] + 36
+        if self.mode == "off_won":
+            ui.text(ui.fit(f"{players[self.contenders[0]].name} goes first", "display", 46, 640), W / 2, y,
+                    "display", 46, BRASS, "center")
+        elif self.mode == "off_wait" and self.off_rolls:
+            ui.text("Tie for highest. They roll again.", W / 2, y, "display", 36, CREAM, "center")
+
+    def cards(self):
+        """(name, value, on turn, share of 10,000) for the strip at the top."""
+        return [(p.name, f"{p.total:,}", i == self.seat, min(1, p.total / WINNING_SCORE))
+                for i, p in enumerate(self.game.players)]
+
+    def draw_bar(self):
+        ui, cards = self.ui, self.cards()
+        across = len(cards) if len(cards) <= 3 else 3
+        w, h = 590 / across, 100 if len(cards) <= 3 else 86
+        for i, (name, value, active, share) in enumerate(cards):
+            x, y = 16 + w * (i % across), 12 + 92 * (i // across)
+            ui.box((x, y, w - 8, h), GOLD if active else PAPER, 12, BRASS if active else None, 4)
+            size = 34 if across == 3 else 40
+            tall = h > 90
+            ui.text(ui.fit(name, "hand", 24, w - 30), x + 12, y + (28 if tall else 23), "hand", 24, INK)
+            ui.text(value, x + w - 20, y + (64 if tall else 55), "handb", size, INK, "midright")
+            if share:
+                ui.line(x + 12, y + h - 8, x + 12 + (w - 32) * share, y + h - 8, RED if share == 1 else INK, 4)
+        if ui.clicked((16, 12, 590, self.bar_height)):
+            self.app.sounds.play("tap")
+            self.app.overlay = "pad"
+        if ui.button((614, 12, 90, self.bar_height - 2 if len(cards) > 3 else 100), ""):
+            self.app.overlay = "menu"
+        mid = 12 + (self.bar_height - 2 if len(cards) > 3 else 100) / 2
+        for k in (-1, 0, 1):
+            ui.line(638, mid + 15 * k, 680, mid + 15 * k, CREAM, 5)
+
+    def draw_parts(self, found):
+        ui, y = self.ui, self.layout()[2] + 14
+        parts = "  +  ".join(f"{label} = {points:,}" for label, points in found.parts)
+        size = 28
+        while ui.width(parts, "bold", size) > 600:
+            size -= 1
+        w = ui.width(parts, "bold", size) + 40
+        ui.box(((W - w) / 2, y, w, 52), FELT_DARK, 26)
+        ui.text(parts, W / 2, y + 26, "bold", size, CREAM, "center")
+
+    def status(self, title, hint, label, value):
+        """Whose turn it is, and what the turn is worth so far."""
+        ui, y = self.ui, self.ui.H - 306
+        number = f"{value:,}"
+        room = 660 - ui.width(number, "display", 76)
+        ui.text(ui.fit(title, "display", 42, room), 30, y + 26, "display", 42)
+        ui.text(ui.fit(hint, "ui", 27, room), 30, y + 70, "ui", 27, SOFT)
+        ui.text(number, 690, y + 28, "display", 76, BRASS if value else SOFT, "midright")
+        ui.text(label, 690, y + 76, "ui", 24, SOFT, "midright")
+
+    def helpers(self, choosing):
+        """Best pick and, when there is one, the straight. True if that was taken."""
+        ui, y = self.ui, self.ui.H - 206
+        chance = self.game.straight_chance() if choosing else None
+        if chance and ui.button((258, y, 432, 78), f"Go for the straight: {chance[1]} or bust", size=27):
+            self.do("chase")
+            return True
+        if ui.button((30, y, 214 if chance else 660, 78), "Best pick", choosing):
+            self.pick_best()
+        return False
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        y = ui.H - 116
+        if self.seat is None:
+            ui.text("Who goes first?", 30, ui.H - 280, "display", 46)
+            ui.text("Everyone rolls one die. Highest goes first.", 30, ui.H - 224, "ui", 28, SOFT)
+            if not self.leads:
+                if self.mode == "off_wait":
+                    ui.text(f"Waiting for {game.players[0].name}…", W / 2, y + 48, "bold", 32, BRASS, "center")
+            elif ui.button((30, y, 660, 100), "Roll for first", self.mode == "off_wait" and not self.asked, True, 38):
+                self.do("rolloff")
+            return
+        player = game.players[self.seat]
+        choosing = self.mode == "choose" and self.human and not self.asked
+        if choosing:
+            self.pick_by_hand()
+        found = game.score_of(self.selected) if self.selected and self.mode == "choose" else None
+        turn = game.turn_points + (found.points if found else 0) if game.current == self.seat else 0
+        may_bank = choosing and found and game.can_bank(turn)
+        final = game.final_by is not None
+        hint = ""
+        if self.mode == "ready" and self.human:
+            hint = f"Final round, beat {game.leader_total:,}" if final else "Roll all six dice"
+        elif choosing:
+            if not self.selected:
+                hint = "Tap the dice to keep"
+            elif not found:
+                hint = "Every die you keep has to score"
+            elif not may_bank:
+                hint = f"Need {game.rules.opening_min:,} to get on the board"
+            elif final and player.total + turn < game.leader_total:
+                hint = f"{game.leader_total - player.total - turn:,} short of the lead"
+            else:
+                hint = "Roll on, or bank it"
+        elif player.cpu:
+            hint = "Computer is playing"
+        elif not self.human:
+            hint = f"Waiting for {player.name}"
+        self.status(f"{player.name}’s turn", hint, "this turn", turn)
+        if found:
+            self.draw_parts(found)
+        if self.helpers(choosing):
+            return
+        left = len(game.active) - len(self.selected) or 6
+        ready = self.mode == "ready" and self.human and not self.asked
+        roll = ui.button((30, y, 322, 100), f"Roll {left if choosing and found else len(game.active)}",
+                         bool(ready or choosing and found), True, 38)
+        bank = ui.button((368, y, 322, 100), f"Bank {turn:,}" if may_bank else "Bank", bool(may_bank), True, 38)
+        if roll:
+            self.do("roll") if ready else self.do("keep", self.selected)
+        elif bank:
+            self.do("bank", self.selected)
+
+    def draw_banner(self):
+        ui = self.ui
+        _, y0, y1 = self.layout()
+        if self.toast:
+            text, age = self.toast
+            a = int(255 * max(0, min(1, age / .2, (3 - age) / .4)))
+            size = 28
+            while ui.width(text, "bold", size) > 600:
+                size -= 1
+            w = ui.width(text, "bold", size) + 50
+            ui.box(((W - w) / 2, y0 + 4, w, 60), BRASS, 30, (122, 84, 34), 3, a)
+            ui.text(text, W / 2, y0 + 34, "bold", size, DARK, "center", a)
+        if self.banner:
+            text, sub, age, total, color = self.banner
+            a = max(0, min(1, age / .15, (total - age) / .25))
+            mid = (y0 + y1) / 2
+            ui.box((30, mid - 105, W - 60, 210), (12, 30, 30), 0, alpha=int(225 * a))
+            ui.text(text, W / 2, mid - 26 + 12 * (1 - a), "display", 88, color, "center", int(255 * a))
+            size = 30
+            while ui.width(sub, "ui", size) > 640:
+                size -= 1
+            ui.text(sub, W / 2, mid + 58, "ui", size, CREAM, "center", int(255 * a))
+
+    # -- overlays --
+    def draw_result(self, dt):
+        ui, game = self.ui, self.game
+        ui.shade(130)
+        for bit in self.confetti:
+            bit[1] += bit[2] * 1.5 * dt
+            bit[3] += dt * 5
+            if bit[1] > ui.H + 40:
+                bit[1] = -40
+            w = 5 + 10 * abs(math.sin(bit[3]))
+            ui.box((bit[0] * W / A.W + 20 * math.sin(bit[3] * .5), bit[1], w, 18), bit[4], 0)
+        ranks, news = sorted(game.players, key=lambda p: -p.total), len(self.broken)
+        h = 390 + 76 * len(ranks) + (50 if news else 0)
+        y = ui.H / 2 - h / 2
+        ui.paper((30, y, 660, h))
+        winners = game.winners
+        title = f"{winners[0].name} wins!" if len(winners) == 1 else "It’s a tie!"
+        size = 66
+        while ui.width(title, "display", size) > 600:
+            size -= 2
+        ui.text(title, W / 2, y + 84, "display", size, INK, "center")
+        for i, p in enumerate(ranks):
+            cy, won = y + 184 + 76 * i, p in winners
+            if won:
+                ui.box((60, cy - 34, 600, 68), GOLD, 12)
+            ui.text(p.name, 84, cy, "handb" if won else "hand", 34, INK)
+            ui.text(f"{p.total:,}", 636, cy, "handb" if won else "hand", 34, INK, "midright")
+        if news:
+            ui.text(f"{news} new record{'s' if news > 1 else ''} this game", W / 2, y + h - 248, "handb", 30, RED, "center")
+        joined = not self.leads
+        if ui.button((60, y + h - 104, 292, 80), "Leave" if joined else "To lobby" if self.wire else "Change setup",
+                     ink=True, key=BACK):
+            self.quit_game()
+        elif ui.button((368, y + h - 104, 292, 80), "Records", ink=True):
+            self.app.show_records()
+        elif joined:
+            ui.text("The host has left" if self.wire.ended else "Waiting for the host…", W / 2, y + h - 160, "ui", 30,
+                    FADED, "center")
+        elif ui.button((60, y + h - 208, 600, 88), "Play again", primary=True, size=36):
+            if self.wire:
+                self.wire.start()
+            self.app.go_table(self.wire)
+
+    def draw_pad(self):
+        """The whole score pad, worked as sums, over the table."""
+        ui, game = self.ui, self.game
+        n, h = len(game.players), ui.H - 60
+        ui.paper((20, 30, 680, h))
+        ui.text("Score", 50, 90, "handb", 46, INK)
+        final = game.final_by is not None
+        ui.text(f"final round, beat {game.leader_total:,}" if final else "first to 10,000", 670, 94, "hand", 26,
+                RED if final else FADED, "midright")
+        col, size = 640 / n, (34, 34, 34, 34, 30, 26, 22)[n]
+        pitch, top = size + 12, 210
+        rows = int((h - 110 - top) // pitch)
+        for i, p in enumerate(game.players):
+            cx = 40 + col * (i + .5)
+            ui.text(ui.fit(p.name, "handb", min(28, size), col - 10), cx, 156, "handb", min(28, size), INK, "center")
+            if i:
+                ui.line(cx - col / 2, 136, cx - col / 2, top + rows * pitch, PAPER_LINE, 2)
+            shown = self.pad_lines(p)[-rows:]
+            if shown and shown[0][0] == "add":      # its first number has scrolled off
+                shown = shown[1:]
+            last = max((k for k, line in enumerate(shown) if line[0] == "total"), default=-1)
+            half = ui.width("+ 1,000", "hand", size) / 2
+            for k, (kind, text) in enumerate(shown):
+                cy = top + pitch * (k + .5)
+                if kind == "bust":
+                    if ui.width(text, "hand", size - 3) > col - 10:
+                        text = text.removeprefix("bust ")
+                    ui.text(text, cx, cy, "hand", size - 3, RED, "center")
+                    continue
+                ui.text(text, cx + half, cy, "handb" if k == last else "hand", size,
+                        INK if kind == "add" or k == last else FADED, "midright")
+                if k and shown[k - 1][0] == "add":
+                    ui.line(cx - half, cy - pitch / 2, cx + half, cy - pitch / 2, INK, 2)
+        ui.line(40, 186, 680, 186, PAPER_LINE, 3)
+
+
+class Table(Upright, A.Table):
+    pass
+
+
+class FreeRoll(Upright, A.FreeRoll):
+    bar_height = 100
+
+    def cards(self):
+        ever = self.app.records.value("free")
+        return [("Runs", f"{self.runs:,}", False, 0),
+                ("Average", f"{round(self.sum / self.runs):,}" if self.runs else "–", False, 0),
+                ("Best ever", f"{ever:,}" if ever else "–", False, 0)]
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        choosing = self.mode == "choose"
+        if choosing:
+            self.pick_by_hand()
+        found = game.score_of(self.selected) if self.selected and choosing else None
+        ready = self.mode == "ready"
+        hint = ("Roll until you bust" if ready else "" if not choosing else "Tap the dice to keep"
+                if not self.selected else "Roll on" if found else "Every die you keep has to score")
+        self.status("Free roll", hint, "this run", game.turn_points + (found.points if found else 0))
+        if found:
+            self.draw_parts(found)
+        if self.helpers(choosing):
+            return
+        left = len(game.active) - len(self.selected) or 6
+        if ui.button((30, ui.H - 116, 660, 100), f"Roll {left if found else len(game.active)}",
+                     bool(ready or found), True, 38):
+            self.do("roll") if ready else self.do("keep", self.selected)
+
+    def draw_pad(self):
+        ui = self.ui
+        ui.paper((20, 30, 680, ui.H - 60))
+        ui.text("Best runs this time", 50, 96, "handb", 44, INK)
+        ui.line(50, 140, 670, 140, PAPER_LINE, 3)
+        if not self.top:
+            ui.text("Nothing yet. A run counts once it busts.", 50, 200, "hand", 28, FADED)
+        for i, (points, rolls) in enumerate(self.top):
+            cy = 190 + 76 * i
+            ui.text(f"{i + 1}.", 50, cy, "hand", 30, FADED)
+            ui.text(f"{rolls} roll{'s' if rolls > 1 else ''}", 120, cy, "hand", 30, FADED)
+            ui.text(f"{points:,}", 670, cy, "handb" if i == 0 else "hand", 38, INK, "midright")
+
+
+# ---- setup -----------------------------------------------------------------------------
+class Setup(A.Setup):
+    tab = "players"
+
+    def draw(self):
+        ui, app, cfg = self.ui, self.app, self.app.settings
+        ui.wood()
+        ui.text("10,000", 34, 78, "display", 100)
+        ui.text("Six dice. Push your luck.", 36, 146, "ui", 28, SOFT)
+        ui.text(f"v{VERSION}", 686, 146, "ui", 24, SOFT, "midright")
+        bottom = ui.H - 246
+        if self.tab == "players":
+            ui.paper((20, 276, 680, bottom - 276))
+        else:
+            ui.tray((20, 276, 680, bottom - 276))
+        for k, (tab, label) in enumerate((("players", "Players"), ("rules", "House rules"))):
+            if ui.button((20 + 344 * k, 186, 336, 76), label, primary=self.tab == tab, size=30) and tab != self.tab:
+                self.tab = tab
+                return
+        self.draw_players(ui, cfg) if self.tab == "players" else self.draw_rules(ui, cfg)
+        release = app.updater.release
+        if release and ui.button((430, 40, 260, 72), f"Update to {release[0]}", size=26):
+            app.overlay = "update"
+        if ui.button((20, ui.H - 226, 216, 84), "Free roll"):
+            cfg.save()
+            app.scene = FreeRoll(app)
+        elif ui.button((252, ui.H - 226, 216, 84), "Network play"):
+            cfg.save()
+            app.scene = NetLobby(app)
+        elif ui.button((484, ui.H - 226, 216, 84), "Records"):
+            app.show_records()
+        elif ui.button((20, ui.H - 122, 680, 104), "Start game", True, True, 40):
+            cfg.save()
+            app.scene = Table(app)
+
+    def draw_players(self, ui, cfg):
+        remove = None
+        for i, (name, cpu, body, pips) in enumerate(cfg.players):
+            y = 344 + 102 * i
+            if ui.button((38, y - 39, 84, 78), "", ink=True):
+                self.edit(i)
+            ui.die(80, y, 46, dice3d.FACE_UP[5], body, pips)
+            if ui.field((134, y - 39, 280, 78), name, f"Player {i + 1}"):
+                def rename(text, player=cfg.players[i]):
+                    player[0] = "".join(c for c in text if c.isprintable()).strip()[:12]
+                    cfg.save()
+                ui.ask("Name", name, 12, rename)
+            if ui.button((426, y - 39, 170, 78), "Computer" if cpu else "Person", size=27, ink=True):
+                cfg.players[i][1] = not cpu
+            if ui.button((608, y - 39, 74, 78), "×", len(cfg.players) > 2, size=38, ink=True):
+                remove = i
+        if remove is not None:
+            cfg.players.pop(remove)
+        n = len(cfg.players)
+        if n < MAX_PLAYERS and ui.button((134, 305 + 102 * n, 280, 78), "Add player", ink=True):
+            taken = {p[0] for p in cfg.players}
+            name = next(f"Player {k}" for k in (n + 1, *range(1, 9)) if f"Player {k}" not in taken)
+            cfg.players.append(A.seat(name))
+
+    def draw_rules(self, ui, cfg):
+        rules = cfg.rules
+        ui.text("Use house rules", 52, 336, "display", 40)
+        house = ui.toggle(568, 336, rules.house)
+        if house != rules.house:
+            cfg.set_rule(house=house)
+        ui.line(52, 380, 668, 380, (44, 112, 106), 3)
+        alpha = 255 if rules.house else 95
+        pitch = min(96, (ui.H - 246 - 396) / 7)
+        for k, (name, label, detail) in enumerate(self.ROWS):
+            y, on = 388 + pitch * (k + .5), getattr(rules, name)
+            ui.text(label, 52, y - 16, "bold", 28, CREAM, alpha=alpha)
+            ui.text(detail, 52, y + 18, "ui", 24, PALE, alpha=alpha)
+            if name == "opening":
+                able, points = rules.house and on, rules.opening_score
+                if ui.button((334, y - 34, 68, 68), "−", able and points > 50, size=36):
+                    cfg.set_rule(opening_score=points - 50)
+                ui.text(f"{points:,}", 443, y, "bold", 30, CREAM, "center", 255 if able else 95)
+                if ui.button((484, y - 34, 68, 68), "+", able and points < 2000, size=36):
+                    cfg.set_rule(opening_score=points + 50)
+            new = ui.toggle(568, y, on, rules.house)
+            if new != on:
+                cfg.set_rule(**{name: new})
+
+    def draw_picker(self, dt):
+        ui, players = self.ui, self.app.settings.players
+        player = players[self.editing]
+        y = max(20, ui.H / 2 - 610)
+        ui.paper((30, y, 660, 1220))
+        title = f"{player[0].strip() or f'Player {self.editing + 1}'}’s dice"
+        ui.text(ui.fit(title, "handb", 44, 600), 60, y + 70, "handb", 44, INK)
+        ui.box((60, y + 122, 290, 290), (24, 84, 80), 18, (46, 27, 19), 5)
+        self.turn += dt
+        r = dice3d.mul(dice3d.rot((0, 0, 1), self.turn * .7), dice3d.rot((1, .35, 0), self.turn * .9 + .4))
+        ui.shadow(226, y + 298, 140, 2)
+        ui.die(204, y + 260, 140, r, player[2], player[3])
+        for part, label, top in ((2, "Dice", 122), (3, "Pips", 222)):
+            on = self.part == part
+            if ui.button((374, y + top, 286, 84), label, primary=on, ink=not on, size=32):
+                self.show_part(part)
+        if contrast(player[2], player[3]) < 1.8:
+            ui.text("Hard to see!", 517, y + 360, "bold", 30, RED, "center")
+        for i, color in enumerate(SWATCHES):
+            r = (60 + 122 * (i % 5), y + 440 + 96 * (i // 5), 110, 82)
+            chosen = player[self.part] == color
+            ui.box(r, color, 12, INK if chosen else (170, 160, 140), 7 if chosen else 2)
+            if ui.clicked(r):
+                self.app.sounds.play("tap")
+                self.set_color(color)
+                self.show_part(self.part)
+        x, w = 240, 410
+        for k, label in enumerate(("Hue", "Strength", "Brightness")):
+            cy = y + 690 + 96 * k
+            ui.text(label, 60, cy, "ui", 30, INK)
+            for step in range(28):
+                shade = list(self.hsv)
+                shade[k] = step / 27
+                if k == 0:
+                    shade[1:] = 1, .9       # show the hues even while the color is gray
+                ui.box((x + step * w / 28, cy - 16, w / 28 + 1, 32), [255 * v for v in colorsys.hsv_to_rgb(*shade)], 0)
+            grab = (x - 24, cy - 46, w + 48, 92)
+            if ui.down and ui.over(grab):
+                self.drag = k
+            if self.drag == k and ui.held:
+                self.hsv[k] = max(0.0, min(1.0, (ui.mouse[0] - x) / w))
+                self.set_color(round(255 * v) for v in colorsys.hsv_to_rgb(*self.hsv))
+            ui.clicked(grab)                # a tap here must not reach anything else
+            ui.box((x + w * self.hsv[k] - 14, cy - 30, 28, 60), CREAM, 12, INK, 4)
+        if not ui.held:
+            self.drag = None
+        if ui.button((60, y + 978, 292, 84), "Use for everyone", ink=True):
+            for p in players:
+                p[2:] = player[2:]
+        if ui.button((368, y + 978, 292, 84), "Classic ivory", ink=True):
+            player[2:] = dice3d.IVORY, dice3d.PIP
+            self.show_part(self.part)
+        if ui.button((60, y + 1092, 600, 94), "Done", primary=True, size=36, key=BACK):
+            self.app.overlay = None
+            self.app.settings.save()
+
+
+# ---- network -----------------------------------------------------------------------------
+class NetLobby(Lobby):
+    def draw(self):
+        ui = self.ui
+        ui.wood()
+        ui.text("Network play", 34, 74, "display", 72)
+        ui.text("One hosts, the others join. Phones and PCs mix.", 36, 136, "ui", 27, SOFT)
+        if self.wire and self.wire.players:
+            self.draw_room()
+        else:
+            self.draw_find()
+
+    def draw_find(self):
+        ui, me, cfg = self.ui, self.me, self.app.settings
+        busy = self.wire is not None
+        ui.paper((20, 180, 680, 384))
+        ui.text("You", 50, 240, "handb", 36, INK)
+        if ui.field((134, 200, 420, 80), me[0], "Player 1") and not busy:
+            def rename(text):
+                me[0] = "".join(c for c in text if c.isprintable()).strip()[:12]
+                cfg.save()
+            ui.ask("Your name", me[0], 12, rename)
+        ui.die(624, 240, 56, dice3d.FACE_UP[5], me[2], me[3])
+        ui.text("Hosting uses your player list and house rules.", 50, 334, "ui", 27, INK)
+        ui.text("Everyone has to be on the same Wi-Fi.", 50, 374, "ui", 27, INK)
+        if ui.button((50, 426, 620, 100), "Host a game", not busy, True, 36):
+            self.host()
+            return
+        bottom = ui.H - 270
+        ui.tray((20, 590, 680, bottom - 590))
+        ui.text("Games on your network", 50, 644, "display", 38)
+        ui.line(50, 684, 670, 684, (44, 112, 106), 3)
+        games = self.finder.games() if self.finder else []
+        if not games:
+            ui.text("Looking for games…", 50, 736, "ui", 28, PALE)
+        for i, g in enumerate(games[:max(1, int((bottom - 700) // 100))]):
+            y = 744 + 100 * i
+            state = (f"version {g['version']}" if not g["same"] else "started or full" if not g["open"]
+                     else f"{g['players']} player{'s' if g['players'] != 1 else ''}")
+            ui.text(ui.fit(f"{g['name']}’s game", "bold", 31, 420), 50, y - 17, "bold", 31)
+            ui.text(state, 50, y + 20, "ui", 25, PALE)
+            if ui.button((510, y - 38, 160, 78), "Join", g["same"] and g["open"] and not busy, True, 32):
+                self.join(g["address"])
+                return
+        note = "Connecting…" if busy else self.note
+        if note:                            # up to three lines
+            words, lines = note.split(), [""]
+            for word in words:
+                if ui.width(f"{lines[-1]} {word}", "bold", 27) > 660:
+                    lines.append("")
+                lines[-1] = f"{lines[-1]} {word}".strip()
+            top = bottom + 22 + 36 * max(0, 3 - len(lines)) / 2
+            for i, line in enumerate(lines[:3]):
+                ui.text(line, 30, top + 36 * i, "bold", 27, BRASS)
+        y = ui.H - 122
+        if ui.button((20, y, 300, 96), "Cancel" if busy else "Back", key=BACK, size=32):
+            self.disconnect() if busy else self.leave()
+        elif ui.button((336, y, 364, 96), "Join by address", not busy, size=32):
+            def go(text):
+                self.address = text.strip()[:60]
+                if self.address and self.wire is None and self.app.scene is self:
+                    self.join(self.address)
+            ui.ask("Address on the host’s screen", self.address, 60, go)
+
+    def draw_room(self):
+        ui, wire = self.ui, self.wire
+        ui.paper((20, 180, 680, 88 + 84 * MAX_PLAYERS))
+        ui.text("Players", 50, 228, "handb", 38, INK)
+        remove = None
+        for i, (name, cpu, body, pips) in enumerate(wire.players):
+            y = 306 + 84 * i
+            ui.die(80, y, 46, dice3d.FACE_UP[5], body, pips)
+            ui.text(ui.fit(name, "handb", 34, 280), 126, y, "handb", 34, INK)
+            ui.line(50, y + 40, 670, y + 40, PAPER_LINE, 2)
+            if wire.is_host:
+                what = "computer" if cpu else "this phone" if wire.owns(i) else "network"
+                if ui.button((602, y - 34, 68, 68), "×", len(wire.players) > 1, size=36, ink=True):
+                    remove = i
+            else:
+                what = "computer" if cpu else "you" if wire.owns(i) else "host" if i == 0 else ""
+            ui.text(what, 588 if wire.is_host else 670, y, "ui", 27, FADED, "midright")
+        if remove is not None:
+            wire.remove(remove)
+        rules, y = wire.rules, 88 + 84 * MAX_PLAYERS + 200
+        bottom = ui.H - 250
+        ui.tray((20, y, 680, bottom - y))
+        ui.text("House rules" if rules.house else "Standard rules", 50, y + 46, "display", 36)
+        if ui.button((470, y + 14, 210, 70), "Scoring", size=28):
+            self.app.overlay = "scoring"
+        names = [label for key, label, _ in A.Setup.ROWS if rules.on(key)] or ["No extras"]
+        text, lines = ", ".join(names), [""]
+        for word in text.split(" "):
+            if ui.width(f"{lines[-1]} {word}", "ui", 26) > 620:
+                lines.append("")
+            lines[-1] = f"{lines[-1]} {word}".strip()
+        for i, line in enumerate(lines[:max(1, int((bottom - y - 110) // 36))]):
+            ui.text(line, 50, y + 112 + 36 * i, "ui", 26, PALE)
+        if wire.is_host:
+            address = net.my_address() + ("" if wire.port == net.PORT else f":{wire.port}")
+            ui.text("Others can join at", 30, ui.H - 192, "ui", 28, SOFT)
+            ui.text(address, 690, ui.H - 192, "bold", 34, BRASS, "midright")
+        else:
+            ui.text("Waiting for the host to start…", W / 2, ui.H - 192, "bold", 32, BRASS, "center")
+        if ui.button((20, ui.H - 122, 300 if wire.is_host else 680, 96), "Stop hosting" if wire.is_host else "Leave",
+                     size=32, key=BACK):
+            self.disconnect()
+        elif wire.is_host and ui.button((336, ui.H - 122, 364, 96), "Start game", len(wire.players) > 1, True, 36):
+            wire.start()
+            self.app.go_table(wire)
+
+    @property
+    def rules(self):
+        return self.wire.rules
+
+
+# ---- the app -----------------------------------------------------------------------------
+class Phone(A.App):
+    def __init__(self, platform, size=(1080, 2340, 0, 0)):
+        self.platform = platform
+        self.ui = Screen(platform)
+        self.ui.fit_to(*size)
+        self.settings = A.Settings()
+        self.sounds = Sounds(self.settings, platform)
+        self.ui.on_tap = lambda: self.sounds.play("tap")
+        self.records = Records(A.settings_path().with_name("records.json"))
+        self.updater = update.Updater()
+        self.back, self.sure = None, False
+        self.overlay, self.running = None, True
+        self.scene = Setup(self)
+
+    def go_setup(self):
+        self.overlay, self.scene = None, Setup(self)
+
+    def go_table(self, wire=None):
+        self.overlay, self.scene = None, Table(self, wire)
+
+    def go_lobby(self, wire):
+        self.overlay, self.scene = None, NetLobby(self, wire)
+
+    def leave_network(self, note):
+        self.scene.close()
+        self.overlay, self.scene = None, NetLobby(self, note=note)
+
+    # -- one frame --
+    def tick(self, dt, w, h, top, bottom, events=""):
+        """events: lines of down/move x y, up, tap x y, back, text <typed>, failed <why>."""
+        ui = self.ui
+        ui.fit_to(w, h, top, bottom)
+        ui.out, ui.click, ui.keys, ui.typed, ui.down = [], None, [], "", False
+        for line in events.split("\n"):
+            kind, _, rest = line.partition(" ")
+            if kind in ("down", "move", "tap"):
+                spot = ui.page([float(v) for v in rest.split()])
+                ui.mouse = spot
+                if kind == "tap":
+                    ui.click, ui.held = spot, False
+                else:
+                    ui.held, ui.down = True, ui.down or kind == "down"
+            elif kind == "up":
+                ui.held = False
+            elif kind == "back":
+                ui.keys.append(pygame.K_ESCAPE)
+            elif kind == "text" and ui.waiting:
+                then, ui.waiting = ui.waiting, None
+                then(rest)
+            elif kind == "failed" and self.updater.release:
+                self.updater.problem, self.overlay = rest, "update"
+        self.frame(min(.05, dt))
+        if ui.keys:                         # nothing on this screen wanted Back
+            self.platform.leave()
+        if not ui.held:
+            ui.mouse = -1, -1
+        return "\n".join(ui.out)
+
+    def pause(self):
+        self.settings.save()
+
+    # -- overlays --
+    def close_button(self, label="Close", y=None):
+        if self.ui.button((60, (y or self.ui.H - 130), 600, 88), label, primary=True, size=34, key=BACK):
+            self.overlay = None
+            return True
+        return False
+
+    def draw_overlay(self, dt):
+        ui = self.ui
+        ui.shade(150)
+        if self.overlay == "dice":
+            self.scene.draw_picker(dt)
+        elif self.overlay == "records":
+            self.draw_records()
+        elif self.overlay == "update":
+            self.draw_update()
+        elif self.overlay == "pad":
+            self.scene.draw_pad()
+            self.close_button()
+        elif self.overlay == "scoring":
+            self.draw_scoring()
+        else:
+            self.draw_menu()
+
+    def draw_scoring(self):
+        ui, lines = self.ui, scoring_lines(self.scene.rules)
+        h = 250 + 66 * len(lines)
+        y = max(10, ui.H / 2 - h / 2)
+        ui.paper((30, y, 660, h))
+        ui.text("Scoring", 60, y + 66, "handb", 44, INK)
+        ui.text("in a single throw", 660, y + 70, "hand", 26, FADED, "midright")
+        for i, (what, points) in enumerate(lines):
+            cy = y + 142 + 66 * i
+            room = 590 - ui.width(points, "bold", 26)
+            size = 27
+            while ui.width(what, "ui", size) > room:
+                size -= 1
+            ui.text(what, 60, cy, "ui", size, INK)
+            ui.text(points, 660, cy, "bold", 26, INK, "midright")
+            ui.line(60, cy + 32, 660, cy + 32, (218, 209, 186), 2)
+        self.close_button("Back", y + h - 112)
+
+    def draw_menu(self):
+        ui, scene, cfg = self.ui, self.scene, self.settings
+        y = ui.H / 2 - 430
+        ui.paper((60, y, 600, 860))
+        ui.text("Menu" if scene.wire else "Paused", W / 2, y + 74, "display", 56, INK, "center")
+        x, w, h = 100, 520, 92
+        end = ("End game, change setup" if not scene.wire else
+               "End game, back to lobby" if scene.wire.is_host else "Leave game")
+        if ui.button((x, y + 136, w, h), "Resume", primary=True, size=34, key=BACK):
+            self.overlay = None
+        elif ui.button((x, y + 252, w, h), "Scoring", ink=True, size=32):
+            self.overlay = "scoring"
+        elif ui.button((x, y + 368, w, h), "Records", ink=True, size=32):
+            self.show_records("menu")
+        elif ui.button((x, y + 484, w, h), f"Sound: {'on' if cfg.sound else 'off'}", ink=True, size=32):
+            cfg.sound = not cfg.sound
+            cfg.save()
+        elif ui.button((x, y + 600, w, h), f"Busts on pad: {BUSTS[cfg.busts]}", ink=True, size=32):
+            styles = list(BUSTS)
+            cfg.busts = styles[(styles.index(cfg.busts) + 1) % len(styles)]
+            cfg.save()
+        elif ui.button((x, y + 730, w, h), end, ink=True, size=32):
+            scene.quit_game()
+
+    def draw_records(self):
+        ui, book = self.ui, self.records
+        pitch = min(130, (ui.H - 260) / len(KINDS))
+        h = 240 + pitch * len(KINDS)
+        y = (ui.H - h) / 2
+        ui.paper((20, y, 680, h))
+        ui.text("Records", 50, y + 62, "handb", 44, INK)
+        ui.text("set by people only", 670, y + 66, "hand", 25, FADED, "midright")
+        for i, (kind, (title, _)) in enumerate(KINDS.items()):
+            cy = y + 108 + pitch * (i + .5)
+            ui.line(50, cy + pitch / 2 - 2, 670, cy + pitch / 2 - 2, (218, 209, 186), 2)
+            ui.text(title, 50, cy - 20, "bold", 29, INK)
+            best = book.best.get(kind)
+            if not best:
+                ui.text("not set yet", 50, cy + 20, "hand", 24, FADED)
+                continue
+            value = f"{best['value']:,}" + (" turns" if kind == "quick" else "")
+            ui.text(value, 670, cy - 18, "handb", 36, INK, "midright")
+            when = best["date"]
+            ui.text(when, 670, cy + 22, "ui", 23, FADED, "midright")
+            ui.text(ui.fit(f"{best['name']}: {best['detail']}" if best["detail"] else best["name"], "hand", 24, 470),
+                    50, cy + 20, "hand", 24, INK)
+        if ui.button((50, y + h - 112, 300, 84), "Tap again to clear" if self.sure else "Clear records",
+                     bool(book.best), ink=True):
+            if self.sure:
+                book.clear()
+            self.sure = not self.sure
+        if ui.button((370, y + h - 112, 300, 84), "Back", primary=True, size=32, key=BACK):
+            self.overlay = self.back
+
+    def draw_update(self):
+        ui, up = self.ui, self.updater
+        version, _, size, _ = up.release
+        loading = up.job and not up.problem
+        y = ui.H / 2 - 330
+        ui.paper((30, y, 660, 660))
+        ui.text("Update available", 66, y + 74, "handb", 46, INK)
+        for i, (what, value) in enumerate((("New version", version), ("Your version", VERSION),
+                                           ("Download", f"{size / 1e6:.0f} MB from GitHub"))):
+            cy = y + 170 + 64 * i
+            ui.text(what, 66, cy, "ui", 30, FADED)
+            ui.text(value, 654, cy, "bold", 30, INK, "midright")
+            ui.line(66, cy + 32, 654, cy + 32, PAPER_LINE, 2)
+        if loading:
+            share = up.got / size
+            ui.box((66, y + 384, 588, 36), (222, 211, 184), 18)
+            ui.box((66, y + 384, max(36, 588 * share), 36), BRASS, 18)
+            ui.text(f"Downloading… {100 * share:.0f}%", 66, y + 460, "ui", 28, INK)
+        elif up.problem:
+            for i, line in enumerate(up.problem.split(". ", 1)):
+                ui.text(ui.fit(line.rstrip(".") + ".", "bold", 27, 588), 66, y + 390 + 40 * i, "bold", 27, RED)
+        else:
+            ui.text("Android will ask you to confirm the install.", 66, y + 390, "ui", 27, INK)
+            ui.text("Your players, rules and records are kept.", 66, y + 430, "ui", 27, INK)
+        if not loading and ui.button((66, y + 530, 330, 96), "Try again" if up.problem else "Update now",
+                                     primary=True, size=34):
+            up.download()
+        elif ui.button((412, y + 530, 242, 96), "Cancel" if loading else "Not now", size=30, ink=True, key=BACK):
+            up.reset()
+            self.overlay = None
+        elif up.package:
+            package = up.package
+            up.reset()
+            self.settings.save()
+            self.overlay = None
+            self.platform.install(package)      # a refusal comes back as a "failed" event
+
+
+def start(platform, folder, check):
+    """Called once by the Android side."""
+    os.environ["APPDATA"] = str(Path(str(folder)))
+    update.ASSET, update.HEAD = "TenThousand.apk", b"PK"
+    phone = Phone(platform)
+    if check:
+        phone.updater.check()
+    return phone
