@@ -265,3 +265,57 @@ def test_busts_on_the_pad(app):
 def test_title_bar_shows_the_version(app):
     from tenthousand import VERSION
     assert pygame.display.get_caption()[0] == f"10,000  v{VERSION}"
+
+
+def free_roll(app, rolls, until):
+    """Start a free roll with the given dice coming up."""
+    step(app, click=(497, 746))
+    free, dice = app.scene, iter(rolls)
+    assert isinstance(free, A.FreeRoll)
+    free.game.rng = type("R", (), {"randint": lambda *_: next(dice)})()
+    press(app, pygame.K_SPACE, until)
+    return free
+
+
+def press(app, key, until):
+    step(app, keys=[key])
+    for _ in range(400):
+        if app.scene.mode == until:
+            return
+        step(app)
+    raise AssertionError(app.scene.mode)
+
+
+def test_free_roll_goes_on_until_a_bust(app):
+    app.settings.set_rule(house=True)
+    free = free_roll(app, [1, 1, 1, 2, 3, 3,  5, 5, 5,  1, 2, 2, 3, 4, 6,  2, 2, 3, 4, 6,
+                           2, 2, 3, 3, 4, 6], "choose")
+    step(app, keys=[pygame.K_a])
+    press(app, pygame.K_SPACE, "choose")                # keeps 1,000
+    step(app, keys=[pygame.K_a])
+    press(app, pygame.K_RETURN, "choose")               # keeps 500: hot dice, so Enter rolls all six
+    assert free.game.turn_points == 1500 and free.game.turn_hots == 1
+    step(app, keys=[pygame.K_1])
+    press(app, pygame.K_SPACE, "bust")                  # keeps 100, then busts
+    assert free.top == [(1600, 4)] and "ever" in free.toast[0]
+    assert free.banner[1] == "1,600 points in 4 rolls"
+    while free.mode != "ready":
+        step(app)
+    press(app, pygame.K_SPACE, "bust")                  # nothing at all on the first throw
+    assert free.top == [(1600, 4), (0, 1)] and free.runs == 2 and free.sum == 1600
+    saved = A.Records(app.records.path).best
+    assert list(saved) == ["free"], "practice must not touch the game's records"
+    assert saved["free"]["value"] == 1600 and saved["free"]["detail"] == "4 rolls, 1 hot dice, house rules"
+
+
+def test_free_roll_straight_and_leaving(app):
+    app.settings.set_rule(house=True)
+    free = free_roll(app, [1, 2, 3, 3, 4, 5, 6,  2, 2, 3, 3, 4, 6], "choose")
+    press(app, pygame.K_s, "choose")
+    assert len(free.selected) == 6
+    press(app, pygame.K_SPACE, "bust")
+    assert free.top == [(1500, 2)]
+    step(app, keys=[pygame.K_ESCAPE])
+    assert app.overlay == "menu"
+    step(app, click=(640, 544))
+    assert isinstance(app.scene, A.Setup) and app.overlay is None

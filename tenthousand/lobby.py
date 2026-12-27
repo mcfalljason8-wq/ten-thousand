@@ -21,9 +21,7 @@ class Lobby:
     # -- moving between states ---------------------------------------------------
     @property
     def me(self):
-        """The first person in the player list."""
-        players = self.app.settings.players
-        return next((p for p in players if not p[1]), players[0])
+        return self.app.settings.me
 
     def host(self):
         cfg = self.app.settings

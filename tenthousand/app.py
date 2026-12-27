@@ -5,7 +5,7 @@ import json
 import math
 import os
 import random
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
 
@@ -85,6 +85,11 @@ class Settings:
                 indent=1), "utf-8")
         except OSError:
             pass
+
+    @property
+    def me(self):
+        """The first person in the player list."""
+        return next((p for p in self.players if not p[1]), self.players[0])
 
     def set_rule(self, **change):
         self.rules = Rules(**{**asdict(self.rules), **change})
@@ -199,6 +204,13 @@ class Die:
         ui.screen.blit(img, img.get_rect(center=ui.pt(x, y - up)))
 
 
+def spots(n):
+    """Places in the tray for n dice to land without touching."""
+    cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
+    return [(x + random.uniform(-38, 38) + 55, y + random.uniform(-20, 20))
+            for x, y in random.sample(cells, n)]
+
+
 class Table:
     """A game in progress."""
     def __init__(self, app, wire=None):
@@ -248,10 +260,9 @@ class Table:
             if old is not None and beats(kind, value, old):     # stay quiet while the book is new
                 self.toast = [f"New record!  {KINDS[kind][0]}: {value:,}", 0.0]
 
-    def spots(self, n):
-        cells = [(185 + 210 * c, 285 + 175 * r) for r in range(2) for c in range(3)]
-        return [(x + random.uniform(-38, 38) + 55, y + random.uniform(-20, 20))
-                for x, y in random.sample(cells, n)]
+    @property
+    def rules(self):
+        return self.game.rules
 
     @property
     def settled(self):
@@ -459,16 +470,20 @@ class Table:
             for d in self.dice:
                 d.shown = False
         values = self.game.roll()
-        for k, (i, spot) in enumerate(zip(values, self.spots(len(values)))):
+        for k, (i, spot) in enumerate(zip(values, spots(len(values)))):
             self.dice[i].toss(values[i], spot, k * .045)
         self.mode = "rolling"
+
+    def bust_line(self):
+        points = self.game.turn_points
+        return f"{points:,} points lost" if points else "Nothing scored"
 
     def landed(self):
         game = self.game
         self.plan = None
         self.timer = .7
         if game.phase == BUST:
-            lost = f"{game.turn_points:,} points lost" if game.turn_points else "Nothing scored"
+            lost = self.bust_line()
             if game.turn_points:
                 self.record("bust", game.turn_points, game.player, f"on roll {game.turn_rolls}")
             if self.needed:
@@ -659,6 +674,35 @@ class Table:
         elif self.mode == "off_wait" and self.off_rolls:
             ui.text("Tie for highest. Those players roll again.", 445, 540, "display", 26, CREAM, "center")
 
+    def pick_by_hand(self):
+        ui, game = self.ui, self.game
+        for i in game.active:
+            x, y = self.dice[i].pos
+            if ui.clicked((x - DIE * .65, y - DIE * .75, DIE * 1.3, DIE * 1.4)):
+                self.pick(i)
+        for face in range(1, 7):
+            if ui.take((pygame.K_0 + face, pygame.K_KP1 + face - 1)):
+                same = [d for d in game.active if game.values[d] == face]
+                free = [d for d in same if d not in self.selected]
+                if same:
+                    self.pick((free or same)[0])
+
+    def draw_parts(self, found):
+        ui = self.ui
+        parts = "   +   ".join(f"{label}  =  {points:,}" for label, points in found.parts)
+        w = ui.width(parts, "bold", 19) + 36
+        ui.box((445 - w / 2, 580, w, 36), FELT_DARK, 18)
+        ui.text(parts, 445, 597, "bold", 19, CREAM, "center")
+
+    def straight_button(self, choosing):
+        """Offer the one-die-off-a-straight re-roll. True if it was taken."""
+        chance = self.game.straight_chance() if choosing else None
+        if chance and self.ui.button((255, 82, 380, 50), f"Go for the straight: roll a {chance[1]} or bust",
+                                     size=19, key=(pygame.K_s,)):
+            self.do("chase")
+            return True
+        return False
+
     def draw_controls(self):
         ui, game = self.ui, self.game
         if self.mode == "over":
@@ -677,16 +721,7 @@ class Table:
         player = game.players[self.seat]
         choosing = self.mode == "choose" and self.human and not self.asked
         if choosing:
-            for i in game.active:
-                x, y = self.dice[i].pos
-                if ui.clicked((x - DIE * .65, y - DIE * .75, DIE * 1.3, DIE * 1.4)):
-                    self.pick(i)
-            for face in range(1, 7):
-                if ui.take((pygame.K_0 + face, pygame.K_KP1 + face - 1)):
-                    same = [d for d in game.active if game.values[d] == face]
-                    free = [d for d in same if d not in self.selected]
-                    if same:
-                        self.pick((free or same)[0])
+            self.pick_by_hand()
         found = game.score_of(self.selected) if self.selected and self.mode == "choose" else None
         gain = found.points if found else 0
         turn = game.turn_points + gain if game.current == self.seat else 0
@@ -716,15 +751,9 @@ class Table:
         ui.text("This turn", 405, 684, "ui", 16, SOFT, "center")
         ui.text(f"{turn:,}", 405, 722, "display", 42, BRASS if turn else SOFT, "center")
         if found:
-            parts = "   +   ".join(f"{label}  =  {points:,}" for label, points in found.parts)
-            w = ui.width(parts, "bold", 19) + 36
-            ui.box((445 - w / 2, 580, w, 36), FELT_DARK, 18)
-            ui.text(parts, 445, 597, "bold", 19, CREAM, "center")
+            self.draw_parts(found)
 
-        chance = game.straight_chance() if choosing else None
-        if chance and ui.button((255, 82, 380, 50), f"Go for the straight: roll a {chance[1]} or bust",
-                                size=19, key=(pygame.K_s,)):
-            self.do("chase")
+        if self.straight_button(choosing):
             return
         if ui.button((476, 692, 104, 52), "Best pick", choosing, size=17, key=(pygame.K_a,)):
             self.pick_best()
@@ -888,6 +917,100 @@ class Table:
             self.wire.close()
 
 
+class FreeRoll(Table):
+    """One player keeps rolling until they bust. A run is graded on what it had built up."""
+    TOP = 11                            # runs listed on the pad
+
+    def __init__(self, app):
+        super().__init__(app)
+        name, _, body, pips = app.settings.me
+        # The minimum first score is about banking, which there is none of here.
+        rules = replace(app.settings.rules, opening=False)
+        self.game = Game([Player(name.strip() or "Player 1")], rules)
+        self.paints = [(body, pips)]
+        self.top = []                   # best runs so far: (points, rolls)
+        self.runs = self.sum = 0
+        self.start_turn()
+
+    def record(self, *_):
+        """The game's own records are not for practice; see landed()."""
+
+    def bust_line(self):
+        game = self.game
+        return f"{game.turn_points:,} points in {game.turn_rolls} rolls" if game.turn_points else "Nothing scored"
+
+    def landed(self):
+        game = self.game
+        if game.phase == BUST:
+            points, rolls = game.turn_points, game.turn_rolls
+            high = self.top[0][0] if self.top else 0
+            self.runs += 1
+            self.sum += points
+            self.top = sorted([*self.top, (points, rolls)], key=lambda t: -t[0])[:self.TOP]
+            detail = f"{rolls} rolls" + (f", {game.turn_hots} hot dice" if game.turn_hots else "")
+            if game.rules.house:
+                detail += ", house rules"
+            if points and self.app.records.offer("free", points, game.player.name, detail):
+                self.toast = [f"Your highest free roll ever!  {points:,}", 0.0]
+            elif points > high and self.runs > 1:
+                self.toast = [f"Highest this time!  {points:,}", 0.0]
+        super().landed()
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        choosing = self.mode == "choose"
+        if choosing:
+            self.pick_by_hand()
+        found = game.score_of(self.selected) if self.selected and choosing else None
+        run = game.turn_points + (found.points if found else 0)
+        ready = self.mode == "ready"
+        hint = ("Roll until you bust" if ready else "" if not choosing
+                else "Pick the dice you want to keep" if not self.selected
+                else "Roll on" if found else "Every die you keep has to score")
+        ui.text("Free roll", 34, 696, "display", 28)
+        ui.text(hint, 34, 734, "ui", 18, SOFT)
+        ui.text("This run", 405, 684, "ui", 16, SOFT, "center")
+        ui.text(f"{run:,}", 405, 722, "display", 42, BRASS if run else SOFT, "center")
+        if found:
+            self.draw_parts(found)
+        if self.straight_button(choosing):
+            return
+        if ui.button((476, 692, 104, 52), "Best pick", choosing, size=17, key=(pygame.K_a,)):
+            self.pick_best()
+        left = len(game.active) - len(self.selected) or 6
+        if ui.button((592, 682, 270, 72), f"Roll {left if found else len(game.active)}",
+                     bool(ready or found), True, 23, ROLL_KEYS + ENTER_KEYS):
+            self.do("roll") if ready else self.do("keep", self.selected)
+
+    def draw_pad(self):
+        ui = self.ui
+        x, y, w, _ = PAD
+        left, right = x + 24, x + w - 24
+        ui.text("Free roll", left, y + 44, "handb", 26, INK)
+        ui.text("house rules" if self.rules.house else "standard rules", right, y + 48, "hand", 15,
+                FADED, "midright")
+        ever = self.app.records.value("free")
+        for i, (what, value) in enumerate((
+                ("Runs", f"{self.runs:,}"),
+                ("Average", f"{round(self.sum / self.runs):,}" if self.runs else "–"),
+                ("Highest ever", f"{ever:,}" if ever else "–"))):
+            cy = y + 96 + 38 * i
+            ui.text(what, left, cy, "hand", 18, INK)
+            ui.text(value, right, cy, "handb", 20, INK, "midright")
+            ui.line(left, cy + 18, right, cy + 18, PAPER_LINE)
+        ui.text("Best runs this time", left, y + 226, "handb", 19, INK)
+        ui.line(left, y + 246, right, y + 246, PAPER_LINE, 2)
+        for i, (points, rolls) in enumerate(self.top):
+            cy, font = y + 270 + 36 * i, "handb" if i == 0 else "hand"
+            ui.text(f"{i + 1}.", left, cy, "hand", 16, FADED)
+            ui.text(f"{rolls} roll{'s' if rolls > 1 else ''}", left + 40, cy, "hand", 16, FADED)
+            ui.text(f"{points:,}", right, cy, font, 19, INK, "midright")
+        if ui.button((890, 718, 174, 44), "Scoring", size=17):
+            self.app.overlay = "scoring"
+        if ui.button((1076, 718, 174, 44), "Menu", size=17):
+            self.app.overlay = "menu"
+
+
 class Setup:
     """Players and house rules."""
     ROWS = (("full_house", "Full house", "500, or the three if higher"),
@@ -932,8 +1055,12 @@ class Setup:
             cfg.save()
             self.app.scene = Lobby(self.app)
             return
+        if ui.button((422, 722, 150, 50), "Free roll", size=18):
+            cfg.save()
+            self.app.scene = FreeRoll(self.app)
+            return
         release = self.app.updater.release
-        if release and ui.button((422, 722, 210, 50), f"Update to {release[0]}", size=18):
+        if release and ui.button((584, 722, 210, 50), f"Update to {release[0]}", size=18):
             self.focus = None
             self.app.overlay = "update"
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
@@ -1231,7 +1358,7 @@ class App:
             self.draw_update()
             return
         if self.overlay == "scoring":
-            lines = scoring_lines(self.scene.game.rules)
+            lines = scoring_lines(self.scene.rules)
             h = 150 + 38 * len(lines)
             y = (H - h) / 2
             ui.box((390, y, 500, h), PAPER, 10)
@@ -1319,8 +1446,8 @@ class App:
         ui.text("Records", 286, 124, "handb", 30, INK)
         ui.text("set by people, not computer players", 994, 128, "hand", 15, FADED, "midright")
         for i, (kind, (title, _)) in enumerate(KINDS.items()):
-            y = 184 + 58 * i
-            ui.line(286, y + 28, 994, y + 28, (218, 209, 186))
+            y = 180 + 52 * i
+            ui.line(286, y + 26, 994, y + 26, (218, 209, 186))
             ui.text(title, 286, y, "bold", 19, INK)
             best = book.best.get(kind)
             if not best:

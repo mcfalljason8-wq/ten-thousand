@@ -7,6 +7,7 @@ and double-click it. There is nothing to install. Put it in a folder of your own
 itself. The exe is not code-signed, so Windows may warn about an unknown publisher the first time:
 choose **More info > Run anyway**.
 
+- **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Keys:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
 - **Updates:** when it starts, the game asks GitHub whether there is a newer version, and offers it if so. Nothing is
   downloaded unless you click **Update now**. The download is checked against the SHA-256 GitHub lists for it.

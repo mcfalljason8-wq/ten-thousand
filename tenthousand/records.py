@@ -11,7 +11,8 @@ KINDS = {"roll": ("Highest single roll", False),
          "close": ("Closest win", True),
          "quick": ("Quickest win", True),
          "hot": ("Most hot dice in a turn", False),
-         "bust": ("Biggest bust", False)}
+         "bust": ("Biggest bust", False),
+         "free": ("Highest free roll", False)}
 
 
 def beats(kind, value, old):
