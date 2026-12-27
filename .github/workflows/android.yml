@@ -29,9 +29,11 @@ jobs:
         with: { python-version: "3.13" }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.13" }
-      - run: gradle --console=plain -Pabis=x86_64 :app:assembleDebug && gradle --console=plain :app:assembleRelease
+      - run: gradle --console=plain -Pabis=x86_64 -Ppretend=98.0.0 :app:assembleDebug && mkdir newer && cp app/build/outputs/apk/debug/app-debug.apk newer/ && gradle --console=plain -Pabis=x86_64 :app:assembleDebug && gradle --console=plain :app:assembleRelease
         working-directory: android
         timeout-minutes: 25
+      - uses: actions/upload-artifact@v4
+        with: { name: newer, path: android/newer }
       - uses: actions/upload-artifact@v4
         with:
           name: apk
@@ -49,7 +51,7 @@ jobs:
         with: { python-version: "3.13" }
       - run: pip install pygame-ce pytest
       - uses: actions/download-artifact@v4
-        with: { name: apk, path: apk }
+        with: { path: . }
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm

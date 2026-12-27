@@ -50,6 +50,9 @@ class Platform:
     def ask(self, title, text, limit):
         self.asked = title, text, limit
 
+    def nearby(self):
+        return ""
+
     def leave(self):
         self.log.append("leave")
 

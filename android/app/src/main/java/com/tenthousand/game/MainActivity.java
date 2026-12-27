@@ -28,6 +28,10 @@ import com.chaquo.python.android.AndroidPlatform;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -54,10 +58,13 @@ public class MainActivity extends Activity {
         IntentFilter filter = new IntentFilter(INSTALLED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(installing, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(installing, filter);
+        // Only debug builds can be pointed at another place for updates (tools/try_android.py).
+        String testing = BuildConfig.DEBUG ? getIntent().getStringExtra("updates") : null;
+        if (testing == null) testing = "";
         try {
             if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
             phone = Python.getInstance().getModule("tenthousand.mobile")
-                    .callAttr("start", this, getFilesDir().getPath(), !BuildConfig.DEBUG);
+                    .callAttr("start", this, getFilesDir().getPath(), !BuildConfig.DEBUG, testing);
             view.play(phone);
         } catch (RuntimeException e) {
             view.fail(e);
@@ -119,6 +126,25 @@ public class MainActivity extends Activity {
 
     public void buzz(boolean strong) {
         view.performHapticFeedback(strong ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    /** "address broadcast-address" for each local network, Wi-Fi first. Mobile data has no broadcast. */
+    public String nearby() {
+        StringBuilder out = new StringBuilder();
+        try {
+            for (NetworkInterface card : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!card.isUp() || card.isLoopback()) continue;
+                for (InterfaceAddress a : card.getInterfaceAddresses()) {
+                    if (a.getBroadcast() == null) continue;
+                    String line = a.getAddress().getHostAddress() + " " + a.getBroadcast().getHostAddress() + "\n";
+                    if (card.getName().startsWith("wlan")) out.insert(0, line);
+                    else out.append(line);
+                }
+            }
+        } catch (SocketException e) {
+            Log.w("TenThousand", e);
+        }
+        return out.toString();
     }
 
     /** Leave to the home screen, keeping the game as it is. */

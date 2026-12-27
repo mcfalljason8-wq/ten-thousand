@@ -242,10 +242,13 @@ import pygame
 assert "android" in pygame.__file__
 from tenthousand import mobile, update
 class P:
+    def nearby(self): return "192.168.1.20 192.168.1.255\\n"
     def __getattr__(self, name): return lambda *a: 50.0
 import os
 phone = mobile.start(P(), sys.argv[1], False)
 assert update.ASSET == "TenThousand.apk"
+from tenthousand import net
+assert net.my_address() == "192.168.1.20"
 go = lambda ev="": phone.tick(.05, 1080, 2340, 0, 0, ev)
 go(); phone.settings.set_rule(house=True)
 for kind in (mobile.Table, mobile.FreeRoll):

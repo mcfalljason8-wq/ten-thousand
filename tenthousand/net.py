@@ -137,8 +137,16 @@ def hang_up(sock):
     sock.close()
 
 
+def nearby():
+    """[(this device's address, the address that reaches everyone there)] for its local
+    networks. Empty on a PC; the phone fills it in, as mobile data can get in the way."""
+    return []
+
+
 def my_address():
     """This PC's address on the local network."""
+    for address, _ in nearby():
+        return address
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
             s.connect(("10.255.255.255", 1))    # picks a route; sends nothing
@@ -437,7 +445,7 @@ class Finder:
         while not self.closed:
             socks = list(self._sockets())
             for s in socks:
-                for target in self.targets or ["255.255.255.255"]:
+                for target in self.targets or ["255.255.255.255", *(everyone for _, everyone in nearby())]:
                     try:
                         s.sendto(QUERY, (target, self.port))
                     except OSError:

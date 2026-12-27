@@ -2,9 +2,14 @@
 the PC version, saving screenshots.    python tools/try_android.py <folder>"""
 import os
 import random
+import hashlib
+import json
+import re
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", APPDATA=str(Path("pc-data").resolve()))
@@ -59,7 +64,8 @@ def wait(check, what, seconds=40):
             return found, labels
         rest(.2)
     shot("stuck")
-    print(sorted(labels), adb("logcat", "-d", "-t", "200", "*:W"))
+    print(sorted(labels), adb("logcat", "-d", "-t", "60", "*:S", "AndroidRuntime:E", "TenThousand:V", "python.stderr:V", "WindowManager:I"),
+          adb("shell", "dumpsys", "window", "windows")[-1500:])
     raise SystemExit(f"never saw {what}")
 
 
@@ -70,8 +76,11 @@ def tap(label, seconds=40):
 
 
 def type_in(text):
-    rest(1.5)
-    adb("shell", "input", "keycombination", "113", "29")        # select all
+    for _ in range(20):                 # the box opens in its own window
+        rest(.5)
+        if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+            break
+    rest(1)
     adb("shell", "input", "text", text)
     rest(.5)
 
@@ -105,6 +114,54 @@ def play(seconds, stop=lambda: False):
             rest(.2)
 
 
+def press(*wanted):
+    """Tap a button of Android itself. False if there is none."""
+    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    page = adb("shell", "cat", "/sdcard/ui.xml")
+    for text, x1, y1, x2, y2 in re.findall(r' text="([^"]*)"[^>]* bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', page):
+        if text.lower() in wanted:
+            adb("shell", "input", "tap", str((int(x1) + int(x2)) // 2), str((int(y1) + int(y2)) // 2))
+            return True
+    return False
+
+
+def installed():
+    return re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", APP)).group(1)
+
+
+def update_itself(apk):
+    """A stand-in for GitHub offers a newer copy; the app fetches it and Android installs it."""
+    print("updating from", installed(), flush=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = apk if "files" in self.path else json.dumps({"tag_name": "v98.0.0", "assets": [{
+                "name": "TenThousand.apk", "size": len(apk), "digest": "sha256:" + hashlib.sha256(apk).hexdigest(),
+                "browser_download_url": f"{base}files/v98.0.0/TenThousand.apk"}]}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+    server = ThreadingHTTPServer(("", 0), Handler)
+    base = f"http://10.0.2.2:{server.server_port}/"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    adb("shell", "appops", "set", APP, "REQUEST_INSTALL_PACKAGES", "allow")
+    adb("shell", "am", "force-stop", APP)
+    adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity", "--es", "updates", base)
+    tap("Update now", 60)
+    end = time.monotonic() + 90
+    while installed() != "98.0.0" and time.monotonic() < end:
+        rest(1)
+        if press("update", "install"):
+            print("confirmed", flush=True)
+    shot("updated")
+    assert installed() == "98.0.0", installed()
+    assert "Zoe" in adb("exec-out", "run-as", APP, "cat", "files/TenThousand/settings.json"), "players were lost"
+    adb("shell", "am", "force-stop", APP)
+    adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+    wait(lambda seen: "Zoe" in seen, "the first screen after the update", 60)
+    print("updated to", installed(), flush=True)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     adb("shell", "settings", "put", "secure", "immersive_mode_confirmations", "confirmed")
@@ -113,6 +170,7 @@ def main():
     adb("shell", "run-as", APP, "sh", "-c", "'mkdir -p files; touch files/watch'")
     wait(lambda seen: "Start game" in seen, "the first screen", 90)
     shot("setup")
+    rest(5)                             # let a slow emulator settle
     tap("Player 1")
     type_in("Zoe")
     shot("typing")
@@ -164,6 +222,13 @@ def main():
     print("phone hosts, PC joins", flush=True)
     tap("Host a game")
     shot("hosting")
+    print("redirect:", adb("emu", "redir", "add", f"udp:47898:{net.PORT}").strip())
+    finder = net.Finder(["127.0.0.1"], 47898)
+    rest(4)
+    found = finder.games()
+    finder.close()
+    print("PC sees", found)
+    assert found and found[0]["name"] == "Zoe" and found[0]["same"]
     adb("forward", "tcp:47899", f"tcp:{net.PORT}")
     pc.scene = Lobby(pc)
     pc.settings.players[0][0] = "PC"
@@ -176,6 +241,9 @@ def main():
     shot("phone-hosting")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
+    pc.go_setup()
+    PC.clear()
+    update_itself(Path("newer/app-debug.apk").read_bytes())
     log = adb("logcat", "-d")
     assert "the game stopped" not in log and "FATAL EXCEPTION" not in log, log[-6000:]
     print("all fine")

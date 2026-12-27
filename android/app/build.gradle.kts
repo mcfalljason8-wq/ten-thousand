@@ -6,6 +6,7 @@ plugins {
 // The game itself is shared with the Windows version: copy it in from the repository.
 val repo = rootDir.parentFile
 val version = Regex("VERSION = \"([\\d.]+)\"").find(File(repo, "tenthousand/__init__.py").readText())!!.groupValues[1]
+    .let { findProperty("pretend") as String? ?: it }      // another version number, to test updating
 sync {
     from(File(repo, "tenthousand")) { include("*.py") }
     into(layout.buildDirectory.dir("game/tenthousand"))

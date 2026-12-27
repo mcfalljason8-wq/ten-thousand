@@ -949,11 +949,14 @@ class Phone(A.App):
             self.platform.install(package)      # a refusal comes back as a "failed" event
 
 
-def start(platform, folder, check):
-    """Called once by the Android side."""
+def start(platform, folder, check, updates=""):
+    """Called once by the Android side. updates: where to look instead of GitHub, for tests."""
     os.environ["APPDATA"] = str(Path(str(folder)))
     update.ASSET, update.HEAD = "TenThousand.apk", b"PK"
+    if updates:
+        update.LATEST, update.FILES = f"{updates}latest", f"{updates}files/"
+    net.nearby = lambda: [tuple(line.split()) for line in str(platform.nearby()).splitlines()]
     phone = Phone(platform)
-    if check:
+    if check or updates:
         phone.updater.check()
     return phone
