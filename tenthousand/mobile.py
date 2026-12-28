@@ -1099,11 +1099,18 @@ class Phone(A.App):
             up.reset()
             self.overlay = None
         elif up.package:
-            package = up.package
-            up.reset()
+            # By way of a file: some phones give an app less memory than this takes.
+            file = A.settings_path().with_name("update.apk")
             self.settings.save()
+            try:
+                file.write_bytes(up.package)
+            except OSError:
+                up.reset()
+                up.problem = "The update could not be saved. Is the phone's storage full?"
+                return
+            up.reset()
             self.overlay = None
-            self.platform.install(package)      # a refusal comes back as a "failed" event
+            self.platform.install(str(file))    # a refusal comes back as a "failed" event
 
 
 def start(platform, folder, check, updates=""):

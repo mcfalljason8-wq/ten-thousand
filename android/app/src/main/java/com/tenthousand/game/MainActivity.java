@@ -26,7 +26,10 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
@@ -168,16 +171,19 @@ public class MainActivity extends Activity {
 
     /** Hand a downloaded, checked update to Android, which asks the player and
      *  accepts it only if it was signed with the same key as this copy. */
-    public void install(byte[] apk) {
+    public void install(String path) {
         new Thread(() -> {
+            File apk = new File(path);
             try {
                 PackageInstaller installer = getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams params =
                         new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(getPackageName());
                 try (PackageInstaller.Session session = installer.openSession(installer.createSession(params))) {
-                    try (OutputStream out = session.openWrite("game", 0, apk.length)) {
-                        out.write(apk);
+                    try (InputStream in = new FileInputStream(apk);
+                         OutputStream out = session.openWrite("game", 0, apk.length())) {
+                        byte[] part = new byte[65536];
+                        for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
                         session.fsync(out);
                     }
                     int flags = PendingIntent.FLAG_UPDATE_CURRENT
@@ -188,6 +194,8 @@ public class MainActivity extends Activity {
             } catch (IOException | RuntimeException e) {
                 Log.w("TenThousand", "install", e);
                 view.event("failed Android could not install the update. Nothing was changed.");
+            } finally {
+                apk.delete();
             }
         }).start();
     }

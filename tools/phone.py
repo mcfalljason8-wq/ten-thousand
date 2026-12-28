@@ -53,8 +53,8 @@ class Platform:
     def leave(self):
         self.log.append("leave")
 
-    def install(self, package):
-        self.log.append(("install", bytes(package)))
+    def install(self, file):
+        self.log.append(("install", Path(file).read_bytes()))
 
     def paint(self, screen, commands):
         art = pygame.image.load(str(ROOT / "tenthousand/assets/wood.jpg"))
