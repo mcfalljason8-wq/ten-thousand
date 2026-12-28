@@ -806,20 +806,21 @@ class OnlineLobby(Lobby):
             end = self.draw_people(120, 5) - 10
         else:
             pitch, more = 72, n < MAX_PLAYERS
-            end = 150 + pitch * (n + more)
+            end = 150 + pitch * (n + 1)
             ui.paper((20, 120, 680, end - 120 + 10))
+            # Above the list, so that they do not move under a finger when someone joins.
+            if ui.button((44, 148, 308 if wire.runs else 632, 62), "Invite someone", more and wire.on, ink=True, size=27):
+                self.view = "people"
+            if wire.runs and ui.button((368, 148, 308, 62), "Add computer", more and wire.on, ink=True, size=27):
+                self.add_computer()
             for i, (name, cpu, body, pips, _) in enumerate(wire.players):
-                y = 188 + pitch * i
+                y = 256 + pitch * i
                 self.draw_die(74, y, body, pips)
                 ui.text(name, 116, y, "handb", 33, INK)
                 ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
                 ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
                 if wire.runs and i != wire.you and ui.button((606, y - 31, 68, 62), "×", wire.on, size=36, ink=True):
                     wire.say(t="kick", seat=i)
-            if more and ui.button((44, 157 + pitch * n, 308, 62), "Invite someone", wire.on, ink=True, size=27):
-                self.view = "people"
-            if more and wire.runs and ui.button((368, 157 + pitch * n, 308, 62), "Add computer", wire.on, ink=True, size=27):
-                self.add_computer()
         bottom = ui.H - 226
         ui.tray((20, end + 24, 680, bottom - end - 24))
         self.draw_talk(wire.chat, end + 44, bottom, "Only the players in this game can read what you say here.", wire.talk)
