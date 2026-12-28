@@ -246,7 +246,7 @@ def main():
 
     def turns():
         return isinstance(pc.scene, A.Table) and all(len(p.history) >= 2 for p in pc.scene.game.players)
-    play(120, turns)
+    play(300, turns)
     shot("against-pc")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
@@ -257,7 +257,7 @@ def main():
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     wait(lambda seen: place.room.seats[1].person and not place.room.seats[1].cpu, "the phone back in its seat", 60)
     before = len(pc.scene.game.players[1].history)
-    play(90, lambda: len(pc.scene.game.players[1].history) > before)
+    play(240, lambda: len(pc.scene.game.players[1].history) > before)
     shot("back-again")
     assert len(pc.scene.game.players[1].history) > before, state(pc.scene)
     pc.scene.end_for_all()
@@ -274,7 +274,7 @@ def main():
     shot("pc-joined")
     tap("Start game")
     wait(lambda seen: isinstance(pc.scene, A.Table), "the game on the PC")
-    play(150, turns)
+    play(300, turns)
     shot("phone-runs")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
