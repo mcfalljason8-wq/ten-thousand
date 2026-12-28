@@ -41,6 +41,9 @@ android {
 }
 
 chaquopy {
-    defaultConfig { version = "3.13" }
+    defaultConfig {
+        version = "3.13"
+        pip { install("websockets==17.4") }     // for playing online
+    }
     sourceSets.getByName("main") { srcDir(layout.buildDirectory.dir("game")) }
 }

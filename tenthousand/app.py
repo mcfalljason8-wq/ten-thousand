@@ -5,6 +5,7 @@ import json
 import math
 import os
 import random
+import secrets
 from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 import pygame
 
 from . import VERSION, ai, dice3d, net, update
-from .game import BUST, OVER, Game, Player
+from .game import BUST, CHOOSE, OVER, Game, Player
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, Records, beats
@@ -60,6 +61,8 @@ class Settings:
         self.rules = Rules()
         self.sound = True
         self.busts = "points"
+        self.server = self.code = ""    # for playing online
+        self.key = secrets.token_hex(16)        # lets this device take its seat back
         try:
             data = json.loads(settings_path().read_text("utf-8"))
             rules = read_rules(data["rules"])
@@ -73,6 +76,10 @@ class Settings:
             self.sound = bool(data["sound"])
             if data.get("busts") in list(BUSTS):
                 self.busts = data["busts"]
+            online = data.get("online", {})
+            self.server, self.code = str(online.get("server", ""))[:100], str(online.get("code", ""))[:100]
+            if 16 <= len(str(online.get("key", ""))) <= 64:
+                self.key = str(online["key"])
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -81,7 +88,8 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts},
+                 "busts": self.busts,
+                 "online": {"server": self.server, "code": self.code, "key": self.key}},
                 indent=1), "utf-8")
         except OSError:
             pass
@@ -209,9 +217,9 @@ class Table:
     """A game in progress."""
     def __init__(self, app, wire=None):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
-        self.wire = wire                # the network connection, if any
+        self.wire = wire                # the line to the server when playing online
         self.step = 0                   # moves made so far
-        self.asked = False              # waiting for the host to confirm our move
+        self.asked = False              # waiting for the server to confirm our move
         self.preview = None             # dice another player has picked so far
         setup = wire or app.settings
         players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
@@ -233,7 +241,12 @@ class Table:
         self.after = None               # what to do when the timer runs out
         self.confetti = []
         self.mode = "off_wait"
+        self.hold = 0.0                 # to let everyone see which dice a player takes
+        self.behind = False             # asked the server for all that we missed
+        self.kick = None                # player the room's owner is about to remove
         pygame.key.set_repeat()         # a held key must not roll twice
+        if wire:
+            self.catch_up(wire.log)
 
     # -- where things go; the phone has its own layout -----------------------------
     def new_die(self):
@@ -289,14 +302,21 @@ class Table:
 
     @property
     def leads(self):
-        """Whether this PC runs the computer players and the roll-off."""
-        return not self.wire or self.wire.is_host
+        """Whether this PC runs the computer players and the roll-off; online the server does."""
+        return not self.wire
+
+    @property
+    def decides(self):
+        """Whether a person here decides what happens after the game."""
+        return not self.wire or self.wire.runs
 
     # -- moves -------------------------------------------------------------------
-    # Every move goes through do(). In a network game the host checks it, adds the
-    # dice it rolled and sends it to every PC, which then all make the same move.
+    # Every move goes through do(). Online the server checks it, adds the dice it
+    # rolled and sends it to every player's device, which then all make the same move.
     def do(self, move, dice=()):
         if self.wire:
+            if not self.wire.on:
+                return
             self.asked = True
             self.wire.ask(self.step, move, sorted(dice))
         else:
@@ -330,36 +350,21 @@ class Table:
         if self.wire:
             self.wire.select(self.step, sorted(self.selected))
 
-    def someone_left(self, seat):
-        player = self.game.players[seat]
-        player.cpu = True
-        self.toast = [f"{player.name} left. The computer plays on for them.", 0.0]
-
     def listen(self):
-        """Handle what has arrived from the network."""
+        """Handle what has arrived from the server."""
         wire = self.wire
         wire.poll()
         try:
-            if wire.is_host:
-                while wire.gone:
-                    self.someone_left(wire.gone.popleft())
-                while wire.wants and self.idle:
-                    self.judge(*wire.wants.popleft())
-            else:
-                self.follow()
+            self.follow()
+            if self.app.scene is not self:
+                return
             while wire.sels:
-                seat, msg = wire.sels.popleft()
+                msg = wire.sels.popleft()
                 dice = net.read_dice(msg.get("dice"))
-                if msg.get("g") != wire.game_no or type(msg.get("n")) is not int:
-                    continue
-                if wire.is_host:
-                    if seat != self.seat or msg["n"] < self.step:
-                        continue
-                    wire.select(msg["n"], dice, skip=seat)
-                self.preview = msg["n"], dice
+                if msg.get("g") == wire.game_no and type(msg.get("n")) is int:
+                    self.preview = msg["n"], dice
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
-            if not wire.is_host:
-                self.app.leave_network("Lost step with the host, so the game had to stop.")
+            self.app.leave_network("Lost step with the server, so the game had to stop. You can go back to it.")
             return
         if self.preview and self.mode == "choose" and self.preview[0] == self.step:
             if not self.human and set(self.preview[1]) <= set(self.game.active):
@@ -367,61 +372,122 @@ class Table:
                     self.sounds.play("pick")
                 self.selected = set(self.preview[1])
             self.preview = None
-        if not wire.is_host and wire.ended and not wire.stream:
-            if self.mode != "over":
-                self.app.leave_network(wire.ended)
-
-    def judge(self, seat, msg):
-        """Host: check a requested move, roll for it and send it out."""
-        wire, game = self.wire, self.game
-        try:
-            move, dice = msg.get("do"), net.read_dice(msg.get("dice"))
-            fine = msg.get("n") == self.step and move in net.MOVES and self.allowed(move, dice)
-        except ValueError:
-            fine = False
-        if seat is not None and (seat != self.seat or game.player.cpu):
-            fine = False                # not their turn
-        if not fine:
-            if seat is None:
-                self.asked = False
-            else:
-                wire.refuse(seat, self.step)
-            return
-        count = {"rolloff": len(self.contenders), "roll": len(game.active), "bank": 0, "chase": 1,
-                 "keep": len(game.active) - len(dice) or 6}[move]
-        rolls = [random.SystemRandom().randint(1, 6) for _ in range(count)]
-        wire.tell(t="act", n=self.step, do=move, dice=dice, rolls=rolls)
-        game.rng.rolls.extend(rolls)
-        self.make(move, dice)
+        while wire.heard:
+            name, text = wire.heard.popleft()
+            if self.app.overlay != "chat":
+                self.sounds.play("pick")
+                self.toast = [f"{name}: {text}", 0.0]
+        if wire.ended:
+            self.app.leave_network(wire.ended)
+        elif wire.room is None:                 # removed from it, or it closed
+            self.app.go_lobby(wire)
+        elif not wire.on:
+            self.toast = ["Connection lost. Trying again…", .5]
 
     def follow(self):
-        """Joined PC: replay the host's messages in order, each once we are ready."""
+        """Replay the server's messages in order, each once we are ready."""
         wire = self.wire
-        while wire.stream:
+        if not self.behind and sum(m["t"] == "act" for m in wire.stream) > 6:
+            self.behind = True
+            wire.say(t="again")
+        while wire.stream and self.hold <= 0:
             msg = wire.stream[0]
             kind = msg["t"]
-            if kind in ("act", "lobby", "start") and not self.idle:
+            if not self.idle and (kind in ("act", "lobby") or kind == "start" and "log" not in msg):
                 return
-            wire.stream.popleft()
             if kind == "act":
-                dice = net.read_dice(msg["dice"])
-                if msg["n"] != self.step or not self.allowed(msg["do"], dice):
+                move, dice = msg["do"], net.read_dice(msg["dice"])
+                if msg["n"] != self.step or not self.allowed(move, dice):
                     raise ValueError("out of step")
+                if move in ("keep", "bank") and not self.human and self.selected != set(dice):
+                    self.selected, self.hold = set(dice), .7
+                    self.sounds.play("pick")
+                    return
+                wire.stream.popleft()
                 self.game.rng.rolls.extend(net.read_dice(msg["rolls"], 6, 1))
-                self.make(msg["do"], dice)
-            elif kind == "cpu":
-                if type(msg["seat"]) is not int or not 0 <= msg["seat"] < len(self.game.players):
-                    raise ValueError("bad seat")
-                self.someone_left(msg["seat"])
-            elif kind == "redo":
-                self.asked = False
-            else:
-                wire.load(msg)
-                if kind == "start":
-                    self.app.go_table(wire)
-                else:
-                    self.app.go_lobby(wire)
+                self.make(move, dice)
+                continue
+            wire.stream.popleft()
+            wire.take(msg)
+            if kind == "start":
+                self.app.go_table(wire)
                 return
+            if kind == "lobby":
+                self.app.go_lobby(wire)
+                return
+            if kind == "redo":
+                self.asked = False
+            elif kind != "owner":
+                self.someone_moved(kind, msg)
+
+    def someone_moved(self, kind, msg):
+        player = self.game.players[msg["seat"]]
+        if kind == "away":
+            if msg["away"]:
+                self.toast = [f"{player.name} is away.", 0.0]
+            return
+        player.cpu = kind == "cpu"
+        self.toast = [f"The computer plays on for {player.name}." if player.cpu else f"{player.name} is back.", 0.0]
+
+    def catch_up(self, log):
+        """Come into a game under way: take in all that happened before, at once."""
+        game, rail = self.game, []
+        for msg in log:
+            if msg["t"] != "act":
+                self.someone_moved(msg["t"], msg)
+                continue
+            move, dice = msg["do"], net.read_dice(msg["dice"])
+            if msg["n"] != self.step:
+                raise ValueError("out of step")
+            game.rng.rolls.extend(net.read_dice(msg["rolls"], 6, 1))
+            self.step += 1
+            player = game.player
+            if move == "rolloff":
+                rolls, self.contenders = game.roll_off(self.contenders)
+                self.off_rolls.update(rolls)
+                if len(self.contenders) == 1:
+                    game.set_first(self.contenders[0])
+                continue
+            turns = len(player.history)
+            if move == "chase":
+                game.chase_straight()
+            else:
+                if move in ("keep", "bank"):
+                    rail += sorted((game.values[d], d) for d in dice)
+                    game.keep(dice)
+                if move == "bank":
+                    game.bank()
+                else:
+                    if len(rail) == 6:
+                        rail = []
+                    game.roll()
+            if game.phase == BUST:
+                game.end_bust()
+            if len(player.history) > turns:
+                rail = []
+        self.toast = None
+        if not self.step:
+            return
+        if len(self.contenders) > 1:            # tied so far
+            for i, face in self.off_rolls.items():
+                self.lay(i, face, self.off_spot(i), self.paints[i])
+                self.dice[i].dim = i not in self.contenders
+            return
+        self.start_turn()
+        if game.phase == CHOOSE:
+            self.mode = "choose"
+            for k, (face, d) in enumerate(rail):
+                self.lay(d, face, self.rail_spot(k)[0], self.paints[self.seat])
+                self.dice[d].kept, self.dice[d].side = True, self.rail_spot(k)[1]
+            self.kept = len(rail)
+            for d, spot in zip(game.active, self.spots(len(game.active))):
+                self.lay(d, game.values[d], spot, self.paints[self.seat])
+
+    def lay(self, i, face, spot, paint):
+        """Put a die down without throwing it."""
+        die = self.dice[i]
+        die.reset()
+        die.shown, die.pos, die.r, die.paint = True, spot, dice3d.FACE_UP[face], paint
 
     # -- who goes first ----------------------------------------------------------
     def roll_off(self):
@@ -622,6 +688,7 @@ class Table:
             self.listen()
             if self.app.scene is not self:
                 return
+            self.hold = max(0, self.hold - dt)
         robot = self.leads and not self.asked and self.seat is not None and self.game.player.cpu
         for i, d in enumerate(self.dice):
             d.update(dt, i in self.selected, self.sounds)
@@ -723,7 +790,7 @@ class Table:
             ui.text("Everyone rolls one die. Highest goes first.", 34, 734, "ui", 18, SOFT)
             if not self.leads:
                 if self.mode == "off_wait":
-                    ui.text(f"Waiting for {game.players[0].name}…", 860, 718, "bold", 20, BRASS, "midright")
+                    ui.text("The dice are on their way…", 860, 718, "bold", 20, BRASS, "midright")
             elif ui.button((640, 682, 220, 72), "Roll for first", self.mode == "off_wait" and not self.asked,
                            True, 21, ROLL_KEYS + BANK_KEYS):
                 self.do("rolloff")
@@ -755,7 +822,8 @@ class Table:
         elif player.cpu and self.mode in ("ready", "choose", "rolling"):
             hint = "Computer is playing"
         elif not self.human and self.mode in ("ready", "choose"):
-            hint = f"Waiting for {player.name}"
+            away = self.wire and not self.wire.players[self.seat][4]
+            hint = f"{player.name} is away" if away else f"Waiting for {player.name}"
         ui.text(ui.fit(f"{player.name}’s turn", "display", 28, 310), 34, 696, "display", 28)
         ui.text(hint, 34, 734, "ui", 18, SOFT)
 
@@ -847,15 +915,23 @@ class Table:
                     ui.line(cx - half, cy - pitch / 2, cx + half, cy - pitch / 2, INK, 1.4)
         ui.line(x + 16, top + 24, x + w - 16, top + 24, PAPER_LINE, 2)
 
-        if ui.button((890, 718, 174, 44), "Scoring", size=17):
-            self.app.overlay = "scoring"
-        if ui.button((1076, 718, 174, 44), "Menu", size=17):
-            self.app.overlay = "menu"
+        self.pad_buttons()
+
+    def pad_buttons(self):
+        ui = self.ui
+        names = ["scoring", "chat", "menu"] if self.wire else ["scoring", "menu"]
+        w = (372 - 12 * len(names)) / len(names)
+        for k, name in enumerate(names):
+            new = name == "chat" and self.wire.unread
+            if ui.button((890 + (w + 12) * k, 718, w, 44), f"Chat ({new})" if new else name.title(),
+                         primary=bool(new), size=17):
+                self.app.overlay, self.kick = name, None
 
     def draw_banner(self):
         ui = self.ui
         if self.toast:
             text, age = self.toast
+            text = ui.fit(text, "bold", 19, 680)
             a = int(255 * max(0, min(1, age / .2, (3 - age) / .4)))
             w = ui.width(text, "bold", 19) + 44
             ui.box((445 - w / 2, 158, w, 40), BRASS, 20, (122, 84, 34), 2, a)
@@ -899,29 +975,41 @@ class Table:
         if news:
             ui.text(f"{news} new record{'s' if news > 1 else ''} this game", 640, y + h - 112,
                     "handb", 19, RED, "center")
-        joined = not self.leads
-        label = "Leave" if joined else "To lobby" if self.wire else "Change setup"
-        if ui.button((x + 30, y + h - 82, 130, 54), label, ink=True, size=17):
-            self.quit_game()
+        if ui.button((x + 30, y + h - 82, 130, 54), self.after_label, ink=True, size=17):
+            self.after_game()
         elif ui.button((x + 170, y + h - 82, 110, 54), "Records", ink=True, size=17):
             self.app.show_records()
-        elif joined:
-            for k, line in enumerate(("Host has left",) if self.wire.ended else ("Waiting for", "the host…")):
+        elif not self.decides:
+            for k, line in enumerate(("Waiting for", ui.fit(self.wire.runner, "ui", 17, 140) + "…")):
                 ui.text(line, x + 370, y + h - 66 + 24 * k, "ui", 17, FADED, "center")
         elif ui.button((x + 290, y + h - 82, 160, 54), "Play again", primary=True, key=BANK_KEYS + ROLL_KEYS):
-            if self.wire:
-                self.wire.start()
-            self.app.go_table(self.wire)
+            self.play_again()
+
+    # -- when it is over -----------------------------------------------------------
+    @property
+    def after_label(self):
+        return "Change setup" if not self.wire else "Back to room" if self.decides else "Leave"
+
+    def after_game(self):
+        self.end_for_all() if self.wire and self.decides else self.quit_game()
+
+    def play_again(self):
+        if self.wire:
+            self.wire.say(t="start")            # the answer brings everyone to a new table
+        else:
+            self.app.go_table()
+
+    def end_for_all(self):
+        self.wire.say(t="stop")                 # and this one back to the room
+        self.app.overlay = None
 
     def quit_game(self):
-        """Leave the table: the host takes everyone back to the lobby."""
-        if not self.wire:
-            self.app.go_setup()
-        elif self.wire.is_host:
-            self.wire.to_lobby()
+        """Leave the table. Online the others play on."""
+        if self.wire:
+            self.wire.leave()
             self.app.go_lobby(self.wire)
         else:
-            self.app.leave_network("")
+            self.app.go_setup()
 
     def close(self):
         if self.wire:
@@ -1016,10 +1104,7 @@ class FreeRoll(Table):
             ui.text(f"{i + 1}.", left, cy, "hand", 16, FADED)
             ui.text(f"{rolls} roll{'s' if rolls > 1 else ''}", left + 40, cy, "hand", 16, FADED)
             ui.text(f"{points:,}", right, cy, font, 19, INK, "midright")
-        if ui.button((890, 718, 174, 44), "Scoring", size=17):
-            self.app.overlay = "scoring"
-        if ui.button((1076, 718, 174, 44), "Menu", size=17):
-            self.app.overlay = "menu"
+        self.pad_buttons()
 
 
 class Setup:
@@ -1062,7 +1147,7 @@ class Setup:
         if ui.button((58, 722, 160, 50), "Records", size=18):
             self.focus = None
             self.app.show_records()
-        if ui.button((230, 722, 180, 50), "Network play", size=18):
+        if ui.button((230, 722, 180, 50), "Play online", size=18):
             cfg.save()
             self.app.scene = Lobby(self.app)
             return
@@ -1358,6 +1443,10 @@ class App:
     # -- overlays --------------------------------------------------------------------
     def draw_overlay(self, dt):
         ui = self.ui
+        if self.overlay == "chat":
+            ui.shade(70)
+            self.draw_chat()
+            return
         ui.shade(150)
         if self.overlay == "dice":
             self.scene.draw_picker(dt)
@@ -1380,33 +1469,82 @@ class App:
                 ui.text(what, 422, cy, "ui", 19, INK)
                 ui.text(points, 858, cy, "bold", 19, INK, "midright")
                 ui.line(422, cy + 19, 858, cy + 19, (218, 209, 186))
-            if ui.button((690, y + h - 58, 168, 42), "Back to game", size=17, ink=True,
+            if ui.button((690, y + h - 58, 168, 42), "Back", size=17, ink=True,
                          key=(pygame.K_ESCAPE,) + BANK_KEYS):
                 self.overlay = None
             return
-        ui.box((470, 112, 340, 576), PAPER, 10)
-        ui.text("Menu" if self.scene.wire else "Paused", 640, 158, "display", 30, INK, "center")
-        x, w = 506, 268
-        if ui.button((x, 198, w, 52), "Resume", primary=True, key=(pygame.K_ESCAPE,) + BANK_KEYS):
+        scene, cfg, wire = self.scene, self.settings, self.scene.wire
+        items = [("Resume", "resume"), ("Records", "records"), (f"Sound: {'on' if cfg.sound else 'off'}", "sound"),
+                 (f"Busts on pad: {BUSTS[cfg.busts]}", "busts"), ("Window" if self.full else "Full screen", "full")]
+        if wire and wire.runs:
+            items.append(("End game for everyone", "end"))
+        items += [("Leave game" if wire else "End game, change setup", "leave"), ("Quit", "quit")]
+        h = 128 + 64 * len(items)
+        y, chosen = (H - h) / 2, None
+        ui.box((470, y, 340, h), PAPER, 10)
+        ui.text("Menu" if wire else "Paused", 640, y + 46, "display", 30, INK, "center")
+        for k, (label, what) in enumerate(items):
+            first = k == 0
+            if ui.button((506, y + 86 + 64 * k, 268, 52), label, primary=first, ink=not first, size=18,
+                         key=(pygame.K_ESCAPE,) + BANK_KEYS if first else None):
+                chosen = what
+        ui.text("Space rolls, Enter banks, A best pick", 640, y + h - 22, "ui", 15, FADED, "center")
+        if chosen == "resume":
             self.overlay = None
-        elif ui.button((x, 262, w, 52), "Records", ink=True):
+        elif chosen == "records":
             self.show_records("menu")
-        elif ui.button((x, 390, w, 52), f"Busts on pad: {BUSTS[self.settings.busts]}", ink=True, size=18):
+        elif chosen == "sound":
+            cfg.sound = not cfg.sound
+            cfg.save()
+        elif chosen == "busts":
             styles = list(BUSTS)
-            self.settings.busts = styles[(styles.index(self.settings.busts) + 1) % len(styles)]
-            self.settings.save()
-        elif ui.button((x, 326, w, 52), f"Sound: {'on' if self.settings.sound else 'off'}", ink=True):
-            self.settings.sound = not self.settings.sound
-            self.settings.save()
-        elif ui.button((x, 454, w, 52), "Window" if self.full else "Full screen", ink=True):
+            cfg.busts = styles[(styles.index(cfg.busts) + 1) % len(styles)]
+            cfg.save()
+        elif chosen == "full":
             self.toggle_full()
-        elif ui.button((x, 518, w, 52), "End game, change setup" if not self.scene.wire
-                         else "End game, back to lobby" if self.scene.wire.is_host else "Leave game",
-                         ink=True, size=18):
-            self.scene.quit_game()
-        elif ui.button((x, 582, w, 52), "Quit", ink=True):
+        elif chosen == "end":
+            scene.end_for_all()
+        elif chosen == "leave":
+            scene.quit_game()
+        elif chosen == "quit":
             self.running = False
-        ui.text("Space rolls, Enter banks, A best pick", 640, 662, "ui", 15, FADED, "center")
+
+    def draw_chat(self):
+        """Who is here and what they say, over the score pad."""
+        ui, scene, wire = self.ui, self.scene, self.scene.wire
+        x, y, w, h = PAD
+        wire.unread = 0
+        ui.box((x, y, w, h + 60), PAPER, 10)
+        ui.text("In this room", x + 24, y + 38, "handb", 24, INK)
+        top = y + 78
+        for i, (name, cpu, body, pips, here) in enumerate(wire.players):
+            cy = top + 38 * i
+            img = dice3d.still(dice3d.FACE_UP[5], ui.px(20), body=body, pips=pips)
+            ui.screen.blit(img, img.get_rect(center=ui.pt(x + 38, cy)))
+            ui.text(name, x + 62, cy - 2, "handb", 18, INK)
+            sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
+            what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"
+            ui.text(what, x + w - 24, cy, "ui", 16, FADED, "midright")
+            if may and ui.button((x + w - (104 if sure else 62), cy - 17, 84 if sure else 42, 34),
+                                 "Remove?" if sure else "×", size=16 if sure else 20, ink=True):
+                if sure:
+                    wire.say(t="kick", seat=i)
+                scene.kick = None if sure else i
+        top += 38 * len(wire.players) - 10
+        ui.line(x + 24, top, x + w - 24, top, PAPER_LINE, 2)
+        bottom = y + h - 62
+        if wire.chat:
+            ui.chat(wire.chat, x + 24, bottom, w - 48, bottom - top - 8, 18, INK, FADED)
+        else:
+            ui.text("Nobody has said anything yet.", x + 24, top + 30, "ui", 17, FADED)
+        scene.draft = ui.typing(getattr(scene, "draft", ""), 200)
+        ui.field((x + 20, bottom + 10, w - 120, 46), scene.draft, True, "Say something")
+        if (ui.button((x + w - 92, bottom + 11, 72, 44), "Send", bool(scene.draft.strip()), True, 17)
+                or ui.take(ENTER_KEYS) and scene.draft.strip()):
+            wire.talk(scene.draft)
+            scene.draft = ""
+        if ui.button((x + 20, bottom + 66, w - 40, 44), "Back to game", ink=True, size=17, key=(pygame.K_ESCAPE,)):
+            self.overlay = None
 
     def draw_update(self):
         ui, up = self.ui, self.updater
@@ -1520,11 +1658,12 @@ class App:
         ui, scene = self.ui, self.scene
         result = isinstance(scene, Table) and scene.mode == "over"
         saved = ui.mouse, ui.click, ui.keys
+        before = self.overlay           # a click that opens one is not also a click in it
         if self.overlay or result:      # the scene behind is only scenery
             ui.mouse, ui.click, ui.keys = (-1, -1), None, []
         elif isinstance(scene, Table) and ui.take((pygame.K_ESCAPE,)):
             self.overlay = "menu"
-        if not self.overlay or scene.wire:      # a network game cannot be paused
+        if not self.overlay or scene.wire:      # an online game cannot be paused
             scene.update(dt)
             if scene is not self.scene:         # that led to another screen
                 ui.click, ui.keys, ui.typed = None, [], ""
@@ -1537,7 +1676,7 @@ class App:
                 saved = (-1, -1), None, []      # used up; not for an overlay it opens
             scene.draw_result(dt)
         if self.overlay and scene is self.scene:
-            ui.mouse, ui.click, ui.keys = saved
+            ui.mouse, ui.click, ui.keys = saved if self.overlay == before else ((-1, -1), None, [])
             self.draw_overlay(dt)
         # Ask once, on the first screen, and never in the middle of something.
         if (self.updater.release and not self.updater.asked and not self.overlay

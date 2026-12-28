@@ -24,16 +24,17 @@ from websockets.exceptions import ConnectionClosed
 
 from . import VERSION
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, read_color, read_dice, read_name, read_rules
+from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_name, read_rules
 from .rules import Rules
 
-PROTOCOL = 1            # raise when the messages or the scoring change; players must match it
 MAX_PEOPLE, MAX_ROOMS = 60, 20
 MAX_MESSAGE = 4_096
 AWAY = 45               # seconds before the computer plays for someone who lost their connection
+HOLD = 300              # seconds a lost player keeps their seat before a game starts
 EMPTY = 900             # seconds a game without anybody is kept, so that they can come back
 CHAT = 50               # lines kept while a room is open; never written down
-PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.2, "chase": 3.0}   # to watch a move
+# Seconds to watch each move before the computer makes the next one.
+PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5}
 WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy ember fable fern flint "
          "forest garden ginger harbor hazel honey island ivory jasper kettle lantern lemon lily maple "
          "marble meadow mellow mint moss nutmeg ocean olive orchard otter paper pebble pepper pine "
@@ -81,6 +82,7 @@ class Person:
         self.room = None
         self.out = asyncio.Queue(maxsize=400)
         self.lost = False
+        self.bye = None                         # a last word before hanging up
 
     def send(self, **msg):
         try:
@@ -98,7 +100,7 @@ class Seat:
         self.left = None                                # when their connection was lost
 
     def line(self):
-        return [self.name, self.cpu, self.body, self.pips]
+        return [self.name, self.cpu, self.body, self.pips, self.person is not None]
 
 
 # ---- a room ------------------------------------------------------------------------------
@@ -149,8 +151,12 @@ class Room:
                     s.cpu = False
                     self.note(t="back", seat=i)     # before they are here: they get it with the rest
                 s.person, s.left, person.room = person, None, self
-                self.table("start", i, log=self.log)
-                self.tell(skip=person, t="owner", owner=self.owner)
+                if self.match:
+                    self.table("start", i, log=self.log)
+                    self.tell(skip=person, t="away", seat=i, away=False)
+                    self.tell(skip=person, t="owner", owner=self.owner)
+                else:
+                    self.show()
                 self.greet(person)
                 return None
         if any(s.key == person.key for s in self.seats):
@@ -174,11 +180,13 @@ class Room:
         seat.person = None
         if not self.people:
             self.quiet = self.clock()
+        seat.left = self.clock() if lost else float("-inf")     # on purpose: no need to wait
         if not self.match:
-            self.seats.pop(i)
+            if not lost:
+                self.seats.pop(i)
             self.show()
             return
-        seat.left = self.clock() - (0 if lost else AWAY)        # on purpose: no need to wait
+        self.tell(t="away", seat=i, away=True)
         self.tell(t="owner", owner=self.owner)
         self.tick()
 
@@ -202,6 +210,9 @@ class Room:
         elif kind == "sel":
             if self.match and self.match.seat == seat and msg.get("g") == self.game_no and type(msg.get("n")) is int:
                 self.tell(skip=person, t="sel", g=self.game_no, n=msg["n"], dice=read_dice(msg.get("dice")))
+        elif kind == "again":                   # they fell behind, say with the phone in a pocket
+            if self.match:
+                self.table("start", seat, log=self.log)
         elif seat == self.owner:
             self.manage(kind, msg)
 
@@ -246,7 +257,7 @@ class Room:
         for i, s in enumerate(self.seats):
             if s.person:
                 self.table("start", i)
-        self.ready = self.clock() + 1.5
+        self.ready = self.clock() + PACE["start"]
 
     def want(self, person, seat, msg):
         match = self.match
@@ -264,11 +275,16 @@ class Room:
         rolls, bust = self.match.make(move, dice)
         self.note(t="act", g=self.game_no, n=step, do=move, dice=list(dice), rolls=rolls)
         now = self.clock()              # quick moves add up, but nobody waits longer than this
-        self.ready = min(now + 10, max(self.ready, now) + PACE[move] + 1.9 * bust)
+        self.ready = min(now + 10, max(self.ready, now) + PACE[move] + PACE["bust"] * bust)
 
     def tick(self):
         """Several times a second: the roll-off, computer players and people who are away."""
         match, now = self.match, self.clock()
+        if not match:
+            here = [s for s in self.seats if s.left is None or now - s.left < HOLD]
+            if len(here) < len(self.seats):
+                self.seats = here
+                self.show()
         if not match or match.over:
             return
         for i, s in enumerate(self.seats):
@@ -286,7 +302,9 @@ class Room:
     def finished(self):
         if self.people:
             return False
-        return not self.match or self.match.over or self.clock() - self.quiet > EMPTY
+        if self.match and not self.match.over:
+            return self.clock() - self.quiet > EMPTY
+        return not any(s.key and self.clock() - s.left < HOLD for s in self.seats)
 
 
 # ---- the whole place -------------------------------------------------------------------------
@@ -369,7 +387,8 @@ class Server:
         if not isinstance(key, str) or not 16 <= len(key) <= 64:
             return None, "That was not a 10,000 game."
         for old in [p for p in self.people if p.key == key]:    # the same device again: the old line is dead
-            old.lost = True
+            old.lost, old.bye = True, "You are playing from another window or device now."
+            old.send()                                          # wakes write()
             self.part(old)
         person = Person(read_name(msg.get("name")), read_color(msg.get("body"), IVORY),
                         read_color(msg.get("pips"), PIP), key)
@@ -419,7 +438,10 @@ class Server:
                     msg = await asyncio.wait_for(person.out.get(), 5)
                 except TimeoutError:
                     continue
-                await ws.send(json.dumps(msg, separators=(",", ":")))
+                if not person.lost:
+                    await ws.send(json.dumps(msg, separators=(",", ":")))
+            if person.bye:
+                await ws.send(json.dumps({"t": "no", "why": person.bye}))
         await ws.close()
 
     async def clock_work(self):

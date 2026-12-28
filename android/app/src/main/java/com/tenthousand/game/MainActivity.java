@@ -10,7 +10,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
-import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputFilter;
@@ -29,10 +28,6 @@ import com.chaquo.python.android.AndroidPlatform;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InterfaceAddress;
-import java.net.NetworkInterface;
-import java.net.SocketException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -44,7 +39,6 @@ public class MainActivity extends Activity {
     private PyObject phone;
     private SoundPool pool;
     private final Map<String, Integer> sounds = new HashMap<>();
-    private WifiManager.MulticastLock hearing;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -54,9 +48,6 @@ public class MainActivity extends Activity {
         fillScreen();
         setContentView(view);
         loadSounds();
-        WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
-        hearing = wifi.createMulticastLock("find games");
-        hearing.setReferenceCounted(false);
         IntentFilter filter = new IntentFilter(INSTALLED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(installing, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(installing, filter);
@@ -100,14 +91,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        hearing.acquire();
         view.run(true);
     }
 
     @Override
     protected void onPause() {
         view.run(false);
-        hearing.release();
         if (phone != null) phone.callAttr("pause");
         super.onPause();
     }
@@ -139,25 +128,6 @@ public class MainActivity extends Activity {
 
     public void buzz(boolean strong) {
         view.performHapticFeedback(strong ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.VIRTUAL_KEY);
-    }
-
-    /** "address broadcast-address" for each local network, Wi-Fi first. Mobile data has no broadcast. */
-    public String nearby() {
-        StringBuilder out = new StringBuilder();
-        try {
-            for (NetworkInterface card : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!card.isUp() || card.isLoopback()) continue;
-                for (InterfaceAddress a : card.getInterfaceAddresses()) {
-                    if (a.getBroadcast() == null) continue;
-                    String line = a.getAddress().getHostAddress() + " " + a.getBroadcast().getHostAddress() + "\n";
-                    if (card.getName().startsWith("wlan")) out.insert(0, line);
-                    else out.append(line);
-                }
-            }
-        } catch (SocketException e) {
-            Log.w("TenThousand", e);
-        }
-        return out.toString();
     }
 
     /** Leave to the home screen, keeping the game as it is. */

@@ -1,5 +1,5 @@
-"""Plays the installed debug app on an emulator or phone over adb, alone and against
-the PC version, saving screenshots.    python tools/try_android.py <folder>"""
+"""Plays the installed debug app on an emulator or phone over adb, alone and, through a
+server on this PC, against the PC version, saving screenshots.    python tools/try_android.py <folder>"""
 import os
 import random
 import hashlib
@@ -15,9 +15,7 @@ from pathlib import Path
 os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", APPDATA=str(Path("pc-data").resolve()))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tenthousand import app as A  # noqa: E402
-from tenthousand import net  # noqa: E402
-from tenthousand.lobby import Lobby  # noqa: E402
-from tests.test_net import act, state, tick  # noqa: E402
+from tests.test_net import CODE, Place, act, enter, state, tick  # noqa: E402
 
 APP, OUT = "com.tenthousand.game", Path(sys.argv[1])
 PC = []                 # PC copies that have to keep running while we wait
@@ -210,51 +208,72 @@ def main():
     adb("shell", "input", "keyevent", "4")
     tap("End game, change setup")
 
-    print("PC hosts, phone joins", flush=True)
+    print("finding the server", flush=True)
     A.dice3d.render = lambda r, side, **k: A.pygame.Surface((4, 4))
+    place = Place()
+    tap("Play online")
+    type_in("game.example.com", "github.com")       # a real certificate, but no game there
+    type_in("the words that let you in", CODE, "code")
+    tap("Connect")
+    wait(lambda seen: any("no 10,000 server" in t for t in seen), "the encrypted connection to be made")
+    shot("no-server")
+    type_in("github.com", f"10.0.2.2:{place.port}")
+    tap("Connect")
+    wait(lambda seen: "Open a room" in seen, "the rooms")
+    shot("rooms")
+
+    print("PC opens a room, phone joins", flush=True)
     pc = A.App((320, 200))
     PC.append(pc)
-    wire = net.Host([A.seat("PC")], pc.settings.rules, "", 0)
-    pc.go_lobby(wire)
-    tap("Network play")
+    enter(pc, place, "PC")
+    wait(lambda seen: pc.scene.where == "hall", "the PC to connect")
+    pc.scene.open_room()
     for k in range(5):                  # joining has to work every time
-        type_in("Join by address", f"10.0.2.2:{wire.port}")
-        wait(lambda seen: "Waiting for the host to start…" in seen, "the host's room")
+        tap("Join")
+        wait(lambda seen: "Waiting for PC to start…" in seen, "the PC's room")
         print("joined", k + 1, flush=True)
         if k < 4:
             tap("Leave")
+    pc.scene.wire.talk("hello phone")
+    wait(lambda seen: "hello phone" in seen, "the chat")
+    type_in("Say something", "hello", "chatting")
+    wait(lambda seen: ("Zoe", "hello") in pc.scene.wire.chat, "the phone's answer")
     shot("joined")
-    wire.start()
-    pc.go_table(wire)
-    turns = lambda: all(len(p.history) >= 2 for p in pc.scene.game.players)      # noqa: E731
+    pc.scene.wire.say(t="start")
+    wait(lambda seen: isinstance(pc.scene, A.Table), "the game")
+
+    def turns():
+        return isinstance(pc.scene, A.Table) and all(len(p.history) >= 2 for p in pc.scene.game.players)
     play(120, turns)
     shot("against-pc")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
-    pc.go_setup()
-    wire.close()
-    wait(lambda seen: "Join by address" in seen, "the end of the game")
 
-    print("phone hosts, PC joins", flush=True)
-    tap("Host a game")
-    shot("hosting")
-    print("redirect:", adb("emu", "redir", "add", f"udp:47898:{net.PORT}").strip())
-    finder = net.Finder(["127.0.0.1"], 47898)
-    rest(4)
-    found = finder.games()
-    finder.close()
-    print("PC sees", found)
-    assert found and found[0]["name"] == "Zoe" and found[0]["same"]
-    adb("forward", "tcp:47899", f"tcp:{net.PORT}")
-    pc.scene = Lobby(pc)
-    pc.settings.players[0][0] = "PC"
-    pc.scene.join("127.0.0.1:47899")
+    print("phone in a pocket, and back", flush=True)
+    adb("shell", "input", "keyevent", "3")
+    rest(75)                            # long enough for the computer to take over
+    adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+    wait(lambda seen: place.room.seats[1].person and not place.room.seats[1].cpu, "the phone back in its seat", 60)
+    before = len(pc.scene.game.players[1].history)
+    play(90, lambda: len(pc.scene.game.players[1].history) > before)
+    shot("back-again")
+    assert len(pc.scene.game.players[1].history) > before, state(pc.scene)
+    pc.scene.end_for_all()
+    wait(lambda seen: "Waiting for PC to start…" in seen, "the room after the game")
+    tap("Leave")
+    pc.scene.wire.leave()
+
+    print("phone opens a room, PC joins", flush=True)
+    tap("Open a room")
+    tap("Add computer")
+    wait(lambda seen: pc.scene.wire.rooms, "the phone's room on the PC")
+    pc.scene.wire.join(pc.scene.wire.rooms[0]["room"])
     wait(lambda seen: "PC" in seen, "the PC in the phone's room")
     shot("pc-joined")
     tap("Start game")
     wait(lambda seen: isinstance(pc.scene, A.Table), "the game on the PC")
     play(150, turns)
-    shot("phone-hosting")
+    shot("phone-runs")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
     pc.go_setup()

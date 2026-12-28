@@ -1,26 +1,21 @@
-"""Network play. No graphics in here.
+"""Playing over the internet: the player's side. No graphics in here.
 
-One PC hosts. It rolls every die and checks every move; each PC then plays the
-same list of moves through its own copy of the game. Messages are JSON, one per
-line. Anything read from the network is checked before it is used.
+The server (server.py) rolls every die and checks every move; each device then plays
+the same list of moves through its own copy of the game. Messages are JSON over a
+WebSocket. Anything read from the network is checked before it is used.
 """
 import json
 import queue
-import secrets
-import socket
+import re
+import ssl
 import threading
-import time
 from collections import deque
 from dataclasses import asdict, fields
 
-from . import VERSION, update
 from .rules import Rules
 
-PORT = 47810
+PROTOCOL = 1            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
-MAX_LINE = 65_536
-MOVES = ("rolloff", "roll", "keep", "bank", "chase")
-QUERY = b'{"find": "tenthousand"}'
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
 
 
@@ -59,433 +54,248 @@ def read_dice(value, top=5, low=0):
     return value
 
 
-# ---- one connection --------------------------------------------------------------
-class Link:
-    """A socket with its own reading and writing threads, so that a slow PC or a
-    window being dragged never stalls the game."""
-    PING, DEAD = 3, 15          # seconds
-
-    def __init__(self, sock, inbox):
-        self.sock, self.inbox = sock, inbox
-        self.out = queue.Queue(maxsize=500)
-        self.open = True
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(self.DEAD)
-        for job in (self._read, self._write):
-            threading.Thread(target=job, daemon=True).start()
-
-    def send(self, **msg):
-        try:
-            self.out.put_nowait(msg)
-        except queue.Full:
-            self.close()
-
-    def close(self):
-        """Hang up once everything already sent has gone out."""
-        self.open = False
-        try:
-            self.out.put_nowait(None)
-        except queue.Full:
-            self.sock.close()
-
-    def _write(self):
-        try:
-            while True:
-                try:
-                    msg = self.out.get(timeout=self.PING)
-                except queue.Empty:
-                    msg = {"t": "ping"}
-                if msg is None:
-                    self.sock.shutdown(socket.SHUT_WR)
-                    time.sleep(.3)      # let the last message be read before the socket goes
-                    hang_up(self.sock)
-                    break
-                self.sock.sendall(json.dumps(msg).encode() + b"\n")
-        except OSError:
-            pass
-        self.sock.close()
-
-    def _read(self):
-        data = b""
-        try:
-            while True:
-                chunk = self.sock.recv(8192)
-                if not chunk:
-                    break
-                *lines, data = (data + chunk).split(b"\n")
-                if len(data) > MAX_LINE:
-                    break
-                for line in lines:
-                    msg = json.loads(line)
-                    if not isinstance(msg, dict):
-                        raise ValueError("not a message")
-                    if msg.get("t") != "ping":
-                        self.inbox.put((self, msg))
-        except (OSError, ValueError, RecursionError):
-            pass
-        self.close()
-        self.inbox.put((self, None))
+def read_text(value, limit):
+    return "".join(c for c in str(value) if c.isprintable()).strip()[:limit]
 
 
-def hang_up(sock):
-    """Close a socket that another thread may be waiting on. Outside Windows,
-    closing alone leaves that thread waiting and the port taken."""
+# ---- the line to the server -------------------------------------------------------
+def web_address(text):
+    """What a player typed as a WebSocket address, or None. Encrypted, except to a
+    plain number address or this machine, where there is no certificate to check."""
+    m = re.fullmatch(r"(?:(https?|wss?)://)?([a-z0-9.-]+)(?::(\d{1,5}))?/?", text.strip().lower())
+    if not m or m[3] and not 0 < int(m[3]) < 65536:
+        return None
+    scheme, host, port = m.groups()
+    plain = scheme in ("http", "ws") or not scheme and (
+        host == "localhost" or re.fullmatch(r"[\d.]+", host))
+    return f"{'ws' if plain else 'wss'}://{host}{':' + port if port else ''}/"
+
+
+def trusted():
+    """Certificates to accept: the system's own and, as a PC only fetches those once
+    something needs them, the usual public list as well."""
+    context = ssl.create_default_context()
     try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
+        import certifi
+        context.load_verify_locations(certifi.where())
+    except (ImportError, OSError):
         pass
-    sock.close()
+    return context
 
 
-def nearby():
-    """[(this device's address, the address that reaches everyone there)] for its local
-    networks. Empty on a PC; the phone fills it in, as mobile data can get in the way."""
-    return []
+class Online:
+    """A connection to the server, kept up by its own threads. When it drops it is made
+    again, and the seat in the room is taken back. The game calls poll() every frame."""
+    CHAT = 50
 
+    def __init__(self, server, code, key, name, body, pips):
+        self.hello = {"t": "hello", "p": PROTOCOL, "code": code, "key": key, "name": name,
+                      "body": body, "pips": pips}
+        self.on = self.been_on = False
+        self.ended = None                       # why it is over for good
+        self.note = ""                          # something the player should read
+        self.rooms = []                         # the list to choose from
+        self.leaving = False                    # until the server says so, ignore the old room
+        self.stream, self.sels, self.chat = deque(), deque(), deque(maxlen=self.CHAT)
+        self.heard, self.unread = deque(maxlen=5), 0
+        self.forget_room()
+        self.inbox, self.out = queue.Queue(maxsize=5000), queue.Queue()
+        self.closed = threading.Event()
+        self.writer = None
+        self.url = web_address(server)
+        if self.url:
+            threading.Thread(target=self._run, daemon=True).start()
+        else:
+            self.ended = "That server address does not look right. It is something like game.example.com"
 
-def my_address():
-    """This PC's address on the local network."""
-    for address, _ in nearby():
-        return address
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            s.connect(("10.255.255.255", 1))    # picks a route; sends nothing
-            return s.getsockname()[0]
-        except OSError:
-            return "127.0.0.1"
-
-
-# ---- the hosting PC ------------------------------------------------------------------
-class Host:
-    is_host = True
-
-    def __init__(self, players, rules, bind="", port=PORT):
-        self.players = [list(p) for p in players]
-        self.links = [None] * len(players)      # None: played on this PC
-        self.rules = rules
-        self.playing = False
-        self.game_no = 0
-        self.inbox = queue.Queue(maxsize=2000)
-        self.wants, self.sels, self.gone = deque(), deque(), deque()
-        self.waiting = {}                       # link -> deadline to introduce itself
-        self.fresh = queue.Queue()
-        self.id = secrets.token_hex(8)
-        self.closed = False
-        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.finder = None
-        try:
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                self.server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            else:                               # Android: allow hosting again straight away
-                self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.server.bind((bind, port))
-            self.server.listen(8)
-        except OSError:
-            self.server.close()
-            raise
-        self.port = self.server.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True).start()
-        try:                                    # without this, joining by address still works
-            self.finder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.finder.bind((bind, port))
-            self.finder.settimeout(1)           # so that it notices when hosting stops
-            self.find_port = self.finder.getsockname()[1]
-            threading.Thread(target=self._answer, daemon=True).start()
-        except OSError:
-            self.finder.close()
+    def forget_room(self):
+        self.room, self.players, self.rules = None, [], Rules()
+        self.you = self.owner = -1
+        self.game_no, self.log = 0, []
+        for kept in (self.stream, self.sels, self.chat, self.heard):
+            kept.clear()
+        self.unread = 0
 
     # -- background threads --
-    def _accept(self):
-        while not self.closed:
+    def _run(self):
+        from websockets.exceptions import InvalidHandshake, InvalidMessage, InvalidStatus
+        from websockets.sync.client import connect
+        pause = 1
+        while not self.closed.is_set():
+            why, out = "The connection was lost.", queue.Queue()
             try:
-                sock, _ = self.server.accept()
-            except OSError:
-                return
-            if self.fresh.qsize() + len(self.waiting) > 10:
-                sock.close()
-                continue
-            self.fresh.put(Link(sock, self.inbox))
-
-    def _answer(self):
-        """Reply to PCs looking for a game."""
-        while not self.closed:
-            try:
-                data, who = self.finder.recvfrom(256)
-                if data == QUERY:
-                    self.finder.sendto(json.dumps({
-                        "game": "tenthousand", "v": VERSION, "id": self.id, "port": self.port,
-                        "name": self.players[0][0] if self.players else "", "players": len(self.players),
-                        "open": not self.playing and len(self.players) < MAX_PLAYERS}).encode(), who)
-            except TimeoutError:
+                with connect(self.url, ssl=trusted() if self.url.startswith("wss") else None, compression=None,
+                             open_timeout=12, ping_interval=10, ping_timeout=12, close_timeout=1,
+                             max_size=1_000_000) as ws:
+                    ws.send(json.dumps(self.hello))
+                    self.writer = threading.Thread(target=self._write, args=(ws, out), daemon=True)
+                    self.writer.start()
+                    self.out = out
+                    if self.closed.is_set():
+                        out.put(None)
+                    for text in ws:
+                        msg = json.loads(text)
+                        if msg["t"] == "welcome":
+                            pause = 1
+                        self.inbox.put((True, msg))
+            except InvalidStatus as e:
+                why = ("The server is not running right now. Try again later." if e.response.status_code >= 500
+                       else "That address answered, but there is no 10,000 server there.")
+            except (InvalidMessage, InvalidHandshake):
+                why = "That address answered, but there is no 10,000 server there."
+            except (OSError, TimeoutError):
+                why = "Could not reach the server. Check the address and your internet connection."
+            except Exception:                   # closed in some other way, or nonsense
                 pass
-            except OSError:
-                if self.closed:
-                    return
-                time.sleep(.05)                 # Windows reports a vanished asker here
+            out.put(None)
+            self.inbox.put((False, why))
+            self.closed.wait(pause)
+            pause = min(10, pause * 2)
 
-    # -- called by the game every frame --
-    def poll(self):
-        while not self.fresh.empty():
-            self.waiting[self.fresh.get()] = time.monotonic() + 10
-        for link, deadline in list(self.waiting.items()):
-            if time.monotonic() > deadline:
-                link.close()
-                del self.waiting[link]
-        for _ in range(200):
-            try:
-                link, msg = self.inbox.get_nowait()
-            except queue.Empty:
-                return
-            if msg is None:
-                self.waiting.pop(link, None)
-                self._drop(link)
-            elif link in self.waiting:
-                del self.waiting[link]
-                self._join(link, msg)
-            elif link in self.links and self.playing and msg.get("g") == self.game_no:
-                seat = self.links.index(link)
-                if msg.get("t") == "want":
-                    self.wants.append((seat, msg))
-                elif msg.get("t") == "sel":
-                    self.sels.append((seat, msg))
-
-    def _join(self, link, msg):
-        why = None
-        if msg.get("t") != "hello":
-            why = "That was not a 10,000 game."
-        elif update.newer(VERSION, msg.get("v")):
-            why = f"The host has a newer version, {VERSION}. Get it at {update.PAGE}"
-        elif update.newer(msg.get("v"), VERSION):
-            why = f"The host has an older version, {VERSION}. The host needs to update first."
-        elif msg.get("v") != VERSION:
-            why = f"The host has version {VERSION}. Everyone needs the same version."
-        elif self.playing:
-            why = "That game has already started."
-        elif len(self.players) >= MAX_PLAYERS:
-            why = "That game is full."
-        if why:
-            link.send(t="no", why=why)
-            link.close()
-            return
-        name, taken = read_name(msg.get("name")), {p[0] for p in self.players}
-        base, k = name, 2
-        while name in taken:
-            name, k = f"{base[:10]} {k}", k + 1
-        self.players.append([name, False, read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)])
-        self.links.append(link)
-        self.sync()
-
-    def _drop(self, link):
-        if link not in self.links:
-            return
-        seat = self.links.index(link)
-        if self.playing:                        # the computer plays on for them
-            self.links[seat] = None
-            self.players[seat][1] = True
-            self.gone.append(seat)
-            self.tell(t="cpu", seat=seat)
-        else:
-            self.remove(seat)
-
-    def remove(self, seat):
-        link = self.links.pop(seat)
-        self.players.pop(seat)
-        if link:
-            link.send(t="no", why="The host removed you from the game.")
-            link.close()
-        self.sync()
-
-    def tell(self, **msg):
-        for link in self.links:
-            if link:
-                link.send(**msg)
-
-    def _table(self, kind):
-        for seat, link in enumerate(self.links):
-            if link:
-                link.send(t=kind, g=self.game_no, players=self.players, rules=asdict(self.rules), you=seat)
-
-    def sync(self):
-        self._table("lobby")
-
-    def start(self):
-        self.playing = True
-        self.game_no += 1
-        for q in (self.wants, self.sels, self.gone):
-            q.clear()
-        self._table("start")
-
-    def to_lobby(self):
-        self.playing = False
-        self.sync()
-
-    def owns(self, seat):
-        return self.links[seat] is None
-
-    def ask(self, step, move, dice):
-        self.wants.append((None, {"n": step, "do": move, "dice": list(dice)}))
-
-    def select(self, step, dice, skip=None):
-        for seat, link in enumerate(self.links):
-            if link and seat != skip:
-                link.send(t="sel", g=self.game_no, n=step, dice=list(dice))
-
-    def refuse(self, seat, step):
-        if seat is not None and self.links[seat]:
-            self.links[seat].send(t="redo", n=step)
-
-    def close(self):
-        self.closed = True
-        hang_up(self.server)
-        if self.finder:
-            self.finder.close()
-        for link in [*self.links, *self.waiting]:
-            if link:
-                link.close()
-
-
-# ---- a joining PC ------------------------------------------------------------------------
-class Client:
-    is_host = False
-
-    def __init__(self, address, name, body, pips):
-        self.hello = {"t": "hello", "v": VERSION, "name": name, "body": body, "pips": pips}
-        self.players, self.rules, self.you, self.game_no = [], Rules(), -1, 0
-        self.stream, self.sels = deque(), deque()
-        self.inbox = queue.Queue(maxsize=2000)
-        self.link = None
-        self.ended = None                       # why the connection is over
-        self.closed = False
-        host, _, port = address.strip().partition(":")
-        if not host or port and not (port.isdigit() and 0 < int(port) < 65536):
-            self.ended = "That address does not look right. Try something like 192.168.1.20"
-            return
-        threading.Thread(target=self._connect, args=(host, int(port or PORT)), daemon=True).start()
-
-    def _connect(self, host, port):
+    @staticmethod
+    def _write(ws, out):
         try:
-            sock = socket.create_connection((host, port), timeout=6)
-        except (OSError, UnicodeError):
-            self.ended = (f"Could not reach {host}. Check the address, and that the host allowed "
-                          "the game through Windows Firewall.")
-            return
-        link = Link(sock, self.inbox)
-        link.send(**self.hello)
-        self.link = link
-        if self.closed:
-            link.close()
+            while (msg := out.get()) is not None:
+                ws.send(json.dumps(msg))
+            ws.close()
+        except Exception:                       # the reading side notices and deals with it
+            pass
+
+    # -- called by the game --
+    def say(self, **msg):
+        if self.on:
+            self.out.put(msg)
 
     def poll(self):
-        for _ in range(200):
+        for _ in range(500):
             try:
-                _, msg = self.inbox.get_nowait()
+                live, msg = self.inbox.get_nowait()
             except queue.Empty:
                 return
-            if msg is None:
-                self.ended = self.ended or "The host closed the game, or the connection was lost."
-            elif msg.get("t") == "no":
-                self.ended = "".join(c for c in str(msg.get("why")) if c.isprintable())[:120]
-            elif msg.get("t") == "sel":
-                self.sels.append((None, msg))
-            elif msg.get("t") in ("lobby", "start", "act", "cpu", "redo"):
-                self.stream.append(msg)
+            if self.ended:
+                return
+            if not live:
+                self.on = self.leaving = False
+                if not self.been_on:
+                    self.end(msg)
+                continue
+            try:
+                self._hear(msg)
+            except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
+                self.end("The server sent something this version does not understand.")
 
-    def load(self, msg):
-        """Take in the players and rules of a lobby or start message."""
-        players = [read_seat(p) for p in msg["players"]]
-        you = msg["you"]
-        if not (len(players) <= MAX_PLAYERS and type(you) is int and 0 <= you < len(players)):
-            raise ValueError("bad table")
-        if msg["t"] == "start" and len(players) < 2:
-            raise ValueError("bad table")
-        self.rules = read_rules(msg["rules"])
-        self.players, self.you, self.game_no = players, you, int(msg["g"])
+    def end(self, why):
+        self.ended = why
+        self.close()
+
+    def _hear(self, msg):
+        kind = msg["t"]
+        if kind == "welcome":
+            self.on = self.been_on = True
+            if self.room is not None:           # back after a drop
+                self.say(t="join", room=self.room)
+        elif kind == "no":
+            self.end(read_text(msg["why"], 200))
+        elif kind == "hall":
+            self.leaving = False
+            self.rooms = [{"room": int(r["room"]), "names": [read_name(n) for n in r["names"][:MAX_PLAYERS]],
+                           "playing": bool(r["playing"]), "open": bool(r["open"]), "mine": bool(r["mine"])}
+                          for r in msg["rooms"][:100]]
+            self.rooms.sort(key=lambda r: (not r["mine"], not r["open"], r["room"]))
+        elif self.leaving:
+            pass
+        elif kind == "out":
+            self.forget_room()
+            self.note = read_text(msg["why"], 200)
+        elif kind == "chats":
+            self.chat.clear()
+            self.chat.extend((read_name(n), read_text(text, 200)) for n, text in msg["lines"])
+        elif kind == "chat":
+            line = read_name(msg["line"][0]), read_text(msg["line"][1], 200)
+            self.chat.append(line)
+            if not (0 <= self.you < len(self.players) and line[0] == self.players[self.you][0]):
+                self.heard.append(line)
+                self.unread += 1
+        elif kind == "sel":
+            self.sels.append(msg)
+        elif kind in ("lobby", "start", "act", "cpu", "back", "away", "owner", "redo"):
+            if kind == "start" and "log" in msg:        # holds everything that was still waiting
+                self.stream.clear()
+            self.stream.append(msg)
+
+    def take(self, msg):
+        """Take in what a message from the stream says about the room."""
+        kind = msg["t"]
+        if kind in ("lobby", "start"):
+            players = [[*read_seat(p), bool(p[4])] for p in msg["players"]]
+            you, owner = msg["you"], msg["owner"]
+            if not (len(players) <= MAX_PLAYERS and type(you) is int and 0 <= you < len(players)):
+                raise ValueError("bad table")
+            if kind == "start" and len(players) < 2 or type(owner) is not int:
+                raise ValueError("bad table")
+            self.rules, self.log = read_rules(msg["rules"]), list(msg.get("log", []))
+            self.players, self.you, self.owner = players, you, owner
+            self.game_no, self.room = int(msg["g"]), int(msg["room"])
+        elif kind == "owner":
+            self.owner = msg["owner"]
+        elif kind in ("cpu", "back", "away"):
+            i = msg["seat"]
+            if type(i) is not int or not 0 <= i < len(self.players):
+                raise ValueError("bad seat")
+            if kind == "away":
+                self.players[i][4] = not msg["away"]
+            else:
+                self.players[i][1], self.players[i][4] = kind == "cpu", kind == "back"
+
+    @property
+    def runs(self):
+        """Whether this player runs the room."""
+        return self.room is not None and self.you == self.owner
+
+    @property
+    def runner(self):
+        """The name of whoever does."""
+        ok = type(self.owner) is int and 0 <= self.owner < len(self.players)
+        return self.players[self.owner][0] if ok else "someone"
 
     def owns(self, seat):
         return seat == self.you
 
+    def create(self, rules):
+        self.note = ""
+        self.say(t="create", rules=asdict(rules))
+
+    def join(self, room):
+        self.note = ""
+        self.say(t="join", room=room)
+
+    def leave(self):
+        self.leaving = self.on
+        self.say(t="leave")
+        self.note = ""
+        self.forget_room()
+
+    def talk(self, text):
+        if text.strip():
+            self.say(t="chat", text=text.strip()[:200])
+
     def ask(self, step, move, dice):
-        self.link.send(t="want", g=self.game_no, n=step, do=move, dice=list(dice))
+        self.say(t="want", g=self.game_no, n=step, do=move, dice=list(dice))
 
     def select(self, step, dice):
-        self.link.send(t="sel", g=self.game_no, n=step, dice=list(dice))
+        self.say(t="sel", g=self.game_no, n=step, dice=list(dice))
 
     def close(self):
-        self.closed = True
-        if self.link:
-            self.link.close()
-
-
-class Finder:
-    """Looks for games on the local network."""
-    def __init__(self, targets=None, port=PORT):
-        self.found = {}                         # game id -> details
-        self.closed = False
-        self.targets, self.port = targets, port
-        threading.Thread(target=self._run, daemon=True).start()
-
-    def _sockets(self):
-        """One per network card, as a broadcast only leaves through one of them."""
-        try:
-            cards = [c for c in socket.gethostbyname_ex(socket.gethostname())[2]
-                     if not c.startswith("127.")]       # all a phone gives here is itself
-        except OSError:
-            cards = []
-        for card in (cards or [""]) if self.targets is None else [""]:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            try:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                s.bind((card, 0))
-                s.settimeout(.3)
-                yield s
-            except OSError:
-                s.close()
-
-    def _run(self):
-        while not self.closed:
-            socks = list(self._sockets())
-            for s in socks:
-                for target in self.targets or ["255.255.255.255", *(everyone for _, everyone in nearby())]:
-                    try:
-                        s.sendto(QUERY, (target, self.port))
-                    except OSError:
-                        pass
-            end = time.monotonic() + 1.5
-            while socks and time.monotonic() < end and not self.closed:
-                for s in socks:
-                    try:
-                        self._heard(*s.recvfrom(2048))
-                    except OSError:
-                        pass
-            for s in socks:
-                s.close()
-            if not socks:
-                time.sleep(1)
-
-    def _heard(self, data, who):
-        try:
-            msg = json.loads(data)
-            if msg["game"] != "tenthousand" or len(self.found) > 50:
-                return
-            self.found[str(msg["id"])[:32]] = {
-                "address": f"{who[0]}:{int(msg['port'])}", "name": read_name(msg["name"], "Someone"),
-                "players": int(msg["players"]), "open": bool(msg["open"]),
-                "same": msg["v"] == VERSION,
-                "version": msg["v"] if update.number(msg["v"]) else "?",
-                "seen": time.monotonic()}
-        except (ValueError, KeyError, TypeError, RecursionError):
-            pass
-
-    def games(self):
-        now = time.monotonic()
-        return sorted((g for g in list(self.found.values()) if now - g["seen"] < 5), key=lambda g: g["name"])
-
-    def close(self):
-        self.closed = True
+        """Hang up once what was already said has gone out."""
+        self.on = False
+        self.closed.set()
+        self.out.put(None)
+        if self.writer:
+            self.writer.join(.5)
 
 
 class Feed:
-    """Stands in for the random generator: hands out the host's rolls in order."""
+    """Stands in for the random generator: hands out the server's rolls in order."""
     def __init__(self):
         self.rolls = deque()
 

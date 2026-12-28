@@ -77,6 +77,35 @@ class UI:
             text = text[:-1]
         return text.rstrip() + "…"
 
+    def wrap(self, text, font, size, width, first=None):
+        """The text in lines no wider than width; the first may have another width."""
+        lines, room = [""], width if first is None else first
+        for word in text.split():
+            if lines[-1] and self.width(f"{lines[-1]} {word}", font, size) > room:
+                lines.append("")
+                room = width
+            while self.width(word, font, size) > room:      # one endless word
+                n = next((n for n in range(len(word), 1, -1) if self.width(word[:n], font, size) <= room), 1)
+                lines[-1], word = word[:n], word[n:]
+                lines.append("")
+                room = width
+            lines[-1] = f"{lines[-1]} {word}".strip()
+        return lines
+
+    def chat(self, lines, x, bottom, width, height, size, color, faded):
+        """The newest lines of a chat, as many as fit, ending at bottom."""
+        pitch, y = size * 1.35, bottom - size * .7
+        for name, text in reversed(lines):
+            lead = self.width(f"{name}:  ", "bold", size)
+            rows = self.wrap(text, "ui", size, width, width - lead)
+            y -= pitch * (len(rows) - 1)
+            if y < bottom - height + size * .7:
+                return
+            self.text(f"{name}:", x, y, "bold", size, faded)
+            for k, row in enumerate(rows):
+                self.text(row, x + (0 if k else lead), y + pitch * k, "ui", size, color)
+            y -= pitch * 1.15
+
     def text(self, text, x, y, font="ui", size=18, color=CREAM, anchor="midleft", alpha=255):
         key = text, font, self.px(size), tuple(color)
         img = self._texts.get(key)

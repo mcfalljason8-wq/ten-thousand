@@ -170,6 +170,26 @@ def test_losing_the_connection_and_coming_back(place):
     assert state(a.read().game) == state(again.read().game) == state(room.match)
 
 
+def test_a_seat_is_held_before_the_game(place):
+    """Switching to another app for a while, say to tell the others, does not cost the room."""
+    room, (a,) = full(place, "Ann", rules={"house": True}, computers=1)
+    place.part(a.person)
+    place.pass_time(S.HOLD - 60)
+    assert not room.seats[0].cpu
+    again = Guest(place, "Ann")
+    assert again.last("hall")["rooms"][0]["mine"]
+    table = again.say(t="join", room=room.id).last("lobby")
+    assert table["you"] == table["owner"] == 0 and table["players"][0][4] and room.people == [again.person]
+    b = Guest(place, "Bo").say(t="join", room=room.id)
+    place.part(b.person)
+    assert [p[4] for p in again.last("lobby")["players"]] == [True, False, False]
+    place.pass_time(S.HOLD + 1)
+    assert len(again.last("lobby")["players"]) == 2
+    place.part(again.person)
+    place.pass_time(S.HOLD + 1)
+    assert not place.rooms
+
+
 def test_owner_leaving_and_empty_rooms(place):
     room, (a, b) = full(place, "Ann", "Bo", computers=1)
     a.say(t="start")

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests import test_net as N
-from tests.test_net import HERE, tick, until, world  # noqa: F401
+from tests.test_net import place, tick, until, world  # noqa: F401
 from tenthousand import app as A
 from tenthousand import mobile as M
 from tenthousand import net, update
@@ -191,33 +191,100 @@ def test_every_screen_stays_on_the_page(touch):
         for phone.overlay in (None, "pad"):
             check()
         phone.overlay = None
-        phone.go_lobby(net.Host(phone.settings.players, phone.settings.rules, HERE, 0))
+        wire = Wire()
+        lobby = phone.scene = M.OnlineLobby(phone, wire, "")
+        for wire.on, wire.been_on, wire.room in ((False, False, None), (True, True, None), (True, True, 1), (False, True, 1)):
+            for wire.you in (0, 1):
+                check()
+        lobby.wire = None
+        for lobby.note in ("", "Could not reach the server. Check the address and your internet connection."):
+            check()
+        wire.on = True
+        table = phone.scene = M.Table(phone, wire)
+        table.game.set_first(1)
+        table.start_turn()
+        table.toast = ["WWWWWWWWWWWW: " + "Wide words " * 18, 1]
+        for phone.overlay in (None, "chat", "menu"):
+            check()
+        table.kick, phone.overlay = 1, "chat"
         check()
-        phone.scene.close()
+        phone.overlay = None
+        table.finish()
+        touch.go(3)
+        check()
+        phone.go_setup()
 
 
-@pytest.mark.parametrize("phone_hosts", [True, False])
-def test_phone_and_pc_play_together(world, monkeypatch, phone_hosts):
-    pc, touch = world(), Touch()
-    host, guest = (touch.phone, pc) if phone_hosts else (pc, touch.phone)
-    wire = net.Host([A.seat("Ann")], Rules(house=True), HERE, 0)
-    host.go_lobby(wire)
-    guest.go_setup()
-    guest.scene = (A.Lobby if phone_hosts else M.NetLobby)(guest)
-    guest.settings.players[0][0] = "Bo"
-    guest.scene.join(f"{HERE}:{wire.port}")
-    until(lambda: len(wire.players) == 2 and guest.scene.wire.players, host, guest)
-    N.begin(host, [guest])
-    tables = [host.scene, guest.scene]
-    assert isinstance(tables[0 if phone_hosts else 1], M.Table)
+class Wire(net.Online):
+    """A line that says whatever a screen needs."""
+    def __init__(self):
+        super().__init__("", "", "k" * 16, "WWWWWWWWWWWW", (1, 2, 3), (4, 5, 6))
+        self.ended = None
+        self.rooms = [dict(room=i, names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
+        self.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(5)]
+        self.chat.extend(("WWWWWWWWWWWW", text) for text in ("W" * 200, "short", "many words " * 18) * 5)
+        self.owner, self.unread = 0, 12
 
-    def play():
-        for t in tables:
-            N.act(t)
-        return all(t.mode == "over" for t in tables)
-    until(play, host, guest, seconds=60)
-    assert N.state(tables[0]) == N.state(tables[1])
+    def poll(self):
+        pass
+
+
+@pytest.mark.parametrize("phone_runs", [True, False])
+def test_phone_and_pc_play_together(world, place, monkeypatch, phone_runs):
+    touch, kinds = Touch(), []
+    monkeypatch.setitem(N.M_LOBBY, "Phone", M.OnlineLobby)
+
+    def make():
+        kinds.append(1)
+        return touch.phone if (len(kinds) == 1) == phone_runs else world()
+    apps = N.connect(None, place, ("Ann", "Bo"), Rules(house=True), 1, make)
+    N.begin(apps)
+    assert isinstance(apps[0 if phone_runs else 1].scene, M.Table)
+    N.play(apps, lambda: N.over(apps), dt=.2)
+    assert N.state(apps[0].scene) == N.state(apps[1].scene)
     touch.phone.scene.close()
+
+
+def test_going_online_by_touch(touch, place):
+    phone, asked = touch.phone, lambda: touch.platform.asked[0]
+    touch.tap("Play online")
+    for label, title, text in (("game.example.com", "Server address", f"127.0.0.1:{place.port}"),
+                               ("the words that let you in", "Family code", N.CODE.replace("-", " ").title())):
+        touch.tap(label)
+        assert asked() == title
+        touch.go(1, f"text {text}")
+    touch.tap("Connect")
+
+    def wait(label):
+        end = N.time.monotonic() + 5
+        while label not in touch.labels() and N.time.monotonic() < end:
+            touch.go()
+            N.time.sleep(.01)
+        assert label in touch.labels(), sorted(touch.labels())
+    wait("Open a room")
+    touch.tap("Open a room")
+    wait("Add computer")
+    touch.tap("Add computer")
+    wait("computer")
+    touch.tap("Say something")
+    touch.go(1, "text hello from the phone")
+    wait("hello from the phone")
+    touch.tap("Start game")
+    wait("Chat")
+    touch.tap("Chat")
+    assert phone.overlay == "chat"
+    touch.go(1, "back")
+    assert phone.overlay is None
+    touch.go(1, "back")
+    touch.tap("End game for everyone")
+    wait("Add computer")
+    touch.go(1, "back")
+    wait("Open a room")
+    touch.go(1, "back")
+    assert isinstance(phone.scene, M.Setup)
+    touch.tap("Play online")            # and now it goes straight in
+    wait("Open a room")
+    phone.scene.close()
 
 
 def test_update_goes_to_android(touch, monkeypatch):
@@ -242,13 +309,10 @@ import pygame
 assert "android" in pygame.__file__
 from tenthousand import mobile, update
 class P:
-    def nearby(self): return "192.168.1.20 192.168.1.255\\n"
     def __getattr__(self, name): return lambda *a: 50.0
 import os
 phone = mobile.start(P(), sys.argv[1], False)
 assert update.ASSET == "TenThousand.apk"
-from tenthousand import net
-assert net.my_address() == "192.168.1.20"
 go = lambda ev="": phone.tick(.05, 1080, 2340, 0, 0, ev)
 go(); phone.settings.set_rule(house=True)
 for kind in (mobile.Table, mobile.FreeRoll):
@@ -259,7 +323,7 @@ for kind in (mobile.Table, mobile.FreeRoll):
         elif t.human and t.mode == "ready": t.do("roll")
         elif t.human and t.mode == "choose": t.pick_best(); go(); t.do("keep", t.selected)
 for phone.overlay in ("menu", "scoring", "records", "pad"): go()
-lobby = phone.scene = mobile.NetLobby(phone); phone.overlay = None; go(); lobby.host(); go(); lobby.close()
+lobby = phone.scene = mobile.OnlineLobby(phone); phone.overlay = None; go(); lobby.close()
 """
     env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'android/app/src/main/python'}{__import__('os').pathsep}{ROOT}"}
     done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, capture_output=True, text=True)
