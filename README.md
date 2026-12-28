@@ -36,25 +36,42 @@ Needs Python 3.13. Source copies do not update themselves.
 
 ## Playing online
 
-Someone in the group runs the server program; everyone else needs only the game. Choose **Play online**, type the server's
-address and the family code once, then open a room or join one. Rooms have a chat, and whoever opened the room starts the
-game and can add computer players. The server rolls all the dice.
+Someone in the group runs the server program; everyone else needs only the game. Choose **Play online**, then **I am new
+here**, and make an account: a name, a password, the server's address and the family code. The code is only needed for
+that. The game then stays signed in on that device and does not keep the password.
+
+The lobby is always open. It shows who is online, which games there are, and a chat. **Invite** asks someone to play and
+starts a game for the two of you; **New game** starts one that anybody can join. You are online whenever the game is
+running, so an invitation also reaches you on the first screen or while you play alone, but not when the game is closed or
+a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice.
 
 If you lose the connection the game reconnects by itself. After 45 seconds away the computer plays for you until you are
-back. The server and the games talk to each other as long as their `PROTOCOL` number is the same, whatever their version.
+back. You can also go on with your seat on another device: signing in there takes over. The server and the games talk to
+each other as long as their `PROTOCOL` number is the same, whatever their version.
 
 ### Running the server
 
 1. Build it with `powershell -ExecutionPolicy Bypass -File build-server.ps1` and copy `dist\TenThousandServer.exe` to a
    folder of its own on a computer that stays on. (Or run `python -m tenthousand.server` from source.)
 2. Start it. The first time it writes `server.json` there, with the port (47820), the address it listens on and a new
-   family code. Change them if you like and start it again. The code needs at least 8 characters.
+   family code. Change them if you like and start it again. The code needs at least 8 characters. Anyone who has it can
+   make an account; changing it does not affect the accounts there are.
 3. Give it a public name. With a Cloudflare tunnel, add a public hostname with the service `http://localhost:47820`.
    Opening that name in a browser then shows `10,000 server` and its version.
 
+Accounts are in `accounts.json` beside the server. Keep that file when you replace the server program, and include it in
+your backups. Passwords are in there only as salted scrypt hashes. These commands, from the server's folder, also work
+while it is running:
+
+    .\TenThousandServer.exe people             who has an account
+    .\TenThousandServer.exe reset "Name"       a new password for someone who forgot theirs
+    .\TenThousandServer.exe remove "Name"      take an account away
+
+Too many wrong passwords or codes, from one address or for one name, are refused for ten minutes.
+
 The server itself does not encrypt: the tunnel or another proxy in front of it does. By default only programs on the same
-computer can reach it directly. Chat is kept in memory while a room is open and never saved. `server.log` has names and
-connection times.
+computer can reach it directly. Chat is kept in memory and never saved. `server.log` has names, addresses that were
+turned away, and connection times.
 
 | File | What it does |
 |---|---|
@@ -63,6 +80,7 @@ connection times.
 | `tenthousand/records.py` | All-time records |
 | `tenthousand/net.py`, `lobby.py` | Playing online: the connection and its screens |
 | `tenthousand/server.py`, `match.py` | The server, and a game as the server sees it |
+| `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |
 | `tenthousand/update.py` | Updating from GitHub releases |
 | `tenthousand/ai.py` | Computer player |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |

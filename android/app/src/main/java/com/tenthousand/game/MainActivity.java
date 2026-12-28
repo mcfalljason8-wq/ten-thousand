@@ -105,7 +105,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         unregisterReceiver(installing);
         pool.release();
-        if (phone != null) phone.get("scene").callAttr("close");
+        if (phone != null) phone.callAttr("close");
         super.onDestroy();
     }
 
@@ -135,12 +135,13 @@ public class MainActivity extends Activity {
         moveTaskToBack(true);
     }
 
-    public void ask(String title, String text, int limit) {
+    public void ask(String title, String text, int limit, boolean secret) {
         EditText field = new EditText(this);
         field.setText(text);
         field.setSelectAllOnFocus(true);
         field.setSingleLine();
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        field.setInputType(secret ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setImeOptions(EditorInfo.IME_ACTION_DONE);
         field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});

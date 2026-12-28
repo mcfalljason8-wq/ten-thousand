@@ -16,8 +16,8 @@ import pygame
 from . import VERSION, dice3d, update
 from . import app as A
 from .app import BUSTS, SWATCHES, contrast, scoring_lines
-from .lobby import Lobby
-from .net import MAX_PLAYERS
+from .lobby import STATES, Lobby
+from .net import MAX_PLAYERS, in_the_open
 from .records import KINDS, Records
 from .rules import WINNING_SCORE
 from .ui import (BRASS, BRASS_HOT, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, UI)
@@ -140,9 +140,10 @@ class Screen(UI):
                   INK if text else FADED)
         return self.clicked(r)
 
-    def ask(self, title, text, limit, then):
+    def ask(self, title, text, limit, then, secret=False):
+        """secret: no capitals by themselves, nothing learned by the keyboard, and dots instead of letters."""
         self.waiting = then
-        self.platform.ask(title, text, limit)
+        self.platform.ask(title, text, limit, secret)
 
 
 class Sounds(A.Sounds):
@@ -526,9 +527,9 @@ class Setup(A.Setup):
         if ui.button((20, ui.H - 226, 216, 84), "Free roll"):
             cfg.save()
             app.scene = FreeRoll(app)
-        elif ui.button((252, ui.H - 226, 216, 84), "Play online"):
+        elif ui.button((252, ui.H - 226, 216, 84), self.online_label):
             cfg.save()
-            app.scene = OnlineLobby(app)
+            app.go_lobby()
         elif ui.button((484, ui.H - 226, 216, 84), "Records"):
             app.show_records()
         elif ui.button((20, ui.H - 122, 680, 104), "Start game", True, True, 40):
@@ -647,8 +648,8 @@ class OnlineLobby(Lobby):
         ui.wood()
         ui.text("Play online", 34, 74, "display", 72)
         where = self.where
-        {"door": self.draw_door, "hall": self.draw_hall, "room": self.draw_room}[where]()
-        if self.app.scene is self and self.message and self.where == where:
+        getattr(self, f"draw_{where}")()
+        if self.app.scene is self and self.message and self.where == where and where != "off":
             lines = ui.wrap(self.message, "bold", 27, 660)[:3]
             for i, line in enumerate(lines):
                 ui.text(line, 30, ui.H - 190 + 36 * (i - (len(lines) - 1) / 2), "bold", 27, BRASS)
@@ -656,88 +657,176 @@ class OnlineLobby(Lobby):
     def draw_die(self, x, y, body, pips):
         self.ui.die(x, y, 46, dice3d.FACE_UP[5], body, pips)
 
-    def draw_door(self):
-        ui, me, cfg = self.ui, self.me, self.app.settings
-        busy = self.wire is not None
-        ui.text("Everyone at the same table, wherever they are.", 36, 136, "ui", 27, SOFT)
-        ui.paper((20, 180, 680, 150))
-        ui.text("You", 50, 260, "handb", 36, INK)
-        self.draw_die(630, 260, me[2], me[3])
+    def box(self, label, y, thing, name, limit, hint="", color=INK):
+        """A labelled text box for thing.name; passwords as dots."""
+        ui, cfg = self.ui, self.app.settings
+        text, secret = getattr(thing, name), name in ("password", "other")
+        ui.text(label, 50, y, "bold", 28, color)
+        if ui.field((50, y + 24, 620, 78), "•" * len(text) if secret else text, hint):
+            def then(typed):
+                typed = "".join(c for c in typed if c.isprintable())[:limit]
+                setattr(thing, name, typed if secret else typed.strip().lower() if name in ("server", "code") else typed.strip())
+                if not secret:
+                    cfg.save()
+            ui.ask(label, "" if secret else text, limit, then, secret)
 
-        def keep(put, limit):
-            def then(text):
-                put("".join(c for c in text if c.isprintable()).strip()[:limit])
-                cfg.save()
-            return then
-        if ui.field((134, 220, 420, 80), me[0], "Player 1") and not busy:
-            ui.ask("Your name", me[0], 12, keep(lambda t: me.__setitem__(0, t), 12))
-        ui.tray((20, 356, 680, 520))
-        ui.text("Your server", 50, 412, "display", 40)
-        ui.line(50, 450, 670, 450, (44, 112, 106), 3)
-        ui.text("Address", 50, 490, "bold", 28)
-        if ui.field((50, 516, 620, 80), cfg.server, "game.example.com") and not busy:
-            ui.ask("Server address", cfg.server, 100, keep(lambda t: setattr(cfg, "server", t.lower()), 100))
-        ui.text("Family code", 50, 634, "bold", 28)
-        if ui.field((50, 660, 620, 80), cfg.code, "the words that let you in") and not busy:
-            ui.ask("Family code", cfg.code, 100, keep(lambda t: setattr(cfg, "code", t.lower()), 100))
-        ui.text("Whoever runs the server can tell you both.", 50, 780, "ui", 26, PALE)
-        ui.text("This phone remembers them.", 50, 816, "ui", 26, PALE)
+    def draw_door(self):
+        ui, cfg = self.ui, self.app.settings
+        busy = self.wire is not None
+        for k, (label, new) in enumerate((("I have an account", False), ("I am new here", True))):
+            if ui.button((20 + 344 * k, 126, 336, 76), label, not busy, self.new == new, 28) and self.new != new:
+                self.new, self.note = new, ""
+        rows = [("Name", cfg, "user", 12, "what the others see"),
+                ("Password", self, "password", 100, "at least 8 characters" if self.new else "")]
+        if self.new:
+            rows.append(("Family code", cfg, "code", 100, "only needed this once"))
+        rows.append(("Server address", cfg, "server", 100, "game.example.com"))
+        pitch = min(134, (ui.H - 246 - 326) / 4)
+        ui.paper((20, 216, 680, 30 + pitch * len(rows) + 100))
+        spots = [(label, 262 + pitch * i, thing, name, limit, hint) for i, (label, thing, name, limit, hint) in enumerate(rows)]
+        for spot in spots:
+            if busy:
+                held, ui.click = ui.click, None
+                self.box(*spot)
+                ui.click = held
+            else:
+                self.box(*spot)
+        y = 262 + pitch * len(rows)
+        if in_the_open(cfg.server):
+            ui.text("Not encrypted: use this address at home only.", 50, y + 10, "bold", 25, RED)
+        else:
+            ui.text("Use a password that you use nowhere else." if self.new else
+                    "This phone then stays signed in.", 50, y + 10, "ui", 26, FADED)
+        ui.text("Ask whoever runs the server for the address" + (" and code." if self.new else "."),
+                50, y + 46, "ui", 24, FADED)
         if ui.button((20, ui.H - 122, 300, 96), "Cancel" if busy else "Back", key=BACK, size=32):
-            self.disconnect() if busy else self.leave()
-        elif ui.button((336, ui.H - 122, 364, 96), "Connect", bool(cfg.server and cfg.code) and not busy, True, 36):
+            self.app.hang_up() if busy else self.back()
+        elif ui.button((336, ui.H - 122, 364, 96), "Make account" if self.new else "Sign in", self.ready, True, 36):
+            self.sign_in()
+
+    def draw_off(self):
+        ui = self.ui
+        ui.paper((20, 150, 680, 380))
+        ui.text("Not connected", 50, 220, "handb", 38, INK)
+        for i, line in enumerate(ui.wrap(self.note or "You are not connected to the server.", "ui", 29, 620)[:5]):
+            ui.text(line, 50, 290 + 42 * i, "ui", 29, INK)
+        if ui.button((20, 560, 336, 96), "Sign out", size=32):
+            self.sign_out()
+        elif ui.button((364, 560, 336, 96), "Connect", True, True, 36):
             self.connect()
+        elif ui.button((20, ui.H - 122, 680, 96), "Back", key=BACK, size=32):
+            self.back()
+
+    def draw_account(self):
+        ui, cfg = self.ui, self.app.settings
+        ui.paper((20, 130, 680, 500))
+        ui.text("Change your password", 50, 196, "handb", 36, INK)
+        self.box("Current password", 256, self, "password", 100)
+        self.box("New password", 392, self, "other", 100, "at least 8 characters")
+        ui.text("Your other devices will have to sign in again.", 50, 530, "ui", 26, FADED)
+        ui.text("Forgot it? Whoever runs the server can help.", 50, 566, "ui", 26, FADED)
+        ui.text(ui.fit(f"Signed in as {cfg.user}", "bold", 30, 420), 36, 834, "bold", 30)
+        ui.text(ui.fit(cfg.server, "ui", 26, 420), 36, 874, "ui", 26, SOFT)
+        if ui.button((20, 654, 680, 96), "Change password", bool(self.password and self.other) and self.wire.on, True, 34):
+            self.change_password()
+        elif ui.button((480, 810, 220, 84), "Sign out"):
+            self.sign_out()
+        elif ui.button((20, ui.H - 122, 680, 96), "Back", key=BACK, size=32):
+            self.view = self.password = self.other = ""
+
+    def draw_people(self, top, most):
+        """Who is online, each with a button to invite them. Returns where the page ends."""
+        ui, wire = self.ui, self.wire
+        others = self.others
+        shown, more = self.page("people", others, most)
+        end = top + 88 + 76 * max(1, len(shown))
+        ui.paper((20, top, 680, end - top))
+        ui.text("Online now", 50, top + 52, "handb", 36, INK)
+        if more and ui.button((560, top + 22, 116, 60), "More", ink=True, size=27):
+            self.turn("people")
+        if not others and wire.on:
+            ui.text("Nobody else right now.", 50, top + 114, "ui", 28, FADED)
+        for i, p in enumerate(shown):
+            y = top + 122 + 76 * i
+            self.draw_die(74, y, p["body"], p["pips"])
+            ui.text(p["name"], 112, y - 14, "handb", 30, INK)
+            ui.text(STATES.get(p["state"], ""), 114, y + 20, "ui", 23, FADED)
+            label, able = self.invite_button(p)
+            if ui.button((530, y - 32, 146, 64), label, able, size=28, ink=True):
+                wire.invite(p["name"], self.app.settings.rules)
+        return end
+
+    def draw_talk(self, lines, top, bottom, empty, say):
+        ui, wire = self.ui, self.wire
+        if lines:
+            ui.chat(lines, 48, bottom - 106, 624, bottom - 116 - top, 28, CREAM, PALE)
+        else:
+            for i, line in enumerate(ui.wrap(empty, "ui", 27, 620)):
+                ui.text(line, 50, top + 26 + 36 * i, "ui", 27, PALE)
+        if ui.field((44, bottom - 96, 632, 72), "", "Say something") and wire.on:
+            ui.ask("Say something", "", 200, say)
 
     def draw_hall(self):
-        ui, wire, me = self.ui, self.wire, self.me
-        ui.paper((20, 130, 680, 110))
-        self.draw_die(80, 192, me[2], me[3])
-        ui.text(wire.hello["name"], 126, 192, "handb", 36, INK)
-        if ui.button((440, 156, 236, 70), "Name, server", ink=True, size=27):
-            self.disconnect()
+        ui, wire = self.ui, self.wire
+        tall = ui.H > 1450                          # room for one more of everything
+        if ui.button((500, 34, 200, 72), "Account", size=28):
+            self.view = "account"
             return
-        bottom = ui.H - 250
-        ui.tray((20, 266, 680, bottom - 266))
-        ui.text("Rooms", 50, 322, "display", 40)
-        ui.line(50, 360, 670, 360, (44, 112, 106), 3)
+        end = self.draw_people(124, 4 if tall else 3)
+        bottom = ui.H - 226
+        ui.tray((20, end + 14, 680, bottom - end - 14))
+        top = end + 34
+        ui.text("Games", 50, top + 36, "display", 40)
+        shown, more = self.page("rooms", wire.rooms, 3 if tall else 2)
+        if more and ui.button((560, top + 6, 116, 58), "More", size=27):
+            self.turn("rooms")
+        ui.line(50, top + 70, 670, top + 70, (44, 112, 106), 3)
         if not wire.rooms:
-            ui.text("No rooms yet. Open one and the others", 50, 412, "ui", 28, PALE)
-            ui.text("will see it here.", 50, 450, "ui", 28, PALE)
-        for i, room in enumerate(wire.rooms[:int((bottom - 380) // 100)]):
-            y = 420 + 100 * i
+            ui.text("None right now. Start one, or invite someone.", 50, top + 104, "ui", 27, PALE)
+        for i, room in enumerate(shown):
+            y = top + 116 + 84 * i
             who, state, label = self.room_lines(room)
-            ui.text(ui.fit(who, "bold", 30, 430), 50, y - 17, "bold", 30)
-            ui.text(state, 50, y + 20, "ui", 25, PALE)
-            if ui.button((506, y - 38, 164, 78), label, wire.on and (room["open"] or room["mine"]), True, 30):
+            ui.text(ui.fit(who, "bold", 29, 440), 50, y - 17, "bold", 29)
+            ui.text(state, 50, y + 19, "ui", 24, PALE)
+            if ui.button((512, y - 34, 164, 68), label, wire.on and (room["open"] or room["mine"]), True, 29):
                 wire.join(room["room"])
+        line = top + (74 + 84 * len(shown) if shown else 140)
+        ui.line(50, line, 670, line, (44, 112, 106), 3)
+        self.draw_talk(wire.hall_chat, line + 8, bottom, "Everyone who is online can read what you say here.", wire.talk)
         if ui.button((20, ui.H - 122, 300, 96), "Back", key=BACK, size=32):
-            self.leave()
-        elif ui.button((336, ui.H - 122, 364, 96), "Open a room", wire.on, True, 36):
-            self.open_room()
+            self.back()
+        elif ui.button((336, ui.H - 122, 364, 96), "New game", wire.on, True, 36):
+            self.new_game()
 
     def draw_room(self):
         ui, wire = self.ui, self.wire
         n = len(wire.players)
-        more = wire.runs and n < MAX_PLAYERS
-        pitch, end = 72, 150 + 72 * (n + more)
-        ui.paper((20, 120, 680, end - 120 + 10))
-        for i, (name, cpu, body, pips, _) in enumerate(wire.players):
-            y = 188 + pitch * i
-            self.draw_die(74, y, body, pips)
-            ui.text(name, 116, y, "handb", 33, INK)
-            ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
-            ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
-            if wire.runs and i != wire.you and ui.button((606, y - 31, 68, 62), "×", wire.on, size=36, ink=True):
-                wire.say(t="kick", seat=i)
-        if more and ui.button((190, 157 + pitch * n, 340, 62), "Add computer", wire.on, ink=True, size=27):
-            self.add_computer()
+        inviting = self.view == "people"
+        if inviting:
+            end = self.draw_people(120, 5) - 10
+        else:
+            pitch, more = 72, n < MAX_PLAYERS
+            end = 150 + pitch * (n + more)
+            ui.paper((20, 120, 680, end - 120 + 10))
+            for i, (name, cpu, body, pips, _) in enumerate(wire.players):
+                y = 188 + pitch * i
+                self.draw_die(74, y, body, pips)
+                ui.text(name, 116, y, "handb", 33, INK)
+                ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
+                ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
+                if wire.runs and i != wire.you and ui.button((606, y - 31, 68, 62), "×", wire.on, size=36, ink=True):
+                    wire.say(t="kick", seat=i)
+            if more and ui.button((44, 157 + pitch * n, 308, 62), "Invite someone", wire.on, ink=True, size=27):
+                self.view = "people"
+            if more and wire.runs and ui.button((368, 157 + pitch * n, 308, 62), "Add computer", wire.on, ink=True, size=27):
+                self.add_computer()
         bottom = ui.H - 226
         ui.tray((20, end + 24, 680, bottom - end - 24))
-        if wire.chat:
-            ui.chat(wire.chat, 48, bottom - 106, 624, bottom - end - 156, 28, CREAM, PALE)
-        else:
-            ui.text("Say hello while you wait.", 50, end + 76, "ui", 28, PALE)
-        if ui.field((44, bottom - 96, 632, 72), "", "Say something") and wire.on:
-            ui.ask("Say something", "", 200, wire.talk)
+        self.draw_talk(wire.chat, end + 44, bottom, "Only the players in this game can read what you say here.", wire.talk)
+        if inviting:
+            if ui.button((20, ui.H - 122, 680, 96), "Done", size=34, key=BACK):
+                self.view = ""
+            return
         if ui.button((500, 34, 200, 72), "Scoring", size=28):
             self.app.overlay = "scoring"
         elif ui.button((20, ui.H - 122, 300 if wire.runs else 680, 96), "Leave", size=32, key=BACK):
@@ -762,7 +851,8 @@ class Phone(A.App):
         self.updater = update.Updater()
         self.back, self.sure = None, False
         self.overlay, self.running = None, True
-        self.scene = Setup(self)
+        self.scene, self.asleep = Setup(self), False
+        self.go_online()
 
     def go_setup(self):
         self.overlay, self.scene = None, Setup(self)
@@ -770,12 +860,17 @@ class Phone(A.App):
     def go_table(self, wire=None):
         self.overlay, self.scene = None, Table(self, wire)
 
-    def go_lobby(self, wire):
-        self.overlay, self.scene = None, OnlineLobby(self, wire)
+    def go_lobby(self, note=""):
+        self.overlay, self.scene = None, OnlineLobby(self, note)
 
-    def leave_network(self, note):
-        self.scene.close()
-        self.overlay, self.scene = None, OnlineLobby(self, note=note)
+    def nudge(self):
+        self.platform.buzz(True)
+
+    def awake(self, on):
+        """The others see "away" while the phone shows something else."""
+        self.asleep = not on
+        if self.line:
+            self.line.say(t="here", on=on)
 
     # -- one frame --
     def tick(self, dt, w, h, top, bottom, events=""):
@@ -801,6 +896,8 @@ class Phone(A.App):
                 then(rest)
             elif kind == "failed" and self.updater.release:
                 self.updater.problem, self.overlay = rest, "update"
+        if self.asleep:
+            self.awake(True)
         self.frame(min(.05, dt))
         if ui.keys:                         # nothing on this screen wanted Back
             self.platform.leave()
@@ -810,6 +907,7 @@ class Phone(A.App):
 
     def pause(self):
         self.settings.save()
+        self.awake(False)
 
     # -- overlays --
     def close_button(self, label="Close", y=None):
@@ -827,6 +925,8 @@ class Phone(A.App):
             self.draw_records()
         elif self.overlay == "update":
             self.draw_update()
+        elif self.overlay == "invite":
+            self.draw_invite()
         elif self.overlay == "pad":
             self.scene.draw_pad()
             self.close_button()
@@ -947,6 +1047,25 @@ class Phone(A.App):
             self.sure = not self.sure
         if ui.button((370, y + h - 112, 300, 84), "Back", primary=True, size=32, key=BACK):
             self.overlay = self.back
+
+    def draw_invite(self):
+        ui, asked = self.ui, self.invite_text()
+        if not asked:
+            self.overlay = None
+            return
+        title, lines, ready = asked
+        y = ui.H / 2 - 210
+        ui.paper((30, y, 660, 420))
+        size = 42
+        while ui.width(title, "handb", size) > 590:
+            size -= 1
+        ui.text(title, W / 2, y + 96, "handb", size, INK, "center")
+        for i, line in enumerate(lines):
+            ui.text(ui.fit(line, "ui", 28, 600), W / 2, y + 170 + 44 * i, "ui", 28, FADED, "center")
+        if ui.button((60, y + 288, 230, 100), "Not now", ready, size=32, ink=True, key=BACK):
+            self.answer_invite(False)
+        elif ui.button((306, y + 288, 354, 100), "Join", ready, True, 40):
+            self.answer_invite(True)
 
     def draw_update(self):
         ui, up = self.ui, self.updater

@@ -20,6 +20,8 @@ ROOT = Path(__file__).parent.parent
 class Touch:
     """A phone and a finger."""
     def __init__(self, size=(1080, 2340)):
+        A.pygame.display.init()
+        A.pygame.font.init()
         self.platform = Platform()
         self.size = size
         self.phone = M.Phone(self.platform, (*size, 60, 40))
@@ -48,8 +50,6 @@ class Touch:
 @pytest.fixture
 def touch(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    A.pygame.display.init()
-    A.pygame.font.init()
     random.seed(3)
     return Touch()
 
@@ -191,14 +191,23 @@ def test_every_screen_stays_on_the_page(touch):
         for phone.overlay in (None, "pad"):
             check()
         phone.overlay = None
-        wire = Wire()
-        lobby = phone.scene = M.OnlineLobby(phone, wire, "")
+        wire = phone.line = Wire()
+        lobby = phone.scene = M.OnlineLobby(phone)
+        phone.settings.server, phone.settings.user = "a-very-long-name.for-a-server.example.com", "WWWWWWWWWWWW"
+        long = "Could not reach the server. Check the address and your internet connection."
         for wire.on, wire.been_on, wire.room in ((False, False, None), (True, True, None), (True, True, 1), (False, True, 1)):
-            for wire.you in (0, 1):
+            for wire.you, lobby.view in ((0, ""), (1, ""), (0, "people"), (0, "account")):
+                wire.tell(long)
                 check()
-        lobby.wire = None
-        for lobby.note in ("", "Could not reach the server. Check the address and your internet connection."):
-            check()
+        wire.invites = [dict(room=1, by="WWWWWWWWWWWW", names=["WWWWWWWWWWWW"] * 6, at=N.time.monotonic())]
+        phone.overlay, phone.shown, wire.on = "invite", 0, True
+        check()
+        phone.overlay, wire.invites, phone.line = None, [], None
+        for phone.settings.token in ("", "t"):
+            for lobby.new in (False, True):
+                for lobby.note in ("", long):
+                    check()
+        phone.settings.token, phone.line = "", wire
         wire.on = True
         table = phone.scene = M.Table(phone, wire)
         table.game.set_first(1)
@@ -212,17 +221,21 @@ def test_every_screen_stays_on_the_page(touch):
         table.finish()
         touch.go(3)
         check()
+        phone.line = None
         phone.go_setup()
 
 
 class Wire(net.Online):
     """A line that says whatever a screen needs."""
     def __init__(self):
-        super().__init__("", "", "k" * 16, "WWWWWWWWWWWW", (1, 2, 3), (4, 5, 6))
+        super().__init__("", "WWWWWWWWWWWW", (1, 2, 3), (4, 5, 6), token="t")
         self.ended = None
+        self.people = [dict(name=f"{i:02}WWWWWWWWWW", state=s, body=(1, 2, 3), pips=(4, 5, 6))
+                       for i, s in enumerate(["lobby", "waiting", "playing", "away"] * 4)]
         self.rooms = [dict(room=i, names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
         self.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(5)]
         self.chat.extend(("WWWWWWWWWWWW", text) for text in ("W" * 200, "short", "many words " * 18) * 5)
+        self.hall_chat.extend(self.chat)
         self.owner, self.unread = 0, 12
 
     def poll(self):
@@ -232,7 +245,6 @@ class Wire(net.Online):
 @pytest.mark.parametrize("phone_runs", [True, False])
 def test_phone_and_pc_play_together(world, place, monkeypatch, phone_runs):
     touch, kinds = Touch(), []
-    monkeypatch.setitem(N.M_LOBBY, "Phone", M.OnlineLobby)
 
     def make():
         kinds.append(1)
@@ -242,18 +254,23 @@ def test_phone_and_pc_play_together(world, place, monkeypatch, phone_runs):
     assert isinstance(apps[0 if phone_runs else 1].scene, M.Table)
     N.play(apps, lambda: N.over(apps), dt=.2)
     assert N.state(apps[0].scene) == N.state(apps[1].scene)
-    touch.phone.scene.close()
+    touch.phone.close()
 
 
 def test_going_online_by_touch(touch, place):
     phone, asked = touch.phone, lambda: touch.platform.asked[0]
     touch.tap("Play online")
-    for label, title, text in (("game.example.com", "Server address", f"127.0.0.1:{place.port}"),
-                               ("the words that let you in", "Family code", N.CODE.replace("-", " ").title())):
-        touch.tap(label)
+    touch.tap("I am new here")
+    for hint, title, text in (("what the others see", "Name", "Zoe"), ("at least 8 characters", "Password", " zoe's secret "),
+                              ("only needed this once", "Family code", N.CODE.replace("-", " ").title()),
+                              ("game.example.com", "Server address", f"127.0.0.1:{place.port}")):
+        touch.tap(hint)
         assert asked() == title
         touch.go(1, f"text {text}")
-    touch.tap("Connect")
+    assert phone.scene.password == " zoe's secret "
+    touch.go()
+    assert not any("secret" in t for t in touch.labels())
+    touch.tap("Make account")
 
     def wait(label):
         end = N.time.monotonic() + 5
@@ -261,11 +278,18 @@ def test_going_online_by_touch(touch, place):
             touch.go()
             N.time.sleep(.01)
         assert label in touch.labels(), sorted(touch.labels())
-    wait("Open a room")
-    touch.tap("Open a room")
+    wait("Nobody else right now.")
+    touch.tap("Say something")
+    touch.go(1, "text hello lobby")
+    wait("hello lobby")
+    touch.tap("New game")
     wait("Add computer")
     touch.tap("Add computer")
     wait("computer")
+    touch.tap("Invite someone")
+    wait("Online now")
+    touch.go(1, "back")
+    wait("Add computer")
     touch.tap("Say something")
     touch.go(1, "text hello from the phone")
     wait("hello from the phone")
@@ -279,12 +303,40 @@ def test_going_online_by_touch(touch, place):
     touch.tap("End game for everyone")
     wait("Add computer")
     touch.go(1, "back")
-    wait("Open a room")
+    wait("New game")
     touch.go(1, "back")
-    assert isinstance(phone.scene, M.Setup)
-    touch.tap("Play online")            # and now it goes straight in
-    wait("Open a room")
-    phone.scene.close()
+    assert isinstance(phone.scene, M.Setup) and phone.line.on
+    phone.pause()
+    [me] = place.server.people
+    end = N.time.monotonic() + 5
+    while me.here and N.time.monotonic() < end:
+        N.time.sleep(.01)
+    assert me.state == "away"
+    touch.tap("Play online")
+    wait("New game")
+    while not me.here and N.time.monotonic() < end:
+        touch.go()
+        N.time.sleep(.01)
+    assert me.state == "lobby"
+    touch.tap("Account")
+    touch.tap("Sign out")
+    touch.go()
+    assert "Sign in" in touch.labels()
+    phone.close()
+
+
+def test_invited_on_the_phone(touch, place, world):
+    pc = world()
+    N.enter(touch.phone, place, "Zoe")
+    N.enter(pc, place, "PC")
+    until(lambda: pc.scene.where == "hall" and pc.scene.others and touch.phone.scene.where == "hall", pc, touch.phone)
+    touch.phone.go_setup()
+    pc.scene.wire.invite("Zoe", Rules())
+    until(lambda: touch.phone.overlay == "invite", pc, touch.phone)
+    N.time.sleep(.65)
+    touch.tap("Join")
+    until(lambda: touch.phone.scene.where == "room" and len(pc.scene.wire.players) == 2, pc, touch.phone)
+    touch.phone.close()
 
 
 def test_update_goes_to_android(touch, monkeypatch):
@@ -323,7 +375,7 @@ for kind in (mobile.Table, mobile.FreeRoll):
         elif t.human and t.mode == "ready": t.do("roll")
         elif t.human and t.mode == "choose": t.pick_best(); go(); t.do("keep", t.selected)
 for phone.overlay in ("menu", "scoring", "records", "pad"): go()
-lobby = phone.scene = mobile.OnlineLobby(phone); phone.overlay = None; go(); lobby.close()
+phone.settings.token = "t"; phone.overlay = None; phone.go_lobby("why"); go(); phone.settings.server = "x y"; phone.scene.connect(); go(3 and ""); go(); phone.close()
 """
     env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'android/app/src/main/python'}{__import__('os').pathsep}{ROOT}"}
     done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], env=env, capture_output=True, text=True)

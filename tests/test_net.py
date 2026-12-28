@@ -22,14 +22,15 @@ CODE = "maple-otter-river-1234"
 
 class Place:
     """The server in a thread of its own."""
-    def __init__(self, port=0):
+    def __init__(self, port=0, accounts=None):
+        self.accounts = accounts
         self.loop, self.ready = asyncio.new_event_loop(), threading.Event()
         self.thread = threading.Thread(target=self.loop.run_until_complete, args=(self.run(port),), daemon=True)
         self.thread.start()
         assert self.ready.wait(5)
 
     async def run(self, port):
-        self.server, self.over = S.Server(CODE), asyncio.Event()
+        self.server, self.over = S.Server(CODE, accounts=self.accounts), asyncio.Event()
         async with self.server.run("127.0.0.1", port) as self.port:
             self.ready.set()
             await self.over.wait()
@@ -44,9 +45,9 @@ class Place:
 
 
 @pytest.fixture
-def place(monkeypatch):
+def place(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "PACE", dict.fromkeys(S.PACE, .02))
-    made = Place()
+    made = Place(accounts=tmp_path / "accounts.json")
     yield made
     made.close()
 
@@ -66,7 +67,7 @@ def world(tmp_path, monkeypatch):
         return a
     yield new
     for a in apps:
-        a.scene.close()
+        a.close()
 
 
 def tick(*apps, dt=.05, keys=(), typed="", click=None):
@@ -85,10 +86,14 @@ def until(check, *apps, seconds=8, dt=.05):
         time.sleep(.001)
 
 
-def enter(app, place, name, kind=Lobby, code=CODE):
+def enter(app, place, name, code=CODE):
+    """Sign in with an account made for this, or make it."""
     cfg = app.settings
-    cfg.server, cfg.code, cfg.players[0][0] = f"127.0.0.1:{place.port}", code, name
-    app.scene = kind(app)
+    cfg.server, cfg.code, cfg.user = f"127.0.0.1:{place.port}", code, name
+    app.go_lobby()
+    app.scene.new = name.casefold() not in place.server.accounts.people
+    app.scene.password = "pass of " + name
+    app.scene.sign_in()
     return app.scene
 
 
@@ -97,10 +102,10 @@ def connect(world, place, names=("Ann", "Bo"), rules=Rules(), computers=0, make=
     apps = [(make or world)() for _ in names]
     for a, name in zip(apps, names):
         a.settings.rules = rules
-        enter(a, place, name, M_LOBBY.get(type(a).__name__, Lobby))
+        enter(a, place, name)
         until(lambda: a.scene.where == "hall", *apps[:apps.index(a) + 1])
         if a is apps[0]:
-            a.scene.open_room()
+            a.scene.new_game()
         else:
             until(lambda: a.scene.wire.rooms, a)
             a.scene.wire.join(a.scene.wire.rooms[0]["room"])
@@ -109,9 +114,6 @@ def connect(world, place, names=("Ann", "Bo"), rules=Rules(), computers=0, make=
         apps[0].scene.add_computer()
     until(lambda: all(len(a.scene.wire.players) == len(names) + computers for a in apps), *apps)
     return apps
-
-
-M_LOBBY = {}
 
 
 def begin(apps):
@@ -161,13 +163,13 @@ def no_drawing(monkeypatch):
     monkeypatch.setattr(A.Table, "draw_result", lambda self, dt: None)
 
 
-@pytest.mark.parametrize("names,computers", [(("Ann", "Bo"), 0), (("Ann", "Bo", "Ann"), 1)])
+@pytest.mark.parametrize("names,computers", [(("Ann", "Bo"), 0), (("Ann", "Bo", "Cy"), 1)])
 def test_whole_games(world, place, monkeypatch, names, computers):
     random.seed(3)
     no_drawing(monkeypatch)
     apps = connect(world, place, names, Rules(house=True, opening_score=600), computers)
     wire = apps[1].scene.wire
-    assert [p[0] for p in wire.players] == ["Ann", "Bo", "Ann 2", "Computer"][:len(names) + computers]
+    assert [p[0] for p in wire.players] == ["Ann", "Bo", "Cy", "Computer"][:len(names) + computers]
     assert wire.rules.opening_score == 600 and wire.you == 1 and not wire.runs and wire.runner == "Ann"
     begin(apps)
     play(apps, lambda: over(apps), dt=.2)
@@ -187,25 +189,37 @@ def test_through_the_buttons(world, place):
     for app, name in ((a, "Ann"), (b, "Bo")):
         app.settings.players[0][0] = name
         tick(app, click=(320, 746))
-        assert app.scene.where == "door"
-        tick(app, click=(800, 328))
-        tick(app, typed=f"127.0.0.1:{place.port}")
-        tick(app, keys=[pygame.K_TAB])
-        tick(app, typed=CODE.replace("-", " ").upper())
+        assert app.scene.where == "door" and app.scene.new and app.settings.user == name
+        tick(app, click=(300, 400))
+        for text in ("secret " + name, CODE.replace("-", " ").upper(), f"127.0.0.1:{place.port}"):
+            tick(app, typed=text)
+            tick(app, keys=[pygame.K_TAB])
         tick(app, keys=[pygame.K_RETURN])
         until(lambda: app.scene.where == "hall", app)
-    tick(a, click=(200, 510))
-    until(lambda: a.scene.where == "room" and b.scene.wire.rooms, a, b)
-    tick(b, click=(1130, 284))
+        assert app.scene.password == ""
+    until(lambda: a.scene.others and b.scene.others, a, b)
+    tick(a, typed="hello Bo")
+    tick(a, keys=[pygame.K_RETURN])
+    until(lambda: list(b.scene.wire.hall_chat) == [("Ann", "hello Bo")], a, b)
+    tick(a, click=(526, 268))                   # Invite
+    until(lambda: b.overlay == "invite" and a.scene.where == "room", a, b)
+    assert "Ann invites you" in b.invite_text()[0]
+    tick(b, click=(555, 469))
+    assert b.overlay == "invite", "not by accident, the moment it appears"
+    time.sleep(.65)
+    tick(b, click=(555, 469))
     until(lambda: b.scene.where == "room", a, b)
     tick(b, typed="hello all b")
     tick(b, keys=[pygame.K_RETURN])
     until(lambda: a.scene.wire.chat and b.scene.wire.chat, a, b)
     assert list(a.scene.wire.chat) == [("Bo", "hello all b")]
-    tick(a, click=(200, 655))
+    tick(a, click=(430, 655))
     until(lambda: len(b.scene.wire.players) == 3, a, b)
     tick(a, click=(537, 264 + 58 * 2))
     until(lambda: len(b.scene.wire.players) == 2, a, b)
+    tick(a, click=(200, 655))
+    assert a.scene.view == "people" and not a.scene.others
+    tick(a, click=(200, 655))
     tick(a, click=(1100, 746))
     until(lambda: isinstance(a.scene, A.Table) and isinstance(b.scene, A.Table), a, b)
     tick(a, click=(1070, 740))
@@ -217,7 +231,66 @@ def test_through_the_buttons(world, place):
     tick(a, keys=[pygame.K_ESCAPE])
     assert a.overlay is None
     again = A.Settings()
-    assert again.server and again.code and again.key == b.settings.key
+    assert again.server and again.token and again.user == "Bo"
+    assert "secret" not in A.settings_path().read_text("utf-8")
+
+
+def test_invited_while_playing_alone(world, place):
+    """The lobby stays open behind every other screen."""
+    a, b = world(), world()
+    for app, name in ((a, "Ann"), (b, "Bo")):
+        enter(app, place, name)
+        until(lambda: app.scene.where == "hall", a, app)
+        app.scene.back()
+    until(lambda: a.scene.online_label == "Play online (1)", a, b)
+    b.go_table()
+    alone = b.scene
+    a.go_lobby()
+    a.scene.wire.invite("Bo", Rules())
+    until(lambda: b.overlay == "invite", a, b)
+    assert "ends the game" in b.invite_text()[1][-1]
+    time.sleep(.65)
+    tick(b, keys=[pygame.K_ESCAPE])
+    assert b.overlay is None and b.scene is alone
+    until(lambda: "Bo cannot play" in a.scene.message, a, b)
+    a.scene.wire.leave()                        # the game closes, and with it a new invitation
+    until(lambda: not a.scene.wire.leaving, a, b)
+    a.scene.wire.say(t="create")
+    next(p for p in place.server.people if p.name == "Ann").asked.clear()
+    until(lambda: a.scene.where == "room", a, b)
+    a.scene.wire.invite("Bo", Rules())
+    until(lambda: b.overlay == "invite", a, b)
+    a.scene.wire.leave()
+    until(lambda: b.overlay is None and b.scene is alone, a, b)
+
+
+def test_signing_out_and_in(world, place):
+    app = world()
+    enter(app, place, "Ann")
+    until(lambda: app.scene.where == "hall", app)
+    scene = app.scene
+    scene.view, scene.password, scene.other = "account", "pass of Ann", "quite new"
+    tick(app)
+    assert scene.where == "account"
+    scene.change_password()
+    until(lambda: "at least" not in scene.message and scene.where == "hall", app)
+    assert "is changed" in scene.message
+    app.close()
+    app.line = None
+    app.go_lobby()                      # as after starting the game again
+    until(lambda: app.scene.where == "hall" and app.line.on, app)
+    app.scene.sign_out()
+    assert app.scene.where == "door" and not app.scene.new and not A.Settings().token
+    app.scene.password = "pass of Ann"
+    app.scene.sign_in()
+    assert "do not go together" in refused(app)
+    app.scene.password = "quite new"
+    app.scene.sign_in()
+    until(lambda: app.scene.where == "hall", app)
+    place.server.accounts.reset("Ann")          # whoever runs the server did this
+    place.server.accounts.seen = None
+    until(lambda: app.scene.where == "door", app)
+    assert "sign in again" in app.scene.message
 
 
 def test_others_see_picks(world, place):
@@ -261,7 +334,7 @@ def test_leaving_and_going_back(world, place):
     begin(apps)
     play(apps, lambda: all(p.history for p in apps[0].scene.game.players))
     apps[0].scene.quit_game()           # she runs the room; the next one takes over
-    until(lambda: apps[0].scene.where == "hall" and apps[0].scene.wire.rooms, *apps)
+    until(lambda: apps[0].scene.where == "hall" and any(r["mine"] for r in apps[0].scene.wire.rooms), *apps)
     [room] = apps[0].scene.wire.rooms
     assert room["mine"] and Lobby.room_lines(room)[2] == "Go back"
     until(lambda: apps[1].scene.game.players[0].cpu and apps[1].scene.wire.runs, *apps)
@@ -312,7 +385,7 @@ def test_server_restarts(world, place):
     port = place.port
     place.close()
     until(lambda: not any(a.scene.wire.on for a in apps), *apps)
-    place.__init__(port)
+    place.__init__(port, place.accounts)
     until(lambda: all(isinstance(a.scene, Lobby) and a.scene.where == "hall" for a in apps), *apps, seconds=15)
     assert "closed" in apps[0].scene.message
 
@@ -330,8 +403,11 @@ def test_nonsense_from_the_server(world, place, junk):
     apps = connect(world, place)
     begin(apps)
     apps[1].scene.wire.inbox.put((True, junk))
-    until(lambda: isinstance(apps[1].scene, Lobby) and apps[1].scene.where == "door", *apps)
+    until(lambda: isinstance(apps[1].scene, Lobby) and apps[1].scene.where == "off", *apps)
     assert apps[1].scene.message and apps[1].scene.wire is None
+    tick(apps[1], click=(200, 427))
+    until(lambda: apps[1].scene.where == "hall" and apps[1].scene.wire.rooms, *apps)
+    assert apps[1].scene.wire.rooms[0]["mine"]
 
 
 def refused(app):
@@ -349,25 +425,54 @@ def test_why_it_does_not_connect(world, place):
             "do_GET": lambda self, s=status: self.send_error(s, "no")}))
         threading.Thread(target=other.serve_forever, daemon=True).start()
         app.settings.server = f"127.0.0.1:{other.server_port}"
-        app.scene.connect()
+        app.scene.sign_in()
         assert words in refused(app)
         other.shutdown()
         other.server_close()
-    app.scene.connect()                 # nothing there at all
+    app.scene.sign_in()                 # nothing there at all
     assert "Could not reach" in refused(app)
     app.settings.server = "not an address"
-    app.scene.connect()
+    app.scene.sign_in()
     assert "does not look right" in refused(app)
 
 
 def test_same_player_twice(world, place):
     first, second = world(), world()
-    second.settings.key = first.settings.key
     enter(first, place, "Ann")
     until(lambda: first.scene.where == "hall", first)
     enter(second, place, "Ann")
-    until(lambda: second.scene.where == "hall" and first.scene.wire is None, first, second)
-    assert "another window" in first.scene.message
+    until(lambda: second.scene.where == "hall" and first.scene.where == "off", first, second)
+    assert "another device" in first.scene.message
+    for _ in range(30):
+        tick(first, second)
+        time.sleep(.01)
+    assert second.scene.wire.on, "they do not keep pushing each other out"
+    first.scene.connect()
+    until(lambda: first.scene.where == "hall" and second.scene.where == "off", first, second)
+
+
+def test_no_connection_when_the_game_starts(world, place):
+    """Being signed in, it keeps trying quietly and comes in when it can."""
+    app = world()
+    enter(app, place, "Ann")
+    until(lambda: app.scene.where == "hall", app)
+    app.close()
+    port = place.port
+    place.close()
+    app.go_setup()
+    app.go_online()
+    until(lambda: app.line.trouble, app, seconds=15)
+    assert not app.line.ended and app.scene.online_label == "Play online"
+    app.go_lobby()
+    assert app.scene.where == "hall" and "Trying again" in app.scene.message
+    tick(app)
+    place.__init__(port, place.accounts)
+    until(lambda: app.line.on, app, seconds=15)
+
+
+def test_addresses_without_encryption():
+    assert net.in_the_open("192.168.1.5:47820") and net.in_the_open("http://a.b")
+    assert not any(map(net.in_the_open, ("a.b", "localhost:5", "127.0.0.1:5", "", "wss://a.b")))
 
 
 @pytest.mark.parametrize("typed,url", [

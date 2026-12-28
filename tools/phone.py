@@ -47,7 +47,7 @@ class Platform:
     def buzz(self, strong):
         pass
 
-    def ask(self, title, text, limit):
+    def ask(self, title, text, limit, secret):
         self.asked = title, text, limit
 
     def leave(self):

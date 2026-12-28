@@ -11,6 +11,7 @@ import urllib.request
 import pytest
 from websockets.asyncio.client import connect
 
+from tenthousand import accounts as AC
 from tenthousand import server as S
 from tenthousand.match import Match
 from tenthousand.rules import Rules
@@ -27,11 +28,11 @@ class Clock:
 
 class Guest:
     """A device that follows the game by itself, as the app does, from what it is sent."""
-    def __init__(self, server, name, key=None):
+    def __init__(self, server, name):
         self.server, self.name = server, name
-        self.key = key or f"{name:-<16}"
-        self.person, why = server.welcome({"t": "hello", "p": S.PROTOCOL, "code": CODE, "name": name, "key": self.key}, "ip")
-        assert why is None, why
+        new = {} if name.casefold() in server.accounts.people else {"code": CODE}
+        self.person = asyncio.run(server.welcome(
+            {"t": "hello", "p": S.PROTOCOL, "user": name, "password": "pass of " + name, **new}, "ip"))
         self.game, self.got, self.table = None, [], None
 
     def say(self, **msg):
@@ -158,7 +159,7 @@ def test_losing_the_connection_and_coming_back(place):
     before = room.match.step
     place.pass_time(60, a)
     assert room.match.step > before, "the computer plays on"
-    stranger = Guest(place, "Bo", key="x" * 20)
+    stranger = Guest(place, "Cy")
     assert not stranger.last("hall")["rooms"][0]["mine"]
     assert "started" in stranger.say(t="join", room=room.id).last("out")["why"]
     again = Guest(place, "Bo")
@@ -209,8 +210,8 @@ def test_owner_leaving_and_empty_rooms(place):
 
 def test_kick_full_and_names(place):
     room, (a,) = full(place, "Ann")
-    b = Guest(place, "Ann", key="another device, same name").say(t="join", room=room.id)
-    assert [s.name for s in room.seats] == ["Ann", "Ann 2"]
+    b = Guest(place, "Bo").say(t="join", room=room.id)
+    assert [s.name for s in room.seats] == ["Ann", "Bo"]
     a.say(t="kick", seat=1)
     assert "removed" in b.last("out")["why"] and b.person.room is None and len(room.seats) == 1
     for _ in range(9):
@@ -229,33 +230,191 @@ def test_chat(place):
     b.say(t="chat", text="  hi\n\x07 all " + "x" * 500)
     name, text = a.last("chat")["line"]
     assert name == "Bo" and text.startswith("hi all x") and len(text) == 200
-    assert other.last("chat") is None
+    assert other.last("chat") is None and other.last("says") is None
     a.say(t="chat", text=" \n ")
     assert len(room.chat) == 1
     assert other.say(t="join", room=room.id).last("chats")["lines"] == [[name, text]]
 
 
-def test_the_door():
-    clock = Clock()
-    door = S.Door(CODE, clock)
-    assert door.admit({"code": " Maple otter RIVER 1234 "}, "a") is None
-    for bad in ("", None, 5, ["x"], "maple", "é" * 50):
-        assert "not right" in door.admit({"code": bad}, "a")
-    for _ in range(2):
-        door.admit({}, "a")
-    assert "Too many" in door.admit({"code": CODE}, "a")
-    assert door.admit({"code": CODE}, "b") is None
+def test_the_lobby(place):
+    """Always open: who is there, what they are doing, and a chat of its own."""
+    a, b = Guest(place, "Ann"), Guest(place, "Bo")
+
+    def seen(who):
+        return {p[0]: p[1] for p in who.last("hall")["people"]}
+    assert seen(a) == seen(b) == {"Ann": "lobby", "Bo": "lobby"} and a.last("hall")["rooms"] == []
+    a.say(t="chat", text="anyone for a game?")
+    assert b.last("says")["line"] == ["Ann", "anyone for a game?"]
+    assert Guest(place, "Cy").last("said")["lines"] == [["Ann", "anyone for a game?"]]
+    b.say(t="here", on=False)
+    assert seen(a)["Bo"] == "away"
+    b.say(t="here", on=True).say(t="create")
+    assert seen(a)["Bo"] == "waiting"
+    b.say(t="computer").say(t="start")
+    assert seen(a)["Bo"] == "playing" and a.last("hall")["rooms"][0]["playing"]
+    b.say(t="leave")
+    assert b.last("left") and seen(a)["Bo"] == "lobby"
+    a.say(t="look", body=[1, 2, 3], pips=[4, 5, 6])
+    assert ["Ann", "lobby", [1, 2, 3], [4, 5, 6]] in b.last("hall")["people"]
+    place.part(b.person)
+    assert "Bo" not in seen(a)
+    count = sum(m["t"] == "hall" for m in a.read().got)
+    place.pass_time(20)
+    assert sum(m["t"] == "hall" for m in a.read().got) == count, "only sent when something changed"
+
+
+def test_invitations(place):
+    a, b, c, d = (Guest(place, n) for n in ("Ann", "Bo", "Cy", "Dee"))
+    a.say(t="invite", name="bo", rules={"house": True})
+    asked = b.last("invite")
+    room = place.rooms[asked["room"]]
+    assert asked["by"] == "Ann" and room.owner == 0 and room.rules.house and a.last("lobby")["room"] == room.id
+    assert "Bo has been invited" in a.last("note")["why"]
+    a.say(t="invite", name="Bo")
+    assert "just asked" in a.last("note")["why"] and sum(m["t"] == "invite" for m in b.read().got) == 1
+    b.say(t="join", room=room.id)
+    assert [s.name for s in room.seats] == ["Ann", "Bo"]
+    a.say(t="invite", name="Bo")
+    assert "already here" in a.last("note")["why"]
+    b.say(t="invite", name="Cy")            # anyone in it may ask
+    assert c.last("invite")["names"] == ["Ann", "Bo"]
+    c.say(t="decline", room=room.id)
+    assert "Cy cannot play" in b.last("note")["why"] and not a.last("note")["why"].startswith("Cy")
+    c.say(t="decline", room=room.id).say(t="decline", room=[])
+    for name, why in (("Nobody", "not online"), (5, "not online"), ("Ann", None)):
+        before = len(a.read().got)
+        a.say(t="invite", name=name)
+        assert (why in a.last("note")["why"]) if why else len(a.read().got) == before
+    # From one game that has not started to another
+    d.say(t="create")
+    d.say(t="invite", name="Bo")
+    b.say(t="join", room=b.last("invite")["room"])
+    assert [s.name for s in room.seats] == ["Ann"] and b.last("lobby")["room"] == d.last("lobby")["room"] and b.table["you"] == 1
+    d.say(t="start")
+    a.say(t="invite", name="Bo")
+    assert "in a game" in a.last("note")["why"]
+    b.say(t="join", room=room.id)
+    assert "Leave the game" in b.last("note")["why"] and b.person.room is not room
+    b.say(t="join", room=99)
+    assert "closed" in b.last("note")["why"] and b.last("out") is None
+
+
+# ---- accounts ------------------------------------------------------------------------------------
+def admit(accounts, address="ip", **msg):
+    """(key, device, token) or the reason why not"""
+    try:
+        return asyncio.run(accounts.admit(msg, address))
+    except AC.Refused as e:
+        return e.why
+
+
+def test_accounts(tmp_path):
+    clock, path = Clock(), tmp_path / "accounts.json"
+    door = AC.Accounts(CODE, path, clock)
+    assert "do not go together" in admit(door, user="Ann", password="long enough")
+    assert "family code" in admit(door, user="Ann", password="long enough", code="nope")
     clock.now += 601
-    assert door.admit({"code": CODE}, "a") is None
+    for user, password, why in (("A", "long enough", "2 to 12"), ("x" * 13, "long enough", "2 to 12"), ("<b>", "long enough", "2 to 12"),
+                                ("Computer 2", "long enough", "taken"), ("Ann", "short", "at least 8"),
+                                ("Annabelle", "annabelle", "not your name"), (None, "long enough", "2 to 12")):
+        assert why in admit(door, user=user, password=password, code=CODE), user
+        clock.now += 601
+    key, device, token = admit(door, user="  Ann\u00e9 B ", password="long enough", code=" Maple otter RIVER 1234 ")
+    assert key == "ann\u00e9 b" and door.people[key]["name"] == "Ann\u00e9 B"
+    text = path.read_text("utf-8")
+    assert token not in text and "long enough" not in text and device in text
+    assert admit(door, user="ANNE\u0301 b", password="long enough")[0] == key, "however it is typed"
+    assert "do not go together" in admit(door, user="Ann\u00e9 B", password="Long enough")
+    assert "taken" in admit(door, user="ann\u00e9 b", password="something else", code=CODE)
+    assert admit(door, user="Ann\u00e9 B", password="long enough", code=CODE)[0] == key, "asked twice, on a bad line"
+    # Signed in devices need no password, also after a restart
+    again = AC.Accounts(CODE, path, clock)
+    assert admit(again, user="Ann\u00e9 B", token=token) == (key, device, None)
+    for bad in ("x", "", 5, token[:-1], device):
+        assert isinstance(admit(again, user="Ann\u00e9 B", token=bad), str)
+    for _ in range(AC.DEVICES):
+        admit(again, user="Ann\u00e9 B", password="long enough")
+    assert "sign in again" in admit(again, user="Ann\u00e9 B", token=token), "the oldest device is out"
+    path.write_text('{"people": {"x": {}}}')
+    with pytest.raises(KeyError):
+        AC.Accounts(CODE, path)
+
+
+def test_guessing_is_slow():
+    clock = Clock()
+    door = AC.Accounts(CODE, None, clock)
+    token = admit(door, user="Ann", password="long enough", code=CODE)[2]
+    for _ in range(AC.PER_PLACE):
+        assert "together" in admit(door, "2001:db8:1:2::5", user="Ann", password="wrong one")
+    assert "Too many" in admit(door, "2001:db8:1:2:9::9", user="Ann", password="long enough"), "the same house"
+    assert "Too many" in admit(door, "2001:db8:1:2::5", user="Bo", password="long enough", code=CODE)
+    assert admit(door, "10.0.0.1", user="Ann", password="long enough")[0] == "ann"
+    for k in range(AC.PER_NAME):
+        last = admit(door, f"10.1.{k}.1", user="Ann", password="wrong one")
+    assert "Too many" in last, "nor from everywhere at once"
+    assert admit(door, "10.0.0.1", user="Ann", token=token)[0] == "ann", "but Ann plays on"
+    clock.now += AC.WINDOW + 1
+    assert admit(door, "2001:db8:1:2::5", user="Ann", password="long enough")[0] == "ann"
+
+    async def at_once():
+        return await asyncio.gather(*(door.admit({"user": "Ann", "password": "bad guess"}, "9.9.9.9") for _ in range(40)),
+                                    return_exceptions=True)
+    assert sum("Too many" in e.why for e in asyncio.run(at_once())) == 40 - AC.PER_PLACE
+
+
+def test_versions():
     server = S.Server(CODE)
-    assert "update" in server.welcome({"t": "hello", "p": 0, "code": CODE}, "a")[1]
-    assert "server needs" in server.welcome({"t": "hello", "p": 99, "code": CODE}, "a")[1]
+    for p, why in ((1, "Please update"), (99, "server needs"), (None, "server needs")):
+        with pytest.raises(AC.Refused, match=why):
+            asyncio.run(server.welcome({"t": "hello", "p": p, "user": "Ann", "password": "long enough", "code": CODE}, "a"))
+
+
+def test_changing_and_resetting_a_password(tmp_path, capsys):
+    path = tmp_path / "accounts.json"
+    place = S.Server(CODE, accounts=path)
+    a, b = Guest(place, "Ann"), Guest(place, "Bo")
+    other = admit(place.accounts, user="Ann", password="pass of Ann")[2]
+
+    def change(old, new):
+        asyncio.run(place.new_password(a.person, {"old": old, "new": new}))
+        return a.last("changed")
+    assert not change("wrong", "a new password")["ok"]
+    assert "at least 8" in change("pass of Ann", "short")["why"]
+    assert not change(5, None)["ok"]
+    assert change("pass of Ann", "a new password")["ok"]
+    assert "again" in admit(place.accounts, user="Ann", token=other)
+    assert admit(place.accounts, user="Ann", password="a new password")[0] == "ann"
+    place.check_accounts()
+    assert a.person in place.people, "this device stays"
+
+    # What whoever runs the server can do, while it runs
+    assert S.look_after(["people"], path) == 0 and "Ann " in capsys.readouterr().out
+    assert S.look_after(["reset", "ann"], path) == 0
+    password = capsys.readouterr().out.split(" is ")[1].split()[0]
+    place.check_accounts()
+    assert a.person not in place.people and a.person.lost and a.person.bye["again"] and b.person in place.people
+    assert "together" in admit(place.accounts, user="Ann", password="a new password")
+    assert admit(place.accounts, user="Ann", password=password)[0] == "ann"
+    assert S.look_after(["remove", "BO"], path) == 0
+    place.check_accounts()
+    assert not place.people and "bo" not in place.accounts.people
+    assert S.look_after(["reset", "Zed"], path) == 1 and S.look_after(["what"], path) == 2
+    path.write_text("{")
+    place.check_accounts()
+    assert "ann" in place.accounts.people, "a damaged file does not lock everyone out"
+
+
+def test_signing_out(place):
+    a = Guest(place, "Ann")
+    token = a.last("welcome")["token"]
+    a.say(t="signout")
+    assert "sign in again" in admit(place.accounts, user="Ann", token=token)
 
 
 # ---- over real connections ---------------------------------------------------------------------
 async def hello(port, **more):
-    ws = await connect(f"ws://127.0.0.1:{port}/", open_timeout=5)
-    await ws.send(json.dumps({"t": "hello", "p": S.PROTOCOL, "code": CODE, "name": "Net", "key": "k" * 20, **more}))
+    ws = await connect(f"ws://127.0.0.1:{port}/", open_timeout=5, close_timeout=1)
+    await ws.send(json.dumps({"t": "hello", "p": S.PROTOCOL, "user": "Net", "password": "long enough", "code": CODE, **more}))
     return ws
 
 
@@ -278,27 +437,31 @@ def test_over_the_wire(monkeypatch):
                 assert b"10,000 server" in page
             wrong = await hello(port, code="nope")
             assert "not right" in (await hear(wrong, "no"))["why"]
-            a = await hello(port, name="Ann")
+            a = await hello(port, user="Ann")
             await hear(a, "welcome")
             await a.send(json.dumps({"t": "create"}))
             room = (await hear(a, "lobby"))["room"]
             for junk in ("not json", "[]", "5", '{"t":"create","rules":{"opening_score":"x"}}', "x" * 9000,
                          '{"t":"join","room":[1]}', "[" * 3000):
-                bad = await hello(port, key="j" * 20)
+                bad = await hello(port, user="Junk")
                 await hear(bad, "hall")
                 await bad.send(junk)
                 await bad.close()
-            b = await hello(port, name="Bo", key="b" * 20)
+            b = await hello(port, user="Bo")
+            token = (await hear(b, "welcome"))["token"]
             await b.send(json.dumps({"t": "join", "room": room}))
             await hear(b, "lobby")
             await a.send(json.dumps({"t": "start"}))
             await hear(b, "start")
             assert (await hear(b, "act"))["do"] == "rolloff"
-            again = await hello(port, name="Bo", key="b" * 20)      # their phone changed networks
+            again = await hello(port, user="Bo", token=token)       # their phone changed networks
+            assert "another device" in (await hear(b, "no"))["why"]
             assert (await hear(again, "hall"))["rooms"][0]["mine"]
             await again.send(json.dumps({"t": "join", "room": room}))
             assert (await hear(again, "start"))["log"][0]["do"] == "rolloff"
-            flood = await hello(port, key="f" * 20)
+            await again.send(json.dumps({"t": "password", "old": "long enough", "new": "even longer"}))
+            assert (await hear(again, "changed"))["ok"]
+            flood = await hello(port, user="Flood")
             for _ in range(200):
                 await flood.send('{"t":"nothing"}')
             await asyncio.wait_for(flood.wait_closed(), 5)

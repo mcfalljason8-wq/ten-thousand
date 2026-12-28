@@ -1,11 +1,12 @@
 """The window: setup screen, table, score pad."""
 import colorsys
+import contextlib
 import ctypes
 import json
 import math
 import os
 import random
-import secrets
+import time
 from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
@@ -61,8 +62,8 @@ class Settings:
         self.rules = Rules()
         self.sound = True
         self.busts = "points"
-        self.server = self.code = ""    # for playing online
-        self.key = secrets.token_hex(16)        # lets this device take its seat back
+        self.server = self.code = self.user = ""        # for playing online
+        self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
             rules = read_rules(data["rules"])
@@ -77,9 +78,8 @@ class Settings:
             if data.get("busts") in list(BUSTS):
                 self.busts = data["busts"]
             online = data.get("online", {})
-            self.server, self.code = str(online.get("server", ""))[:100], str(online.get("code", ""))[:100]
-            if 16 <= len(str(online.get("key", ""))) <= 64:
-                self.key = str(online["key"])
+            self.server, self.code, self.user, self.token = (
+                str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -89,7 +89,7 @@ class Settings:
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts,
-                 "online": {"server": self.server, "code": self.code, "key": self.key}},
+                 "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token}},
                 indent=1), "utf-8")
         except OSError:
             pass
@@ -380,7 +380,7 @@ class Table:
         if wire.ended:
             self.app.leave_network(wire.ended)
         elif wire.room is None:                 # removed from it, or it closed
-            self.app.go_lobby(wire)
+            self.app.go_lobby()
         elif not wire.on:
             self.toast = ["Connection lost. Trying again…", .5]
 
@@ -413,7 +413,7 @@ class Table:
                 self.app.go_table(wire)
                 return
             if kind == "lobby":
-                self.app.go_lobby(wire)
+                self.app.go_lobby()
                 return
             if kind == "redo":
                 self.asked = False
@@ -1007,13 +1007,9 @@ class Table:
         """Leave the table. Online the others play on."""
         if self.wire:
             self.wire.leave()
-            self.app.go_lobby(self.wire)
+            self.app.go_lobby()
         else:
             self.app.go_setup()
-
-    def close(self):
-        if self.wire:
-            self.wire.close()
 
 
 class FreeRoll(Table):
@@ -1130,8 +1126,12 @@ class Setup:
 
     wire = None
 
-    def close(self):
-        pass
+    @property
+    def online_label(self):
+        """Says how many others are there."""
+        line = self.app.line
+        n = len(line.people) if line and line.on else 0
+        return f"Play online ({n})" if n else "Play online"
 
     def update(self, dt):
         self.blink += dt
@@ -1147,9 +1147,9 @@ class Setup:
         if ui.button((58, 722, 160, 50), "Records", size=18):
             self.focus = None
             self.app.show_records()
-        if ui.button((230, 722, 180, 50), "Play online", size=18):
+        if ui.button((230, 722, 180, 50), self.online_label, size=18):
             cfg.save()
-            self.app.scene = Lobby(self.app)
+            self.app.go_lobby()
             return
         if ui.button((422, 722, 150, 50), "Free roll", size=18):
             cfg.save()
@@ -1361,6 +1361,7 @@ class App:
         self.overlay = None
         self.running = True
         self.scene = Setup(self)
+        self.go_online()
 
     # -- changing screens ------------------------------------------------------------
     def go_setup(self):
@@ -1369,12 +1370,95 @@ class App:
     def go_table(self, wire=None):
         self.overlay, self.scene = None, Table(self, wire)
 
-    def go_lobby(self, wire):
-        self.overlay, self.scene = None, Lobby(self, wire)
+    def go_lobby(self, note=""):
+        self.overlay, self.scene = None, Lobby(self, note)
+
+    # -- being online, on whatever screen ----------------------------------------------
+    line = None                         # to the server, from signing in until the game is closed
+
+    def go_online(self, password="", code=None):
+        """With a password to sign in, with the code as well to make an account, and
+        without either if this device is signed in."""
+        self.hang_up()
+        cfg = self.settings
+        if password or cfg.token:
+            _, _, body, pips = cfg.me
+            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code)
+
+    def hang_up(self):
+        if self.line:
+            self.line.close()
+            if self.line.signed_out:
+                self.settings.token = ""
+                self.settings.save()
+        self.line = None
+
+    def close(self):
+        """The game is being closed. The Android side calls this too."""
+        self.hang_up()
 
     def leave_network(self, note):
-        self.scene.close()
-        self.overlay, self.scene = None, Lobby(self, note=note)
+        self.hang_up()
+        self.go_lobby(note)
+
+    def sign_out(self):
+        self.line.say(t="signout")
+        self.line.signed_out = True
+        self.hang_up()
+
+    def keep_in_touch(self):
+        """Listen to the server on screens that do not do so themselves."""
+        if self.line and not self.scene.wire:
+            self.line.poll()
+            self.remember()
+            if self.line.ended:
+                self.hang_up()
+
+    def remember(self):
+        """Stay signed in from now on."""
+        line, cfg = self.line, self.settings
+        if line.token and (line.token, line.name) != (cfg.token, cfg.user):
+            cfg.token, cfg.user = line.token, line.name
+            cfg.save()
+
+    def offer_invite(self):
+        """Show an invitation, except in the middle of a game with others."""
+        line, scene = self.line, self.scene
+        if (line and line.on and line.invites and not self.overlay
+                and not (isinstance(scene, Table) and scene.wire and scene.mode != "over")):
+            self.overlay, self.shown = "invite", time.monotonic()
+            self.sounds.play("final")
+            self.nudge()
+
+    def nudge(self):
+        """Make the taskbar button blink if the player is looking at something else."""
+        if os.name == "nt" and not pygame.key.get_focused():
+            with contextlib.suppress(AttributeError, OSError, KeyError, pygame.error):
+                ctypes.windll.user32.FlashWindow(pygame.display.get_wm_info()["window"], True)
+
+    def invite_text(self):
+        """(title, lines, may answer) of the invitation on screen, or None if it is gone."""
+        line, scene = self.line, self.scene
+        if not line or not line.invites:
+            return None
+        asked = line.invites[-1]
+        others = [n for n in asked["names"] if n != asked["by"]]
+        lines = ["Also there: " + ", ".join(others)] if others else []
+        if isinstance(scene, Table) and scene.mode != "over":
+            lines.append("Joining ends the game you are playing now.")
+        elif scene.wire and scene.wire.room is not None:
+            lines.append("Joining takes you out of the game you are in.")
+        # Not at once: it may have appeared under a finger or the mouse.
+        return f"{asked['by']} invites you to play", lines, line.on and time.monotonic() - self.shown > .6
+
+    def answer_invite(self, yes):
+        asked = self.line.invites[-1]
+        self.overlay = None
+        if yes:
+            self.go_lobby()
+            self.line.join(asked["room"])
+        else:
+            self.line.decline(asked["room"])
 
     # -- scenery -------------------------------------------------------------------
     def backdrop(self, kind):
@@ -1456,6 +1540,9 @@ class App:
             return
         if self.overlay == "update":
             self.draw_update()
+            return
+        if self.overlay == "invite":
+            self.draw_invite()
             return
         if self.overlay == "scoring":
             lines = scoring_lines(self.scene.rules)
@@ -1545,6 +1632,21 @@ class App:
             scene.draft = ""
         if ui.button((x + 20, bottom + 66, w - 40, 44), "Back to game", ink=True, size=17, key=(pygame.K_ESCAPE,)):
             self.overlay = None
+
+    def draw_invite(self):
+        ui, asked = self.ui, self.invite_text()
+        if not asked:
+            self.overlay = None
+            return
+        title, lines, ready = asked
+        ui.box((390, 270, 500, 250), PAPER, 10)
+        ui.text(ui.fit(title, "handb", 26, 440), 640, 324, "handb", 26, INK, "center")
+        for i, line in enumerate(lines):
+            ui.text(ui.fit(line, "ui", 18, 440), 640, 370 + 28 * i, "ui", 18, FADED, "center")
+        if ui.button((420, 442, 270, 54), "Join", ready, True, 21):
+            self.answer_invite(True)
+        elif ui.button((702, 442, 158, 54), "Not now", ready, size=18, ink=True, key=(pygame.K_ESCAPE,)):
+            self.answer_invite(False)
 
     def draw_update(self):
         ui, up = self.ui, self.updater
@@ -1655,6 +1757,7 @@ class App:
         ui.held = pygame.mouse.get_pressed()[0]
 
     def frame(self, dt):
+        self.keep_in_touch()
         ui, scene = self.ui, self.scene
         result = isinstance(scene, Table) and scene.mode == "over"
         saved = ui.mouse, ui.click, ui.keys
@@ -1684,6 +1787,7 @@ class App:
             self.updater.asked = True
             self.scene.focus = None
             self.overlay = "update"
+        self.offer_invite()
 
     def run(self):
         clock = pygame.time.Clock()
@@ -1696,7 +1800,7 @@ class App:
                 hand = self.ui.hot
                 pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_HAND if hand else pygame.SYSTEM_CURSOR_ARROW)
             pygame.display.flip()
-        self.scene.close()
+        self.close()
         self.settings.save()
         pygame.quit()
 

@@ -1,4 +1,6 @@
-"""Screens for playing online: reaching the server, choosing a room, waiting in it."""
+"""Screens for playing online: signing in, the lobby that is always open, a game being set up."""
+import time
+
 import pygame
 
 from . import dice3d, net
@@ -8,19 +10,32 @@ PALE = (158, 196, 188)
 RULE = (44, 112, 106)
 ENTER = (pygame.K_RETURN, pygame.K_KP_ENTER)
 IVORY = net.IVORY, net.PIP
+STATES = {"lobby": "in the lobby", "waiting": "setting up a game", "playing": "playing", "away": "away"}
 
 
 class Lobby:
-    def __init__(self, app, wire=None, note=""):
+    def __init__(self, app, note=""):
         self.app, self.ui = app, app.ui
-        self.wire = wire                # the line to the server, once there is one
         self.note = note
         self.focus = None
         self.draft = ""                 # what is being typed into the chat
+        self.password = self.other = "" # as typed; never saved
+        self.show = False               # the password in plain view
+        self.view = ""                  # "account", or "people" while inviting from a room
+        self.pages = {}                 # which part of a long list is on screen
         pygame.key.set_repeat(400, 40)
         cfg = app.settings
-        if not wire and not note and cfg.server and cfg.code:
-            self.connect()              # been here before
+        self.new = not cfg.user         # making an account rather than signing in
+        if not cfg.user and not self.me[0].startswith("Player "):
+            cfg.user = self.me[0].strip()
+        if cfg.token and not app.line and not note:
+            app.go_online()
+        if app.line:
+            app.line.look(self.me[2], self.me[3])
+
+    @property
+    def wire(self):
+        return self.app.line
 
     @property
     def me(self):
@@ -32,33 +47,50 @@ class Lobby:
 
     @property
     def where(self):
-        """Which of the three screens to show."""
-        if not self.wire or not self.wire.been_on:
+        """Which screen to show."""
+        wire = self.wire
+        if not self.app.settings.token and not (wire and wire.token):
             return "door"
-        return "hall" if self.wire.room is None else "room"
+        if not wire:
+            return "off"
+        if wire.room is not None:
+            return "room"
+        return "account" if self.view == "account" else "hall"
 
     # -- what the buttons do ------------------------------------------------------
-    def connect(self):
-        cfg, me = self.app.settings, self.me
+    @property
+    def ready(self):
+        """Whether everything needed to come in has been filled in."""
+        cfg = self.app.settings
+        return bool(cfg.server.strip() and cfg.user.strip() and self.password
+                    and (cfg.code.strip() or not self.new) and not self.wire)
+
+    def sign_in(self):
+        cfg = self.app.settings
         cfg.save()
         self.note, self.focus = "", None
-        self.wire = net.Online(cfg.server, cfg.code, cfg.key, me[0].strip() or "Player 1", me[2], me[3])
+        self.app.go_online(self.password, cfg.code if self.new else None)
 
-    def disconnect(self, note=""):
+    def connect(self):
+        self.note = ""
+        self.app.go_online()
+
+    def sign_out(self):
+        self.view, self.note, self.new = "", "", False
         if self.wire:
-            self.wire.close()
-        self.wire, self.note, self.focus = None, note, None
+            self.app.sign_out()
+        else:
+            self.app.settings.token = ""
+            self.app.settings.save()
 
-    def leave(self):
-        self.close()
+    def change_password(self):
+        self.wire.say(t="password", old=self.password, new=self.other)
+
+    def back(self):
+        """To the first screen, still online."""
         self.app.go_setup()
 
-    def close(self):
-        if self.wire:
-            self.wire.leave()
-            self.wire.close()
-
-    def open_room(self):
+    def new_game(self):
         self.wire.create(self.app.settings.rules)
 
     def add_computer(self):
@@ -76,20 +108,31 @@ class Lobby:
         if not wire:
             return
         wire.poll()
+        self.app.remember()
         wire.heard.clear()              # the chat is in full view
         wire.unread = 0
+        why = wire.ended
         try:
-            while wire.stream:
+            while wire.stream and not why:
                 msg = wire.stream.popleft()
                 wire.take(msg)
                 if msg["t"] == "start":
                     self.app.go_table(wire)
                     return
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
-            self.disconnect("The server sent something this version does not understand.")
+            why = "The server sent something this version does not understand."
+        if why:
+            self.note, self.view = why, ""
+            self.app.hang_up()
             return
-        if wire.ended:
-            self.disconnect(wire.ended)
+        if wire.on and self.view != "account" or wire.changed:
+            self.password = self.other = ""
+            self.show = False
+        if wire.changed:
+            self.view = ""
+        wire.changed = None
+        if wire.room is None and self.view == "people":
+            self.view = ""
 
     # -- words both versions of the screens use ----------------------------------------
     @property
@@ -99,132 +142,242 @@ class Lobby:
         if not wire:
             return self.note
         if not wire.on:
-            return "Connection lost. Trying again…" if wire.been_on else "Connecting…"
+            return ("Connection lost. Trying again…" if wire.been_on
+                    else f"{wire.trouble} Trying again…" if wire.trouble else "Connecting…")
         return wire.note
 
     @staticmethod
     def room_lines(room):
-        """(who, state, button) for a line in the list of rooms."""
+        """(who, state, button) for a line in the list of games."""
         n = len(room["names"])
         state = ("your seat is waiting" if room["mine"] else "game under way" if room["playing"]
-                 else f"{n} player{'s' if n != 1 else ''}" if room["open"] else "full")
+                 else f"{n} player{'s' if n != 1 else ''}, waiting for more" if room["open"] else "full")
         return ", ".join(room["names"]), state, "Go back" if room["mine"] else "Join"
+
+    @property
+    def others(self):
+        """Who is online and not in the game we are setting up."""
+        here = {p[0] for p in self.wire.players if p[4]}
+        order = list(STATES)
+        return sorted((p for p in self.wire.people if p["name"] not in here),
+                      key=lambda p: (order.index(p["state"]) if p["state"] in order else 9, p["name"].casefold()))
+
+    def invite_button(self, person):
+        """(label, enabled)"""
+        wire = self.wire
+        asked = time.monotonic() - wire.asked.get(person["name"], -99) < 10
+        return ("Asked" if asked else "Invite",
+                wire.on and not asked and person["state"] != "playing" and len(wire.players) < net.MAX_PLAYERS)
+
+    def page(self, name, items, n):
+        """The part of a list that fits, and whether there is more."""
+        parts = max(1, -(-len(items) // n))
+        k = self.pages.get(name, 0) % parts
+        return items[k * n:(k + 1) * n], parts > 1
+
+    def turn(self, name):
+        self.pages[name] = self.pages.get(name, 0) + 1
 
     def seat_note(self, i):
         wire = self.wire
         _, cpu, _, _, here = wire.players[i]
         return ("computer" if cpu else "away" if not here else "you" if i == wire.you
-                else "runs the room" if i == wire.owner else "")
+                else "runs the game" if i == wire.owner else "")
 
     # -- drawing -------------------------------------------------------------------
     def draw(self):
         ui = self.ui
         ui.screen.blit(self.app.backdrop("setup"), (0, 0))
         ui.text("Play online", 58, 74, "display", 56, CREAM)
-        ui.text("Everyone plays at the same table, on PCs and phones, wherever they are.", 62, 128, "ui", 19, SOFT)
         where = self.where
-        {"door": self.draw_door, "hall": self.draw_hall, "room": self.draw_room}[where]()
+        ui.text(f"The lobby is always open. You are signed in as {self.app.settings.user}." if where != "door"
+                else "Everyone plays at the same table, on PCs and phones, wherever they are.", 62, 128, "ui", 19, SOFT)
+        getattr(self, f"draw_{where}")()
         if self.app.scene is self and self.message and self.where == where:
-            ui.text(ui.fit(self.message, "bold", 18, 730), 940 if where == "room" else 1222, 746, "bold", 18,
-                    BRASS, "midright")
+            right, room = (1222, 730) if where in ("door", "off", "account") else (960, 560)
+            size = 18
+            while size > 14 and ui.width(self.message, "bold", size) > room:
+                size -= 1
+            ui.text(ui.fit(self.message, "bold", size, room), right, 746, "bold", size, BRASS, "midright")
 
     def draw_die(self, x, y, body, pips):
         img = dice3d.still(dice3d.FACE_UP[5], self.ui.px(28), body=body, pips=pips)
         self.ui.screen.blit(img, img.get_rect(center=self.ui.pt(x, y)))
 
-    def draw_door(self):
-        ui, me, cfg = self.ui, self.me, self.app.settings
-        busy = self.wire is not None
-        ui.text("You", 92, 212, "handb", 28, INK)
-        ui.text("Name", 92, 272, "ui", 18, FADED)
-        if not busy:
-            if self.focus == "name":
-                me[0] = ui.typing(me[0], 12)
-            elif self.focus == "server":
-                cfg.server = ui.typing(cfg.server, 100)
-            elif self.focus == "code":
-                cfg.code = ui.typing(cfg.code, 100)
-            if ui.take((pygame.K_TAB,)):
-                order = ["name", "server", "code"]
-                self.focus = order[(order.index(self.focus) + 1) % 3] if self.focus else "name"
-        self.draw_die(446, 272, me[2], me[3])
-        hits = {"name": ui.field((160, 248, 254, 48), me[0], self.focus == "name", "Player 1")}
-        for i, line in enumerate(("This is the first person in your player list. Dice",
-                                  "colors come from the setup screen too.")):
-            ui.text(line, 92, 334 + 25 * i, "ui", 17, INK)
-
-        ui.text("Your server", 680, 214, "display", 26)
-        ui.line(680, 246, 1180, 246, RULE, 2)
-        ui.text("Address", 680, 284, "bold", 18)
-        hits["server"] = ui.field((680, 304, 500, 48), cfg.server, self.focus == "server", "game.example.com")
-        ui.text("Family code", 680, 392, "bold", 18)
-        hits["code"] = ui.field((680, 412, 500, 48), cfg.code, self.focus == "code", "the words that let you in")
-        ui.text("Whoever runs the server can tell you both. They are remembered", 680, 492, "ui", 17, PALE)
-        ui.text("on this PC, so you type them only once.", 680, 517, "ui", 17, PALE)
-        ready = bool(cfg.server.strip() and cfg.code.strip()) and not busy
-        if ui.button((680, 556, 220, 54), "Connect", ready, True, 20, ENTER):
-            self.connect()
-            return
-        clicked = next((name for name, hit in hits.items() if hit), None)
+    def boxes(self, fields, busy=False):
+        """Text boxes, one of which has the keyboard. fields: (name, label, x, y, w, text, limit, hint, put)"""
+        ui, clicked = self.ui, None
+        names = [f[0] for f in fields]
+        if self.focus and self.focus not in names:
+            self.focus = None
+        if not busy and ui.take((pygame.K_TAB,)):
+            self.focus = names[(names.index(self.focus) + 1) % len(names)] if self.focus else names[0]
+        for name, label, x, y, w, text, limit, hint, put in fields:
+            paper = x < 600
+            ui.text(label, x, y, "bold", 18, INK if paper else CREAM)
+            if self.focus == name and not busy:
+                new = ui.typing(text, limit)
+                if new != text:
+                    put(new)
+                    text = new
+            secret = name in ("password", "other")
+            if secret and ui.button((x + w - 70, y + 19, 70, 46), "Hide" if self.show else "Show", size=16, ink=True):
+                self.show = not self.show
+            shown = "•" * len(text) if secret and not self.show else text
+            if ui.field((x, y + 18, w - 80 * secret, 48), shown, self.focus == name, hint):
+                clicked = name
         if clicked or ui.click:
             self.focus = clicked
-        if ui.button((58, 722, 160, 50), "Cancel" if busy else "Back", size=18, key=(pygame.K_ESCAPE,)):
-            self.disconnect() if busy else self.leave()
 
-    def draw_hall(self):
-        ui, wire, me = self.ui, self.wire, self.me
-        ui.text("You", 92, 212, "handb", 28, INK)
-        self.draw_die(110, 272, me[2], me[3])
-        ui.text(wire.hello["name"], 142, 270, "handb", 22, INK)
-        ui.text("Open a room", 92, 366, "handb", 24, INK)
-        for i, line in enumerate(("It uses the house rules from your setup screen. The",
-                                  "others see it in their list and join you there. You",
-                                  "can add computer players to it.")):
-            ui.text(line, 92, 404 + 25 * i, "ui", 17, INK)
-        ui.text("Rooms", 680, 214, "display", 26)
+    def setter(self, thing, name):
+        return lambda text: setattr(thing, name, text)
+
+    def draw_door(self):
+        ui, cfg = self.ui, self.app.settings
+        busy = self.wire is not None
+        for x, label, new in ((92, "I have an account", False), (336, "I am new here", True)):
+            if ui.button((x, 194, 232, 46), label, not busy, self.new == new, 18, ink=self.new != new):
+                self.new, self.note = new, ""
+        fields = [("user", "Name", 92, 272, 476, cfg.user, 12, "what the others see", self.setter(cfg, "user")),
+                  ("password", "Password", 92, 362, 476, self.password, 100,
+                   "at least 8 characters" if self.new else "", self.setter(self, "password"))]
+        if self.new:
+            fields.append(("code", "Family code", 92, 452, 476, cfg.code, 100, "only needed this once", self.setter(cfg, "code")))
+        fields.append(("server", "Address", 680, 284, 500, cfg.server, 100, "game.example.com", self.setter(cfg, "server")))
+        self.boxes(fields, busy)
+        if self.new:
+            ui.text("Use a password that you use nowhere else.", 92, 540, "ui", 17, INK)
+        ui.text("Your server", 680, 214, "display", 26)
         ui.line(680, 246, 1180, 246, RULE, 2)
-        if not wire.rooms:
-            ui.text("No rooms yet. Open one and the others will see it here.", 680, 282, "ui", 18, PALE)
-        for i, room in enumerate(wire.rooms[:7]):
-            y = 284 + 56 * i
-            who, state, label = self.room_lines(room)
-            ui.text(ui.fit(who, "bold", 18, 380), 680, y - 10, "bold", 18)
-            ui.text(state, 680, y + 13, "ui", 16, PALE)
-            if ui.button((1080, y - 20, 100, 40), label, wire.on and (room["open"] or room["mine"]), True, 17):
-                wire.join(room["room"])
-        if ui.button((92, 484, 220, 54), "Open a room", wire.on, True, 20):
-            self.open_room()
+        for i, line in enumerate(("Whoever runs the server can tell you its address and, to",
+                                  "make an account, the family code. This PC then stays",
+                                  "signed in. It does not keep your password.")):
+            ui.text(line, 680, 384 + 26 * i, "ui", 17, PALE)
+        if net.in_the_open(cfg.server):
+            ui.text("Not encrypted: use this address at home only.", 680, 484, "bold", 17, BRASS)
+        if ui.button((92, 576, 220, 54), "Make account" if self.new else "Sign in", self.ready, True, 20, ENTER):
+            self.sign_in()
+        elif ui.button((58, 722, 160, 50), "Cancel" if busy else "Back", size=18, key=(pygame.K_ESCAPE,)):
+            self.app.hang_up() if busy else self.back()
+
+    def draw_off(self):
+        ui = self.ui
+        ui.text("Not connected", 92, 212, "handb", 28, INK)
+        for i, line in enumerate(ui.wrap(self.note or "You are not connected to the server.", "ui", 18, 470)):
+            ui.text(line, 92, 264 + 27 * i, "ui", 18, INK)
+        if ui.button((92, 400, 220, 54), "Connect", True, True, 20, ENTER):
+            self.connect()
+        elif ui.button((324, 400, 160, 54), "Sign out", size=18, ink=True):
+            self.sign_out()
         elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
-            self.leave()
-        elif ui.button((230, 722, 210, 50), "Change name or server", size=17):
-            self.disconnect()
+            self.back()
 
-    def draw_room(self):
-        ui, wire = self.ui, self.wire
-        ui.text("Players", 92, 212, "handb", 28, INK)
-        n = len(wire.players)
-        for i, (name, cpu, body, pips, _) in enumerate(wire.players):
-            y = 264 + 58 * i
-            self.draw_die(110, y, body, pips)
-            ui.text(name, 142, y - 2, "handb", 21, INK)
-            ui.line(92, y + 26, 568, y + 26, PAPER_LINE)
-            ui.text(self.seat_note(i), 490 if wire.runs else 568, y, "ui", 17, FADED, "midright")
-            if wire.runs and i != wire.you and ui.button((506, y - 20, 62, 40), "×", wire.on, size=22, ink=True):
-                wire.say(t="kick", seat=i)
-        if wire.runs and n < net.MAX_PLAYERS and ui.button((92, 632, 220, 46), "Add computer", wire.on, size=18, ink=True):
-            self.add_computer()
-
-        ui.text("Chat", 680, 214, "display", 26)
+    def draw_account(self):
+        ui, cfg = self.ui, self.app.settings
+        ui.text("Change your password", 92, 212, "handb", 26, INK)
+        self.boxes([("password", "Current password", 92, 272, 476, self.password, 100, "", self.setter(self, "password")),
+                    ("other", "New password", 92, 362, 476, self.other, 100, "at least 8 characters", self.setter(self, "other"))])
+        for i, line in enumerate(("Your other devices will have to sign in again.",
+                                  "Forgot it? Whoever runs the server can give you a new one.")):
+            ui.text(line, 92, 452 + 25 * i, "ui", 17, INK)
+        ui.text("This PC", 680, 214, "display", 26)
         ui.line(680, 246, 1180, 246, RULE, 2)
-        if wire.chat:
-            ui.chat(wire.chat, 680, 594, 500, 340, 18, CREAM, PALE)
+        ui.text(f"Signed in as {cfg.user}", 680, 284, "bold", 18)
+        ui.text(ui.fit(cfg.server, "ui", 17, 500), 680, 312, "ui", 17, PALE)
+        ui.text("It stays signed in until you sign out here.", 680, 339, "ui", 17, PALE)
+        if ui.button((92, 510, 240, 54), "Change password", bool(self.password and self.other) and self.wire.on, True, 19, ENTER):
+            self.change_password()
+        elif ui.button((680, 380, 160, 50), "Sign out", size=18):
+            self.sign_out()
+        elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
+            self.view = self.password = self.other = ""
+
+    def draw_people(self):
+        """The left page: who is online, each with a button to invite them."""
+        ui, wire = self.ui, self.wire
+        ui.text("Online now", 92, 212, "handb", 28, INK)
+        others = self.others
+        shown, more = self.page("people", others, 7)
+        if more and ui.button((484, 192, 84, 38), "More", size=16, ink=True):
+            self.turn("people")
+        if not others:
+            ui.text("Nobody else right now." if wire.on else "", 92, 268, "ui", 18, FADED)
+        for i, p in enumerate(shown):
+            y = 268 + 52 * i
+            self.draw_die(110, y, p["body"], p["pips"])
+            ui.text(p["name"], 142, y - 2, "handb", 20, INK)
+            ui.line(92, y + 25, 568, y + 25, PAPER_LINE)
+            ui.text(STATES.get(p["state"], ""), 474, y, "ui", 16, FADED, "midright")
+            label, able = self.invite_button(p)
+            if ui.button((484, y - 19, 84, 38), label, able, size=16, ink=True):
+                wire.invite(p["name"], self.app.settings.rules)
+
+    def draw_talk(self, lines, top, empty):
+        """The chat on the right page, from top down."""
+        ui, wire = self.ui, self.wire
+        if lines:
+            ui.chat(lines, 680, 594, 500, 594 - top, 18, CREAM, PALE)
         else:
-            ui.text("Say hello while you wait.", 680, 282, "ui", 18, PALE)
+            ui.text(empty, 680, top + 22, "ui", 18, PALE)
         self.draft = ui.typing(self.draft, 200)
         ui.field((680, 610, 400, 48), self.draft, True, "Say something")
         if (ui.button((1090, 611, 90, 46), "Send", bool(self.draft.strip()) and wire.on, True, 17)
                 or ui.take(ENTER) and self.draft.strip() and wire.on):
             self.send()
+
+    def draw_hall(self):
+        ui, wire = self.ui, self.wire
+        self.draw_people()
+        ui.text("Games", 680, 214, "display", 26)
+        ui.line(680, 246, 1180, 246, RULE, 2)
+        shown, more = self.page("rooms", wire.rooms, 3)
+        if more and ui.button((1096, 192, 84, 38), "More", size=16):
+            self.turn("rooms")
+        if not wire.rooms:
+            ui.text("None right now. Start one, or invite someone.", 680, 276, "ui", 18, PALE)
+        for i, room in enumerate(shown):
+            y = 280 + 54 * i
+            who, state, label = self.room_lines(room)
+            ui.text(ui.fit(who, "bold", 18, 380), 680, y - 10, "bold", 18)
+            ui.text(state, 680, y + 13, "ui", 16, PALE)
+            if ui.button((1080, y - 20, 100, 40), label, wire.on and (room["open"] or room["mine"]), True, 17):
+                wire.join(room["room"])
+        top = 262 + 54 * max(1, len(shown))
+        ui.line(680, top, 1180, top, RULE, 2)
+        self.draw_talk(wire.hall_chat, top + 8, "Everyone who is online can read what you say here.")
+        if ui.button((982, 716, 240, 60), "New game", wire.on, True, 23):
+            self.new_game()
+        elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
+            self.back()
+        elif ui.button((230, 722, 130, 50), "Account", size=18):
+            self.view, self.focus = "account", None
+
+    def draw_room(self):
+        ui, wire = self.ui, self.wire
+        n = len(wire.players)
+        if self.view == "people":
+            self.draw_people()
+            if ui.button((92, 632, 220, 46), "Done", size=18, ink=True):
+                self.view = ""
+        else:
+            ui.text("Players", 92, 212, "handb", 28, INK)
+            for i, (name, cpu, body, pips, _) in enumerate(wire.players):
+                y = 264 + 58 * i
+                self.draw_die(110, y, body, pips)
+                ui.text(name, 142, y - 2, "handb", 21, INK)
+                ui.line(92, y + 26, 568, y + 26, PAPER_LINE)
+                ui.text(self.seat_note(i), 490 if wire.runs else 568, y, "ui", 17, FADED, "midright")
+                if wire.runs and i != wire.you and ui.button((506, y - 20, 62, 40), "×", wire.on, size=22, ink=True):
+                    wire.say(t="kick", seat=i)
+            if n < net.MAX_PLAYERS:
+                if ui.button((92, 632, 220, 46), "Invite someone", wire.on, size=18, ink=True):
+                    self.view = "people"
+                elif wire.runs and ui.button((324, 632, 220, 46), "Add computer", wire.on, size=18, ink=True):
+                    self.add_computer()
+
+        ui.text("Chat", 680, 214, "display", 26)
+        ui.line(680, 246, 1180, 246, RULE, 2)
+        self.draw_talk(wire.chat, 256, "Only the players in this game can read what you say here.")
         if ui.button((58, 722, 160, 50), "Leave", size=18, key=(pygame.K_ESCAPE,)):
             wire.leave()
         elif ui.button((230, 722, 130, 50), "Scoring", size=18):

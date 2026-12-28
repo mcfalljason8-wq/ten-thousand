@@ -1,6 +1,9 @@
-"""The game server: rooms, chat and dice for people playing over the internet.
+"""The game server: the lobby, games, chat and dice for people playing over the internet.
 
-    python -m tenthousand.server            settings are in server.json beside it
+    python -m tenthousand.server                    settings are in server.json beside it
+    python -m tenthousand.server people             who has an account
+    python -m tenthousand.server reset "Name"       a new password for someone who forgot theirs
+    python -m tenthousand.server remove "Name"      take an account away
 
 It speaks plain WebSocket on one port of this machine. A Cloudflare tunnel (or any
 other proxy) gives it a public name and the encryption. Everything a player sends is
@@ -8,14 +11,14 @@ checked here, and all dice are rolled here. No screens are needed to run it.
 """
 import asyncio
 import contextlib
-import hmac
+import itertools
 import json
 import logging
 import logging.handlers
 import secrets
 import sys
 import time
-from collections import defaultdict, deque
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 
@@ -23,8 +26,9 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 from . import VERSION
+from .accounts import Accounts, Refused, key_of, read_user
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_name, read_rules
+from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_rules
 from .rules import Rules
 
 MAX_PEOPLE, MAX_ROOMS = 60, 20
@@ -32,7 +36,8 @@ MAX_MESSAGE = 4_096
 AWAY = 45               # seconds before the computer plays for someone who lost their connection
 HOLD = 300              # seconds a lost player keeps their seat before a game starts
 EMPTY = 900             # seconds a game without anybody is kept, so that they can come back
-CHAT = 50               # lines kept while a room is open; never written down
+CHAT = 50               # lines kept in the lobby and in each room; never written down
+ASK_AGAIN = 10          # seconds before the same person can be invited again
 # Seconds to watch each move before the computer makes the next one.
 PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5}
 WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy ember fable fern flint "
@@ -48,41 +53,32 @@ def clean(text, limit):
 
 
 # ---- people ----------------------------------------------------------------------------
-class Door:
-    """Decides who may come in. For now everyone shares one code; accounts with a
-    password would replace admit() and leave the rest of the server as it is."""
-    TRIES, WINDOW = 8, 600
-
-    def __init__(self, code, clock=time.monotonic):
-        self.code, self.clock = code, clock
-        self.wrong = defaultdict(deque)         # address -> times of wrong codes
-
-    def admit(self, msg, address):
-        """Why this person may not come in, or None."""
-        now, wrong = self.clock(), self.wrong[address]
-        while wrong and now - wrong[0] > self.WINDOW:
-            wrong.popleft()
-        if len(wrong) >= self.TRIES:
-            return "Too many wrong codes. Try again in ten minutes."
-        given = clean(msg.get("code", ""), 100).lower().replace(" ", "-").encode()
-        if hmac.compare_digest(given, self.code.lower().encode()):
-            self.wrong.pop(address, None)
-            return None
-        wrong.append(now)
-        if len(self.wrong) > 10_000:
-            self.wrong.clear()
-        return "That family code is not right."
-
-
 class Person:
     """Someone connected."""
-    def __init__(self, name, body, pips, key):
+    def __init__(self, name, body, pips, key, device="", address=""):
         self.name, self.body, self.pips = name, body, pips
-        self.key = key                          # known only to their device; gets their seat back
+        self.key = key                          # their account; gets their seat back
+        self.device, self.address = device, address
+        self.here = True                        # False while their phone is in a pocket
         self.room = None
+        self.invites = {}                       # room -> who asked them
+        self.asked = {}                         # who they invited -> when
         self.out = asyncio.Queue(maxsize=400)
         self.lost = False
         self.bye = None                         # a last word before hanging up
+
+    @property
+    def playing(self):
+        return self.room is not None and self.room.match is not None and not self.room.match.over
+
+    @property
+    def state(self):
+        return "playing" if self.playing else "away" if not self.here else "waiting" if self.room else "lobby"
+
+    def hang_up(self, why, again=False):
+        self.lost, self.bye = True, {"t": "no", "why": why, "again": again}
+        with contextlib.suppress(asyncio.QueueFull):
+            self.out.put_nowait(None)           # wakes write()
 
     def send(self, **msg):
         try:
@@ -138,38 +134,42 @@ class Room:
 
     def add(self, name, body, pips, person=None):
         taken, base, k = {s.name for s in self.seats}, name, 2
-        while name in taken:
+        while name in taken:                    # only computers; people have names of their own
             name, k = f"{base[:10]} {k}", k + 1
         self.seats.append(Seat(name, body, pips, person))
 
     # -- coming and going --
+    def refuse(self, person):
+        """Why they cannot come in, or None."""
+        mine = next((s for s in self.seats if s.key == person.key), None)
+        if mine:
+            return "You are already in that game." if mine.person else None
+        if self.match:
+            return "That game has already started."
+        if len(self.seats) >= MAX_PLAYERS:
+            return "That game is full."
+        return None
+
     def enter(self, person):
-        """Why not, or None."""
+        """Only for someone refuse() has nothing against."""
+        person.room = self
         for i, s in enumerate(self.seats):
-            if s.key == person.key and s.person is None:        # back in their own seat
+            if s.key == person.key:             # back in their own seat
                 if s.cpu:
                     s.cpu = False
                     self.note(t="back", seat=i)     # before they are here: they get it with the rest
-                s.person, s.left, person.room = person, None, self
+                s.person, s.left = person, None
                 if self.match:
                     self.table("start", i, log=self.log)
                     self.tell(skip=person, t="away", seat=i, away=False)
                     self.tell(skip=person, t="owner", owner=self.owner)
                 else:
                     self.show()
-                self.greet(person)
-                return None
-        if any(s.key == person.key for s in self.seats):
-            return "You are already in that room."
-        if self.match:
-            return "That game has already started."
-        if len(self.seats) >= MAX_PLAYERS:
-            return "That room is full."
-        self.add(person.name, person.body, person.pips, person)
-        person.room = self
-        self.show()
+                break
+        else:
+            self.add(person.name, person.body, person.pips, person)
+            self.show()
         self.greet(person)
-        return None
 
     def greet(self, person):
         person.send(t="chats", lines=list(self.chat))
@@ -232,7 +232,7 @@ class Room:
                 gone = s.person
                 self.leave(gone)
                 s.key = secrets.token_hex(8)                    # and they cannot take the seat back
-                gone.send(t="out", why="You were removed from that room.")
+                gone.send(t="out", why="You were removed from that game.")
             elif not s.person and not self.match:
                 self.seats.pop(i)
                 self.show()
@@ -309,58 +309,120 @@ class Room:
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None):
-        self.door, self.clock, self.rng = Door(code, clock), clock, rng
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None):
+        self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
         self.people, self.rooms = set(), {}
+        self.chat = deque(maxlen=CHAT)          # the lobby's own
         self.next_room = 1
         self.shown = None
 
-    # -- the hall: everyone who is not in a room sees the list of rooms --
-    def hall(self, person=None):
-        for p in [person] if person else [p for p in self.people if p.room is None]:
-            p.send(t="hall", rooms=[{
+    # -- the lobby: always open, and everyone signed in sees who is there and what is on --
+    def refresh(self):
+        """Drop finished rooms, and tell everyone if anything about the lobby changed."""
+        for number in [n for n, r in self.rooms.items() if r.finished]:
+            del self.rooms[number]
+            log.info("game %s closed", number)
+        state = (sorted((p.name, p.state, p.body, p.pips) for p in self.people),
+                 [(r.id, [(s.name, s.key, s.person is None) for s in r.seats], r.match is None) for r in self.rooms.values()])
+        if state == self.shown:
+            return
+        self.shown = state
+        for p in self.people:
+            p.send(t="hall", people=state[0], rooms=[{
                 "room": r.id, "names": [s.name for s in r.seats],
                 "playing": r.match is not None,
                 "open": r.match is None and len(r.seats) < MAX_PLAYERS,
                 "mine": any(s.key == p.key and s.person is None for s in r.seats)} for r in self.rooms.values()])
 
-    def refresh(self):
-        """Drop finished rooms, and send the list out again if it changed."""
-        for number in [n for n, r in self.rooms.items() if r.finished]:
-            del self.rooms[number]
-            log.info("room %s closed", number)
-        state = [(r.id, [(s.name, s.person is None) for s in r.seats], r.match is None) for r in self.rooms.values()]
-        if state != self.shown:
-            self.shown = state
-            self.hall()
-
     def hear(self, person, msg):
-        if person.room:
-            if msg.get("t") == "leave":
-                person.room.leave(person)
-                self.hall(person)
-            else:
-                room = person.room
-                before = room.people
-                room.hear(person, msg)
-                for gone in before:
-                    if gone.room is None:
-                        self.hall(gone)
-        elif msg.get("t") == "create":
-            if len(self.rooms) >= MAX_ROOMS:
-                person.send(t="out", why="There are too many rooms already.")
-                return
-            rules = read_rules(msg["rules"]) if isinstance(msg.get("rules"), dict) else Rules()
-            room = self.rooms[self.next_room] = Room(self.next_room, rules, self.clock, self.rng)
-            self.next_room += 1
-            room.enter(person)
-            log.info("room %s opened by %s", room.id, person.name)
-        elif msg.get("t") == "join":
-            room = self.rooms.get(msg.get("room")) if type(msg.get("room")) is int else None
-            why = room.enter(person) if room else "That room has closed."
-            if why:
-                person.send(t="out", why=why)
+        kind, room = msg.get("t"), person.room
+        if kind == "leave":
+            if room:
+                room.leave(person)
+            person.send(t="left")
+        elif kind == "join":
+            self.join(person, msg.get("room"))
+        elif kind == "invite":
+            self.invite(person, msg)
+        elif kind == "decline":
+            self.decline(person, msg.get("room"))
+        elif kind == "look":
+            person.body, person.pips = read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)
+        elif kind == "here":
+            person.here = bool(msg.get("on"))
+        elif kind == "signout":
+            self.accounts.sign_out(person.key, person.device)
+        elif room:
+            room.hear(person, msg)
+        elif kind == "create":
+            self.open_room(person, msg)
+        elif kind == "chat":
+            text = clean(msg.get("text", ""), 200)
+            if text:
+                self.chat.append([person.name, text])
+                for p in self.people:
+                    p.send(t="says", line=[person.name, text])
         self.refresh()
+
+    def open_room(self, person, msg):
+        if len(self.rooms) >= MAX_ROOMS:
+            person.send(t="note", why="There are too many games already.")
+            return None
+        rules = read_rules(msg["rules"]) if isinstance(msg.get("rules"), dict) else Rules()
+        room = self.rooms[self.next_room] = Room(self.next_room, rules, self.clock, self.rng)
+        self.next_room += 1
+        room.enter(person)
+        log.info("game %s opened by %s", room.id, person.name)
+        return room
+
+    def join(self, person, number):
+        """From the lobby, or from a room where no game is going on."""
+        room, old = self.rooms.get(number) if type(number) is int else None, person.room
+        why = room.refuse(person) if room else "That game has closed."
+        if not why and person.playing:
+            why = "Leave the game you are in first."
+        if why:
+            person.send(t="note" if old else "out", why=why)
+            return
+        if old:
+            old.leave(person)
+        person.invites.pop(room.id, None)
+        room.enter(person)
+
+    def find(self, key):
+        return next((p for p in self.people if p.key == key), None)
+
+    def invite(self, person, msg):
+        """Ask someone who is online to come and play, opening a game for it if need be."""
+        name, room, now = read_user(msg.get("name")), person.room, self.clock()
+        guest = self.find(key_of(name)) if name else None
+        if guest is person:
+            return
+        if not guest:
+            why = f"{name or 'That player'} is not online any more."
+        elif guest.playing:
+            why = f"{guest.name} is in a game right now."
+        elif room and guest.room is room:
+            why = f"{guest.name} is already here."
+        elif room and room.match:
+            why = "This game has already started."
+        elif room and len(room.seats) >= MAX_PLAYERS:
+            why = "This game is full."
+        elif now - person.asked.get(guest.key, float("-inf")) < ASK_AGAIN:
+            why = f"You have just asked {guest.name}."
+        else:
+            room = room or self.open_room(person, msg)
+            if not room:
+                return
+            person.asked[guest.key], guest.invites[room.id] = now, person.key
+            guest.send(t="invite", room=room.id, by=person.name, names=[s.name for s in room.seats])
+            why = f"{guest.name} has been invited."
+        person.send(t="note", why=why)
+
+    def decline(self, person, number):
+        host = self.find(person.invites.pop(number, None)) if type(number) is int else None
+        if host and host.room and host.room.id == number:
+            host.send(t="note", why=f"{person.name} cannot play right now.")
 
     def part(self, person):
         self.people.discard(person)
@@ -369,43 +431,60 @@ class Server:
         self.refresh()
 
     # -- connections --
-    def welcome(self, msg, address):
-        """(person, None) or (None, why not)"""
+    async def welcome(self, msg, address):
+        """The person who is now here, or Refused."""
         if not isinstance(msg, dict) or msg.get("t") != "hello":
-            return None, "That was not a 10,000 game."
+            raise Refused("That was not a 10,000 game.")
         if msg.get("p") != PROTOCOL:
             old = type(msg.get("p")) is int and msg["p"] < PROTOCOL
-            return None, ("Your game is too old for this server. Please update it." if old
+            raise Refused("Your game is too old for this server. Please update it." if old
                           else "This server needs to be updated first.")
-        why = self.door.admit(msg, address)
-        if why:
-            log.warning("turned away %s: %s", address, why)
-            return None, why
-        if len(self.people) >= MAX_PEOPLE:
-            return None, "The server is full."
-        key = msg.get("key")
-        if not isinstance(key, str) or not 16 <= len(key) <= 64:
-            return None, "That was not a 10,000 game."
-        for old in [p for p in self.people if p.key == key]:    # the same device again: the old line is dead
-            old.lost, old.bye = True, "You are playing from another window or device now."
-            old.send()                                          # wakes write()
+        key, device, token = await self.accounts.admit(msg, address)
+        old = self.find(key)
+        if old:                                 # the same device again, or they moved to another one
+            old.hang_up("You are playing on another device or in another window now.")
             self.part(old)
-        person = Person(read_name(msg.get("name")), read_color(msg.get("body"), IVORY),
-                        read_color(msg.get("pips"), PIP), key)
+        if len(self.people) >= MAX_PEOPLE:
+            raise Refused("The server is full.")
+        name = self.accounts.people[key]["name"]
+        person = Person(name, read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP), key, device, address)
         self.people.add(person)
-        person.send(t="welcome", v=VERSION)
-        self.hall(person)
-        return person, None
+        person.send(t="welcome", v=VERSION, name=name, token=token)
+        person.send(t="said", lines=list(self.chat))
+        self.shown = None
+        self.refresh()
+        return person
+
+    async def new_password(self, person, msg):
+        try:
+            await self.accounts.change(person.key, person.device, msg.get("old"), msg.get("new"), person.address)
+            person.send(t="changed", ok=True, why="Your password is changed. Your other devices have to sign in again.")
+        except Refused as e:
+            person.send(t="changed", ok=False, why=e.why)
+
+    def check_accounts(self):
+        """Take in what "reset" and "remove" did to accounts.json."""
+        try:
+            changed = self.accounts.look()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.error("accounts.json is not usable, so it was not read again: %s", e)
+            self.accounts.seen = self.accounts.stamp()
+            return
+        for person in [p for p in self.people if changed and not self.accounts.signed_in(p.key, p.device)]:
+            person.hang_up("Please sign in again.", again=True)
+            self.part(person)
 
     async def talk(self, ws):
         address = ws.request.headers.get("CF-Connecting-IP") or str((ws.remote_address or ["?"])[0])
         person = writer = None
         try:
             msg = json.loads(await asyncio.wait_for(ws.recv(), 10))
-            person, why = self.welcome(msg, address)
-            if why:
-                await asyncio.sleep(1)                          # makes guessing codes slow
-                await ws.send(json.dumps({"t": "no", "why": why}))
+            try:
+                person = await self.welcome(msg, address)
+            except Refused as e:
+                log.warning("turned away %s: %s", address, e.why)
+                await asyncio.sleep(.5)
+                await ws.send(json.dumps({"t": "no", "why": e.why, "again": e.again}))
                 return
             log.info("%s connected", person.name)
             writer = asyncio.create_task(self.write(ws, person))
@@ -418,7 +497,12 @@ class Server:
                 msg = json.loads(text)
                 if not isinstance(msg, dict):
                     break
-                self.hear(person, msg)
+                if msg.get("t") == "password":
+                    await self.new_password(person, msg)
+                else:
+                    self.hear(person, msg)
+        except Refused as e:
+            log.warning("%s: %s", address, e.why)
         except (ConnectionClosed, TimeoutError):
             pass
         except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError):
@@ -441,22 +525,23 @@ class Server:
                 if not person.lost:
                     await ws.send(json.dumps(msg, separators=(",", ":")))
             if person.bye:
-                await ws.send(json.dumps({"t": "no", "why": person.bye}))
+                await ws.send(json.dumps(person.bye))
         await ws.close()
 
     async def clock_work(self):
-        while True:
+        for beat in itertools.count():
             await asyncio.sleep(.1)
+            if beat % 10 == 0:
+                self.check_accounts()
             for room in list(self.rooms.values()):
                 try:
                     room.tick()
                 except Exception:               # one broken room must not stop the others
-                    log.exception("room %s", room.id)
+                    log.exception("game %s", room.id)
                     self.rooms.pop(room.id, None)
                     for person in room.people:
                         person.room = None
-                        person.send(t="out", why="Something went wrong in that room, so it was closed.")
-                        self.hall(person)
+                        person.send(t="out", why="Something went wrong in that game, so it was closed.")
             self.refresh()
 
     @contextlib.asynccontextmanager
@@ -489,14 +574,41 @@ def settings(path):
     return port, listen, code.replace(" ", "-")
 
 
-async def forever(port, listen, code):
-    async with Server(code).run(listen, port):
+async def forever(port, listen, code, accounts):
+    async with Server(code, accounts=accounts).run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)
         await asyncio.Event().wait()
 
 
+def look_after(args, path):
+    """The commands about accounts. The server may be running: it notices."""
+    accounts, what, name = Accounts("", path), args[0], " ".join(args[1:])
+    if what == "people" and not name:
+        for who in sorted(accounts.people.values(), key=lambda who: key_of(who["name"])):
+            print(f"{who['name']:14}signed in on {len(who['devices'])} device{'s' * (len(who['devices']) != 1)}")
+        print(f"{len(accounts.people)} account{'s' * (len(accounts.people) != 1)}")
+        return 0
+    if what not in ("reset", "remove") or not name:
+        print('Commands: people, reset "Name", remove "Name". Without one, the server starts.')
+        return 2
+    if key_of(name) not in accounts.people:
+        print(f"Nobody here is called {name}.")
+        return 1
+    if what == "reset":
+        print(f"The new password for {name} is {accounts.reset(name)}\nThey can change it in the game, under Account.")
+    else:
+        accounts.remove(name)
+        print(f"{name} no longer has an account.")
+    return 0
+
+
 def main():
     home = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
+    if len(sys.argv) > 1:
+        try:
+            sys.exit(look_after(sys.argv[1:], home / "accounts.json"))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            sys.exit(f"accounts.json is not usable: {e}")
     handlers = [logging.handlers.RotatingFileHandler(home / "server.log", maxBytes=500_000, backupCount=2, encoding="utf-8")]
     if sys.stderr:
         handlers.append(logging.StreamHandler())
@@ -508,9 +620,12 @@ def main():
         log.error("server.json is not usable: %s", e)
         sys.exit(1)
     if sys.stdout:
-        print(f"Family code: {code}")
+        print(f"Family code, for making an account: {code}")
     try:
-        asyncio.run(forever(port, listen, code))
+        asyncio.run(forever(port, listen, code, home / "accounts.json"))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        log.error("accounts.json is not usable: %s", e)
+        sys.exit(1)
     except OSError as e:
         log.error("Could not listen on port %s. Is something else using it? (%s)", port, e)
         sys.exit(1)
