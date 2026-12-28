@@ -440,7 +440,7 @@ class Server:
     @contextlib.asynccontextmanager
     async def run(self, listen, port):
         def page(connection, request):
-            if request.path == "/health":
+            if "websocket" not in request.headers.get("Upgrade", "").lower():       # a browser, not the game
                 return connection.respond(200, f"10,000 server {VERSION}\n")
 
         work = asyncio.create_task(self.clock_work())

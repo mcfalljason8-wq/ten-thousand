@@ -253,8 +253,9 @@ def test_over_the_wire(monkeypatch):
     async def run():
         server = S.Server(CODE)
         async with server.run("127.0.0.1", 0) as port:
-            page = await asyncio.to_thread(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/health").read())
-            assert b"10,000 server" in page
+            for path in ("", "health", "health/?x=1"):
+                page = await asyncio.to_thread(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/{path}").read())
+                assert b"10,000 server" in page
             wrong = await hello(port, code="nope")
             assert "not right" in (await hear(wrong, "no"))["why"]
             a = await hello(port, name="Ann")
