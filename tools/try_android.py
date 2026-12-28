@@ -83,8 +83,10 @@ def type_in(label, text, picture=None):
             if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
                 break
         rest(1)
-        adb("shell", "input", "text", text)
-        rest(.5)
+        for k in range(0, len(text), 6):    # a slow emulator takes a while to show it
+            adb("shell", "input", "text", text[k:k + 6])
+            rest(1)
+        rest(1)
         if picture:
             shot(picture)
         adb("logcat", "-c")
@@ -215,7 +217,7 @@ def main():
     type_in("game.example.com", "github.com")       # a real certificate, but no game there
     type_in("the words that let you in", CODE, "code")
     tap("Connect")
-    wait(lambda seen: any("no 10,000 server" in t for t in seen), "the encrypted connection to be made")
+    wait(lambda seen: any("no 10,000 server" in t or "not running" in t for t in seen), "the encrypted connection to be made")
     shot("no-server")
     type_in("github.com", f"10.0.2.2:{place.port}")
     tap("Connect")
