@@ -264,8 +264,12 @@ class RummySetup(RummyOptions):
         self.draw_options()
         if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             app.settings.save()
-            app.go_setup()
-        elif ui.button((230, 722, 130, 50), "Rules", size=18):
+            app.go_home()
+        elif ui.button((230, 722, 180, 50), app.online_label, size=18):
+            app.settings.game = "rummy"
+            app.settings.save()
+            app.go_lobby()
+        elif ui.button((422, 722, 130, 50), "Rules", size=18):
             app.overlay = "scoring"
         elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()

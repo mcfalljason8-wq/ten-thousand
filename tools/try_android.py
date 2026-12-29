@@ -218,7 +218,8 @@ def update_itself(apk):
     assert "Zoe" in adb("exec-out", "run-as", APP, "cat", "files/TenThousand/settings.json"), "players were lost"
     adb("shell", "am", "force-stop", APP)
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
-    wait(lambda seen: "Zoe" in seen, "the first screen after the update", 60)
+    tap("10,000", 60)
+    wait(lambda seen: "Zoe" in seen, "the players after the update", 60)
     print("updated to", installed(), flush=True)
 
 
@@ -229,7 +230,10 @@ def main():
     adb("logcat", "-c")
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     adb("shell", "run-as", APP, "sh", "-c", "'mkdir -p files; touch files/watch'")
-    wait(lambda seen: "Start game" in seen, "the first screen", 90)
+    wait(lambda seen: "Pick a game" in seen, "the first screen", 90)
+    shot("home")
+    tap("10,000")
+    wait(lambda seen: "Start game" in seen, "the setup of 10,000")
     shot("setup")
     rest(5)                             # let a slow emulator settle
     type_in("Player 1", "Zoe", "typing")
@@ -255,6 +259,7 @@ def main():
     tap("End game, change setup")
 
     print("rummy alone", flush=True)
+    tap("Back")
     tap("Rummy")
     shot("rummy-setup")
     tap("Medium")

@@ -85,12 +85,13 @@ def test_asks_first_then_updates(app, github, installed):
 
 
 def test_not_now_asks_no_more_but_leaves_a_button(app, github, installed):
+    app.go_home()
     app.updater.check().join(8)
     step(app)
     step(app, click=NOT_NOW)
     step(app, 5)
     assert app.overlay is None and app.updater.job is None
-    step(app, click=(690, 746))
+    step(app, click=(500, 750))
     assert app.overlay == "update"
     step(app, keys=[pygame.K_ESCAPE])
     assert app.overlay is None and app.running and not installed
@@ -121,6 +122,7 @@ def test_damaged_download_is_not_installed(app, github, installed, body):
 
 
 def test_cancel_and_failed_install(app, github, monkeypatch):
+    app.go_home()
     app.updater.check().join(8)
     step(app)
     github["/files/x.exe"] = None
@@ -130,7 +132,7 @@ def test_cancel_and_failed_install(app, github, monkeypatch):
     assert app.overlay is None and app.updater.job is None
     github["/files/x.exe"] = EXE
     monkeypatch.setattr(update, "install", lambda data: "Could not write.")
-    step(app, click=(690, 746))
+    step(app, click=(500, 750))
     step(app, click=NOW)
     until(app, lambda: app.updater.problem)
     step(app, 3)

@@ -16,7 +16,7 @@ import pygame
 from . import VERSION, dice3d, update
 from . import app as A
 from . import rummy as R
-from . import rummy_ai, rummy_table
+from . import home, rummy_ai, rummy_table
 from .app import BUSTS, SWATCHES, contrast, scoring_lines
 from .lobby import STATES, Lobby
 from .net import GAMES, MAX_PLAYERS, in_the_open
@@ -510,6 +510,65 @@ class FreeRoll(Upright, A.FreeRoll):
 
 
 # ---- setup -----------------------------------------------------------------------------
+class Home(home.Home):
+    def tiles(self):
+        n, gap, top = len(home.CHOICES), 20, 142
+        h = min(480, (self.ui.H - 330 - top - gap * (n - 1)) / n)
+        for i, choice in enumerate(home.CHOICES):
+            yield choice, (20, top + i * (h + gap), 680, h)
+
+    def draw(self):
+        ui, app, cfg = self.ui, self.app, self.app.settings
+        ui.wood()
+        ui.text("Pick a game", 34, 76, "display", 76)
+        release = app.updater.release
+        if release:
+            if ui.button((450, 36, 250, 76), f"Update to {release[0]}", size=26):
+                app.overlay = "update"
+        else:
+            ui.text(f"v{VERSION}", 686, 80, "ui", 24, SOFT, "midright")
+        for choice, r in self.tiles():
+            x, y, w, h = r
+            ui.tray(r)
+            if ui.held and ui.over(r):
+                ui.box((x + 10, y + 10, w - 20, h - 20), BRASS, 18, alpha=36)
+            picture = getattr(self, "draw_" + choice.key)
+            if h >= 270:                        # above the name, or beside it when there is less room
+                picture(x + w / 2, y + h * .39, min(h * .38, 150))
+                ui.text(choice.name, x + w / 2, y + h * .72, "display", 60, anchor="center")
+                ui.text(choice.line, x + w / 2, y + h * .72 + 54, "ui", 27, SOFT, "center")
+            else:
+                picture(x + 150, y + h / 2, min(h * .5, 110))
+                ui.text(choice.name, x + 290, y + h / 2 - 20, "display", 50)
+                ui.text(ui.fit(choice.line, "ui", 24, w - 320), x + 292, y + h / 2 + 30, "ui", 24, SOFT)
+            if ui.clicked(r):
+                ui.on_tap()
+                self.open(choice)
+                return
+        y = ui.H - 312
+        ui.paper((20, y, 680, 186))
+        ui.text(ui.fit(self.status, "ui", 27, 620), 50, y + 46, "ui", 27, INK)
+        if ui.button((50, y + 80, 620, 86), "Play online", True, True, 36):
+            cfg.save()
+            app.go_lobby()
+        elif ui.button((20, ui.H - 104, 680, 80), f"Sound: {'on' if cfg.sound else 'off'}", size=28):
+            cfg.sound = not cfg.sound
+            cfg.save()
+
+    def draw_dice(self, x, y, size):
+        _, _, body, pips = self.app.settings.me
+        side = size * .62
+        for r, at in home.die_faces():
+            cx, cy = x + at * size * .92, y + abs(at) * size * .08
+            self.ui.shadow(cx + side * .06, cy + side * .12, side, 1)
+            self.ui.die(cx, cy, side, r, body, pips)
+
+    def draw_rummy(self, x, y, size):
+        w = size * .72
+        for k, card in enumerate(home.FAN):
+            self.ui.card(x + (k - 2) * size * .36 - w / 2, y + (k - 2) ** 2 * size * .03 - w * .7, w, card + 13)
+
+
 class Setup(A.Setup):
     tab = "players"
 
@@ -529,17 +588,15 @@ class Setup(A.Setup):
                 self.tab = tab
                 return
         self.draw_players(ui, cfg) if self.tab == "players" else self.draw_rules(ui, cfg)
-        release = app.updater.release
-        if release and ui.button((430, 40, 260, 72), f"Update to {release[0]}", size=26):
-            app.overlay = "update"
         y = ui.H - 226
-        if ui.button((20, y, 150, 84), "Rummy", size=27):
+        if ui.button((20, y, 150, 84), "Back", key=BACK, size=27):
             cfg.save()
-            app.go_rummy()
+            app.go_home()
         elif ui.button((182, y, 150, 84), "Free roll", size=27):
             cfg.save()
             app.scene = FreeRoll(app)
-        elif ui.button((344, y, 194, 84), self.online_label, size=27):
+        elif ui.button((344, y, 194, 84), app.online_label, size=27):
+            cfg.game = "dice"
             cfg.save()
             app.go_lobby()
         elif ui.button((550, y, 150, 84), "Records", size=27):
@@ -706,10 +763,14 @@ class RummySetup(RummyOptions, rummy_table.RummySetup):
             ui.text("you, and you deal first" if i == 0 else "computer", 670, y, "ui", 25, FADED, "midright")
             ui.line(44, y + pitch / 2 - 2, 676, y + pitch / 2 - 2, PAPER_LINE, 2)
         self.draw_options(page + 22)
-        if ui.button((20, ui.H - 122, 300, 96), "Back", key=BACK, size=32):
+        if ui.button((20, ui.H - 122, 150, 96), "Back", key=BACK, size=30):
             app.settings.save()
-            app.go_setup()
-        elif ui.button((336, ui.H - 122, 364, 96), "Start game", True, True, 38):
+            app.go_home()
+        elif ui.button((182, ui.H - 122, 206, 96), app.online_label, size=28):
+            app.settings.game = "rummy"
+            app.settings.save()
+            app.go_lobby()
+        elif ui.button((400, ui.H - 122, 300, 96), "Start game", True, True, 36):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
 
@@ -1155,7 +1216,7 @@ class OnlineLobby(RummyOptions, Lobby):
         else:
             ui.tray((20, 494, 680, 190))
             ui.text("House rules", 50, 552, "display", 40)
-            ui.text("On, as you set them on the first screen." if cfg.rules.house else "Off. The first screen can turn them on.",
+            ui.text("On, as you set them under 10,000." if cfg.rules.house else "Off. You can turn them on under 10,000.",
                     50, 612, "ui", 28, PALE)
         if ui.button((20, ui.H - 122, 300, 96), "Back", key=BACK, size=32):
             self.view, self.guest = "", None
@@ -1285,8 +1346,11 @@ class Phone(A.App):
         self.updater = update.Updater()
         self.back, self.sure = None, False
         self.overlay, self.running = None, True
-        self.scene, self.asleep = Setup(self), False
+        self.scene, self.asleep = Home(self), False
         self.go_online()
+
+    def go_home(self):
+        self.overlay, self.scene = None, Home(self)
 
     def go_setup(self):
         self.overlay, self.scene = None, Setup(self)

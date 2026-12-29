@@ -14,7 +14,9 @@ from tenthousand.rules import Rules
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     random.seed(1)
-    return A.App((320, 200))
+    a = A.App((320, 200))
+    a.go_setup()
+    return a
 
 
 def step(app, n=1, click=None, keys=(), typed="", dt=.05):
@@ -223,7 +225,7 @@ def test_computers_do_not_set_records(app):
 
 def test_clearing_records_takes_two_clicks(app):
     app.records.offer("win", 10_000, "A")
-    step(app, click=(138, 747))
+    step(app, click=(660, 747))
     assert app.overlay == "records"
     step(app, click=(390, 680))
     assert app.records.best

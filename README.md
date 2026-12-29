@@ -44,7 +44,7 @@ that. The game then stays signed in on that device and does not keep the passwor
 
 The lobby is always open. It shows who is online, which games there are, and a chat. **Invite** asks someone to play and
 starts a game for the two of you; **New game** starts one that anybody can join. Either can be 10,000 or Rummy. You are online whenever the game is
-running, so an invitation also reaches you on the first screen or while you play alone, but not when the game is closed or
+running, so an invitation also reaches you on the home screen or while you play alone, but not when the game is closed or
 a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice and
 deals the cards.
 
@@ -88,7 +88,7 @@ turned away, and connection times.
 | `tenthousand/ai.py` | Computer player |
 | `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
-| `tenthousand/ui.py`, `app.py` | Screens |
+| `tenthousand/ui.py`, `app.py`, `home.py` | Screens; the home screen with every game on it |
 | `tenthousand/mobile.py`, `android/` | The Android version |
 | `tools/make_assets.py` | Regenerates sounds, textures and icon |
 

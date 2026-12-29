@@ -1,4 +1,4 @@
-"""The window: setup screen, table, score pad."""
+"""The window: the setup screen of 10,000, its table, score pad."""
 import colorsys
 import contextlib
 import ctypes
@@ -15,6 +15,7 @@ import pygame
 
 from . import VERSION, ai, dice3d, net, update
 from .game import BUST, CHOOSE, OVER, Game, Player
+from .home import Home
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, Records, beats
@@ -1115,13 +1116,6 @@ class Setup:
 
     wire = None
 
-    @property
-    def online_label(self):
-        """Says how many others are there."""
-        line = self.app.line
-        n = len(line.people) if line and line.on else 0
-        return f"Play online ({n})" if n else "Play online"
-
     def update(self, dt):
         self.blink += dt
 
@@ -1133,10 +1127,12 @@ class Setup:
                 62, 128, "ui", 19, SOFT)
         self.draw_players(ui, cfg)
         self.draw_rules(ui, cfg)
-        if ui.button((58, 722, 160, 50), "Records", size=18):
-            self.focus = None
-            self.app.show_records()
-        if ui.button((230, 722, 180, 50), self.online_label, size=18):
+        if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
+            cfg.save()
+            self.app.go_home()
+            return
+        if ui.button((230, 722, 180, 50), self.app.online_label, size=18):
+            cfg.game = "dice"
             cfg.save()
             self.app.go_lobby()
             return
@@ -1144,14 +1140,9 @@ class Setup:
             cfg.save()
             self.app.scene = FreeRoll(self.app)
             return
-        release = self.app.updater.release
-        if release and ui.button((584, 722, 210, 50), f"Update to {release[0]}", size=18):
+        if ui.button((584, 722, 150, 50), "Records", size=18):
             self.focus = None
-            self.app.overlay = "update"
-        if ui.button((806, 722, 164, 50), "Rummy", size=18):
-            cfg.save()
-            self.app.go_rummy()
-            return
+            self.app.show_records()
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
             self.app.scene = Table(self.app)
@@ -1353,10 +1344,13 @@ class App:
         self._backdrops = {}
         self.overlay = None
         self.running = True
-        self.scene = Setup(self)
+        self.scene = Home(self)
         self.go_online()
 
     # -- changing screens ------------------------------------------------------------
+    def go_home(self):
+        self.overlay, self.scene = None, Home(self)
+
     def go_setup(self):
         self.overlay, self.scene = None, Setup(self)
 
@@ -1372,6 +1366,12 @@ class App:
 
     # -- being online, on whatever screen ----------------------------------------------
     line = None                         # to the server, from signing in until the game is closed
+
+    @property
+    def online_label(self):
+        """Says how many others are there."""
+        n = len(self.line.people) if self.line and self.line.on else 0
+        return f"Play online ({n})" if n else "Play online"
 
     def go_online(self, password="", code=None):
         """With a password to sign in, with the code as well to make an account, and
@@ -1472,6 +1472,10 @@ class App:
             for i in range(6):
                 ui.box((RAIL[0] + 28 + 100 * i, RAIL[1] + 12, 54, 54), (19, 66, 63), 10)
             self.paper(PAD)
+        elif kind == "home":
+            for _, (x, y, w, h) in self.scene.tiles():
+                self.tray((x, y, w, h), (x + 14, y + 14, w - 28, h - 28))
+            self.paper((58, 600, 1164, 104))
         else:
             self.paper((58, 170, 542, 530))
             self.tray((632, 162, 590, 540), (650, 180, 554, 504))
@@ -1789,9 +1793,9 @@ class App:
         if self.overlay and scene is self.scene:
             ui.mouse, ui.click, ui.keys = saved if self.overlay == before else ((-1, -1), None, [])
             self.draw_overlay(dt)
-        # Ask once, on the first screen, and never in the middle of something.
+        # Ask once, before a game, and never in the middle of something.
         if (self.updater.release and not self.updater.asked and not self.overlay
-                and isinstance(self.scene, Setup)):
+                and isinstance(self.scene, (Home, Setup))):
             self.updater.asked = True
             self.scene.focus = None
             self.overlay = "update"

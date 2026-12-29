@@ -66,7 +66,7 @@ def my_move(app):
 @pytest.mark.parametrize("computers", [1, 3, 5])
 def test_whole_game_by_mouse(app, computers):
     app.settings.players[0][0] = "Ann"
-    tick(app, click=(880, 746))
+    tick(app, click=(900, 350))
     assert isinstance(app.scene, T.RummySetup)
     app.settings.rummy.update(computers=computers, target=150)
     tick(app, click=(1100, 746))
@@ -247,7 +247,7 @@ def test_sudden_death_without_me_and_without_the_rule(app):
 
 
 def test_menu_rules_and_settings(app):
-    tick(app, click=(880, 746))
+    tick(app, click=(900, 350))
     tick(app, click=(740, 295))
     tick(app, typed="7x5")
     tick(app, keys=[pygame.K_RETURN])
@@ -260,7 +260,7 @@ def test_menu_rules_and_settings(app):
     tick(app, click=(1100, 535))
     tick(app, click=(1150, 632))
     tick(app, keys=[pygame.K_ESCAPE])
-    assert isinstance(app.scene, A.Setup) and A.Settings().rummy == {"target": 75, "computers": 4, "level": "hard", "sudden": True}
+    assert isinstance(app.scene, A.Home) and A.Settings().rummy == {"target": 75, "computers": 4, "level": "hard", "sudden": True}
     app.scene = T.RummyTable(app, ["Ann", "Bo"], 500)
     t = app.scene
     tick(app, keys=[pygame.K_ESCAPE])

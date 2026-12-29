@@ -91,7 +91,7 @@ class Lobby(RummyOptions):
 
     def back(self):
         """To the first screen, still online."""
-        self.app.go_setup()
+        self.app.go_home()
 
     @property
     def chosen(self):
@@ -259,7 +259,7 @@ class Lobby(RummyOptions):
         else:
             ui.text("House rules", 680, 214, "display", 26)
             ui.line(680, 246, 1180, 246, RULE, 2)
-            ui.text("On, as you set them on the first screen." if cfg.rules.house else "Off. You can turn them on on the first screen.",
+            ui.text("On, as you set them under 10,000." if cfg.rules.house else "Off. You can turn them on under 10,000, on the home screen.",
                     680, 280, "ui", 18, PALE)
         if ui.button((982, 716, 240, 60), "Invite and open" if self.guest else "Open game", self.wire.on and self.typed is None, True, 21):
             self.new_game()

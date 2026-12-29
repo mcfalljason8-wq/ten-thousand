@@ -188,7 +188,7 @@ def test_through_the_buttons(world, place):
     a, b = world(), world()
     for app, name in ((a, "Ann"), (b, "Bo")):
         app.settings.players[0][0] = name
-        tick(app, click=(320, 746))
+        tick(app, click=(1070, 650))
         assert app.scene.where == "door" and app.scene.new and app.settings.user == name
         tick(app, click=(300, 400))
         for text in ("secret " + name, CODE.replace("-", " ").upper(), f"127.0.0.1:{place.port}"):
@@ -243,7 +243,7 @@ def test_invited_while_playing_alone(world, place):
         enter(app, place, name)
         until(lambda: app.scene.where == "hall", a, app)
         app.scene.back()
-    until(lambda: a.scene.online_label == "Play online (1)", a, b)
+    until(lambda: a.online_label == "Play online (1)", a, b)
     b.go_table()
     alone = b.scene
     a.go_lobby()
@@ -463,7 +463,7 @@ def test_no_connection_when_the_game_starts(world, place):
     app.go_setup()
     app.go_online()
     until(lambda: app.line.trouble, app, seconds=15)
-    assert not app.line.ended and app.scene.online_label == "Play online"
+    assert not app.line.ended and app.online_label == "Play online"
     app.go_lobby()
     assert app.scene.where == "hall" and "Trying again" in app.scene.message
     tick(app)

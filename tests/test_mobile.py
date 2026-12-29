@@ -55,7 +55,9 @@ class Touch:
 def touch(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     random.seed(3)
-    return Touch()
+    t = Touch()
+    t.phone.go_setup()
+    return t
 
 
 @pytest.mark.parametrize("size,seats,house", [((1080, 2340), 2, False), ((720, 1280), 6, True), ((1600, 2000), 3, True)])
@@ -123,13 +125,14 @@ def test_rummy_by_touch(touch, size, computers):
     touch.size = size
     phone = touch.phone
     phone.settings.rummy.update(target=150, computers=computers)
+    touch.go(1, "back")
     touch.tap("Rummy")
     touch.tap("Hard")
     touch.tap("Start game")
     t = phone.scene
     assert isinstance(t, M.RummyTable) and len(t.game.names) == computers + 1 and t.level is AI.HARD
     t.game.rng = t.rng = random.Random(computers)
-    for _ in range(9000):
+    for _ in range(30_000):
         if t.mode == "over":
             touch.go()
             if t.game.winners:
@@ -156,7 +159,7 @@ def test_rummy_by_touch(touch, size, computers):
         touch.go(1, "text 7x5")
         assert phone.settings.rummy["target"] == 75
     touch.go(1, "back")
-    assert isinstance(phone.scene, M.Setup)
+    assert isinstance(phone.scene, M.Home)
 
 
 @pytest.mark.parametrize("phone_runs", [True, False])
@@ -244,6 +247,8 @@ def test_setup_by_touch(touch):
     assert phone.overlay is None
     assert A.Settings().players[0][2] == (0, 0, 255)
     touch.go(1, "back")
+    assert isinstance(phone.scene, M.Home) and "leave" not in platform.log
+    touch.go(1, "back")
     assert "leave" in platform.log
 
 
@@ -266,6 +271,10 @@ def test_every_screen_stays_on_the_page(touch):
             left = x - w * anchor / 2
             assert left > -1 and left + w < touch.size[0] + 1 and 60 <= y <= touch.size[1] - 40, a[6]
     for touch.size in ((1080, 2340), (720, 1280), (1080, 1920), (1600, 2000)):
+        phone.go_home()
+        for phone.line in (None, Wire()):
+            check()
+        phone.line = None
         phone.go_setup()
         for tab in ("players", "rules"):
             phone.scene.tab = tab
@@ -445,7 +454,7 @@ def test_going_online_by_touch(touch, place):
     touch.go(1, "back")
     wait("New game")
     touch.go(1, "back")
-    assert isinstance(phone.scene, M.Setup) and phone.line.on
+    assert isinstance(phone.scene, M.Home) and phone.line.on
     phone.pause()
     [me] = place.server.people
     end = N.time.monotonic() + 5
