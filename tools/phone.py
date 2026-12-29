@@ -31,7 +31,7 @@ def color(text):
 class Platform:
     def __init__(self):
         self.fonts, self.log = {}, []
-        self.asked = None
+        self.asked, self.skins = None, {}
         self.s, self.cards = 1, Art(self)       # which wants to know a scale and fonts
 
     def font(self, name, size):
@@ -42,6 +42,10 @@ class Platform:
 
     def width(self, text, font):
         return self.font(font, 100).size(text)[0]
+
+    def skin(self, name, path):
+        self.skins[name] = pygame.image.load(path)
+        return True
 
     def play(self, name, volume):
         self.log.append(name)
@@ -107,7 +111,8 @@ class Platform:
             elif kind == "D":
                 x, y, side = map(float, a[:3])
                 m = [float(v) for v in a[3:12]]
-                img = dice3d.render((m[:3], m[3:6], m[6:]), side, body=color(a[12])[:3], pips=color(a[13])[:3])
+                img = dice3d.render((m[:3], m[3:6], m[6:]), side, body=color(a[12])[:3], pips=color(a[13])[:3],
+                                    skin=self.skins[a[15]] if a[15] else None)
                 if a[14] == "1":
                     img.fill((150, 158, 160, 255), special_flags=pygame.BLEND_RGBA_MULT)
                 screen.blit(img, img.get_rect(center=(x, y)))

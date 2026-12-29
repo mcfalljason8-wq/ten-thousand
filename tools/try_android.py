@@ -121,8 +121,8 @@ def play(seconds, stop=lambda: False):
             if shots == 1:
                 shot("choosing")
             tap(bank, 3)
-        elif "Roll for first" in live:
-            tap("Roll for first", 3)
+        elif "Roll your die" in live:
+            tap("Roll your die", 3)
             if shots == 0:
                 adb("shell", "sleep", ".3")
         elif roll and "Tap the dice to keep" not in seen:
@@ -133,6 +133,16 @@ def play(seconds, stop=lambda: False):
             rest(.4)
         else:
             rest(.2)
+
+
+def shake():
+    """Move the emulated phone to and fro, as the game's own sensor code will feel it."""
+    adb("logcat", "-c")
+    for k in range(14):
+        adb("emu", "sensor", "set", "acceleration", f"{24 if k % 2 else -24}:9.8:0")
+        rest(.04)
+    adb("emu", "sensor", "set", "acceleration", "0:9.8:0")
+    return adb("logcat", "-d", "-s", "TenThousand").count("event shake")
 
 
 def play_rummy(seconds, stop=lambda: False):
@@ -243,7 +253,7 @@ def main():
     shot("rules")
     tap("Players")
     tap("Start game")
-    tap("Roll for first")
+    tap("Roll your die")
     for k in range(3):
         shot(f"rolling{k}")
     play(45)
@@ -254,6 +264,10 @@ def main():
     tap("Back")
     tap("End game, change setup")
     tap("Free roll")
+    wait(lambda seen: "Shake the phone, or tap Roll" in seen, "the free roll")
+    print("jolts felt:", shake(), flush=True)
+    shot("shaken")
+    wait(lambda seen: "Shake the phone, or tap Roll" not in seen, "the dice thrown by shaking", 10)
     play(15)
     shot("free")
     adb("shell", "input", "keyevent", "4")

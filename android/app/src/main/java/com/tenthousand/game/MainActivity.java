@@ -8,6 +8,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.os.Build;
@@ -95,11 +99,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         view.run(true);
+        SensorManager sensors = getSystemService(SensorManager.class);
+        Sensor motion = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (motion != null) sensors.registerListener(shaking, motion, SensorManager.SENSOR_DELAY_GAME);
     }
 
     @Override
     protected void onPause() {
         view.run(false);
+        getSystemService(SensorManager.class).unregisterListener(shaking);
         if (phone != null) phone.callAttr("pause");
         super.onPause();
     }
@@ -118,10 +126,45 @@ public class MainActivity extends Activity {
         view.event("back");
     }
 
+    /** Tells the game about every jolt while the phone is being shaken: each time it is pushed
+     *  hard one way after it was at rest or pushed the other way. */
+    private final SensorEventListener shaking = new SensorEventListener() {
+        private static final float HARD = 9, SOFT = 5;
+        private final float[] still = new float[3], push = new float[3], before = new float[3];
+        private boolean started, calm = true;
+
+        @Override
+        public void onSensorChanged(SensorEvent e) {
+            float size = 0, turn = 0;
+            for (int i = 0; i < 3; i++) {
+                still[i] = started ? still[i] * .9f + e.values[i] * .1f : e.values[i];      // mostly gravity
+                push[i] = e.values[i] - still[i];
+                size += push[i] * push[i];
+                turn += push[i] * before[i];
+            }
+            started = true;
+            size = (float) Math.sqrt(size);
+            if (size < SOFT) calm = true;
+            if (size < HARD || !calm && turn >= 0) return;
+            calm = false;
+            System.arraycopy(push, 0, before, 0, 3);
+            view.event("shake");
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
+
     // ---- called by the game ----------------------------------------------------------
     /** Width of a text at size 100. */
     public double width(String text, String font) {
         return view.width(text, font);
+    }
+
+    /** Get a picture for dice ready. False if the file is no good. */
+    public boolean skin(String name, String path) {
+        return view.skin(name, path);
     }
 
     public void play(String name, double volume) {

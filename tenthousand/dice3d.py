@@ -91,21 +91,51 @@ def _dedupe(verts, quads):
 _VERTS, _QUADS = _dedupe(*_mesh())
 
 
-def _pip_rings(face):
+def _pip_rings(face, rim=1.12):
     """[(rim outline, pip outline)] for a face, in the die's own frame."""
     n, u, v = _FACES[face]
     rad = .24 if face == 1 else .165
     circle = [(math.cos(i * math.pi / 8), math.sin(i * math.pi / 8)) for i in range(16)]
     return [tuple([tuple(n[i] + (pu + cu * rad * k) * u[i] + (pv + cv * rad * k) * v[i]
-                         for i in range(3)) for cu, cv in circle] for k in (1.12, 1.0))
+                         for i in range(3)) for cu, cv in circle] for k in (rim, 1.0))
             for pu, pv in _PIPS[face]]
 
 
 _RINGS = [(_FACES[f][0], _pip_rings(f)) for f in _FACES]
+_WIDE = [(_FACES[f][0], _pip_rings(f, 1.3)) for f in _FACES]      # on a picture
+_BY_NORMAL = {axes[0]: axes for axes in _FACES.values()}
 
 
-def render(r, side, tilt=TILT, body=IVORY, pips=PIP):
-    """Picture of a die with orientation r, centred on a transparent square."""
+SKIN = .84                  # how much of a face a picture covers
+
+
+def light_color(color):
+    return .3 * color[0] + .59 * color[1] + .11 * color[2] > 120
+
+
+@lru_cache(maxsize=24)
+def _sized(skin, side):
+    return pygame.transform.smoothscale(skin, (side, side))
+
+
+def _paste(surf, skin, x, y, ux, uy, vx, vy, lit):
+    """Lay a square picture on a face: its middle at x, y, and from there to its right and lower
+    edge on screen. Any such mapping is a turn, a stretch and another turn."""
+    e, f, g, h = (ux + vy) / 2, (ux - vy) / 2, (uy + vx) / 2, (uy - vx) / 2
+    q, p = math.hypot(e, h), math.hypot(f, g)
+    a1, a2 = math.atan2(g, f), math.atan2(h, e)
+    side = max(4, round((q + p) * 2))
+    img = pygame.transform.rotate(_sized(skin, side), -math.degrees((a2 - a1) / 2))
+    thin = max(1, round(img.get_height() * abs(q - p) / (q + p)))
+    img = pygame.transform.scale(img, (img.get_width(), thin))
+    img = pygame.transform.rotate(img, -math.degrees((a2 + a1) / 2))
+    img.fill((int(255 * lit),) * 3 + (255,), special_flags=pygame.BLEND_RGBA_MULT)
+    surf.blit(img, img.get_rect(center=(round(x), round(y))))
+
+
+def render(r, side, tilt=TILT, body=IVORY, pips=PIP, skin=None):
+    """Picture of a die with orientation r, centred on a transparent square. skin: a square
+    picture for every face. The pips always go on top of it."""
     h = side / 2 * SS
     size = int(side * 1.8) * SS
     mid = size / 2
@@ -137,12 +167,18 @@ def render(r, side, tilt=TILT, body=IVORY, pips=PIP):
                     min(255, int(ib * lit + shine))), (pts[i0], pts[i1], pts[i2], pts[i3]))
 
     ax, bx, cx, dy, ey, fy = h * a, h * b, h * c, h * d, h * e, h * f
-    for (x, y, z), rings in _RINGS:
+    for (x, y, z), rings in _WIDE if skin else _RINGS:
         if p * x + q * y + s * z <= 0.03:
             continue
         lit = .5 + .5 * max(0, lx * x + ly * y + lz * z)
         rim_color = [int(k * lit * .80) for k in body]
         pip_color = [int(k * (.6 + .4 * lit)) for k in pips]
+        if skin:
+            (n0, n1, n2), (u0, u1, u2), (v0, v1, v2) = _BY_NORMAL[x, y, z]
+            _paste(surf, skin, mid + ax * n0 + bx * n1 + cx * n2, mid + dy * n0 + ey * n1 + fy * n2,
+                   SKIN * (ax * u0 + bx * u1 + cx * u2), SKIN * (dy * u0 + ey * u1 + fy * u2),
+                   -SKIN * (ax * v0 + bx * v1 + cx * v2), -SKIN * (dy * v0 + ey * v1 + fy * v2), lit)
+            rim_color = [int(k * lit) for k in (PIP if light_color(pips) else IVORY)]     # shows on any picture
         for rim, pip in rings:
             poly(surf, rim_color, [(mid + ax * x + bx * y + cx * z, mid + dy * x + ey * y + fy * z)
                                    for x, y, z in rim])

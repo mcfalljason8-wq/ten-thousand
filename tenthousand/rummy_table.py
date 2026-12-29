@@ -12,6 +12,7 @@ from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RE
 TRAY, FELT = (20, 18, 945, 596), (36, 34, 913, 564)
 PAD = (980, 18, 282, 470)
 DECK, PATH = (52, 484), (146, 484, 790)             # the path: x, y, width
+DOWN = 1.6                                          # seconds before a finished run is turned face down
 MID, BIG, BACK = 70, 92, 26                         # widths of cards on the felt, in the hand, held by others
 HAND = (30, 663, 920)
 RED_SUIT, BLACK_SUIT = (190, 34, 38), (30, 32, 40)
@@ -29,8 +30,10 @@ PIPS = {2: [(1, 0), (1, 6)], 3: [(1, 0), (1, 3), (1, 6)], 4: [(0, 0), (2, 0), (0
 HELP = ("On your turn draw from the deck, or take the top card of the path.",
         "Deeper in the path: you also get every card above the one you pick,",
         "and have to make a run with that one before anything else.",
+        "It stays up in your hand: add the cards that go with it.",
         "Lay down runs of 3 or more: a series in one suit, or 3 or 4 of a kind.",
         "Play off of any run on the table. The cards count for you.",
+        "Runs that nobody can add to any more are turned face down.",
         "Then discard one card. Whoever discards their last card ends the round.",
         "You cannot discard the top card you just picked up.",
         "No card left to discard? You float: next turn you draw from the deck,",
@@ -321,6 +324,8 @@ class RummyTable(Playing):
         t.game.take_in(wire.view, fresh=True)
         t.new_round()
         if wire.step:                           # it was under way already
+            t.turn_down(DOWN + 1)
+            t.hold()
             t.place()
             for sprite in t.sprites.values():
                 sprite.arrive()
@@ -335,6 +340,7 @@ class RummyTable(Playing):
     def new_round(self):
         self.mode = "play"              # "over" while the result of a round is shown, "sudden" in sudden death
         self.selected = []
+        self.done = {}                  # card of a finished run -> seconds since that was so
         self.choice = []                # where the selected cards could go, while asking
         self.news = []                  # what happened, newest last
         self.toast = None
@@ -370,6 +376,30 @@ class RummyTable(Playing):
     def name(self, player):
         return "You" if player == self.ME else self.game.names[player]
 
+    def turn_down(self, dt):
+        """Only runs that can still be played on stay face up."""
+        for run in self.game.runs:
+            if self.game.finished(run):
+                for card in run.cards:
+                    self.done[card] = self.done.get(card, 0) + dt
+
+    def hold(self):
+        """The card I picked the path up for has to be played first, so it is always selected."""
+        must = self.game.must
+        if must is not None and self.game.current == self.ME and must not in self.selected:
+            self.selected = [must, *self.selected]
+
+    def tap(self, card):
+        """Select a card in my hand, or put it back."""
+        self.sounds.play("pick")
+        self.choice = []
+        if card not in self.selected:
+            self.selected = [*self.selected, card]
+        elif card == self.game.must and self.game.current == self.ME:
+            self.say(f"The {label(card)} has to be in this run.")
+        else:
+            self.selected = [c for c in self.selected if c != card]
+
     # -- moves, by anyone --
     # Each does something in the game and then tells about it. Online the server does the
     # first and tells every device, which then only does the second.
@@ -383,6 +413,7 @@ class RummyTable(Playing):
         game = self.game
         self.selected = [c for c in self.selected if c in game.hands[self.ME]]
         self.choice = []
+        self.hold()
         self.wait = seconds if game.current != self.ME else 0 if player == self.ME else .25
         if game.phase == R.OVER:
             self.wait = 1.6
@@ -546,6 +577,7 @@ class RummyTable(Playing):
                 return
         for s in self.sprites.values():
             s.update(dt)
+        self.turn_down(dt)
         if self.toast:
             self.toast[1] -= dt
             if self.toast[1] <= 0:
@@ -630,7 +662,7 @@ class RummyTable(Playing):
             put(card, *self.DECK, self.MID, 0)
         for p, r in self.regions().items():
             for spot in self.pot_layout(p, r):
-                put(*spot, 1)
+                put(*spot, int(self.done.get(spot[0], 0) < DOWN))
             if p != self.ME:
                 hand, (w, most, room) = sorted(game.hands[p]), self.HELD
                 step = min(most, room / max(1, len(hand)))
@@ -718,6 +750,8 @@ class RummyTable(Playing):
         order = self.place()
         where = game.targets(self.selected) if self.mine else []
         glows = {c: BRASS for t in where if t is not None for c in game.runs[t].cards}
+        if self.mine and game.must is not None:
+            glows[game.must] = BRASS
         seen = [(c, self.sprites[c].x, self.sprites[c].y, self.sprites[c].w) for run in game.runs for c in run.cards]
         over = next((c for c, x, y, w in reversed(seen) if ui.over((x, y, w, w * TALL))), None)
         if over is not None and over not in glows:
@@ -768,7 +802,8 @@ class RummyTable(Playing):
             return ("You are floating: draw a card from the deck." if game.floating
                     else "Your turn: draw from the deck, or pick up from the path.")
         if game.must is not None:
-            return f"Make a run with the {label(game.must)} first."
+            return f"Add the cards that go with the {label(game.must)}, then lay them down." if len(self.selected) < 2 and not (
+                game.targets(self.selected)) else f"Make a run with the {label(game.must)} first."
         if game.floating and game.fits(game.hand[0]):
             return "It plays: put it on the table."
         if game.taken in self.selected and len(self.selected) == 1 and not game.fits(game.taken):
@@ -846,9 +881,7 @@ class RummyTable(Playing):
         card = self.under_mouse([(c, x, y) for c, x, y in self.hand_spots()], BIG)
         if card is not None:
             if ui.clicked((0, 0, 1280, 800)):
-                self.sounds.play("pick")
-                self.choice = []
-                self.selected = [c for c in self.selected if c != card] if card in self.selected else [*self.selected, card]
+                self.tap(card)
             return
         drawing = self.mine and game.phase == R.DRAW
         if drawing and (ui.clicked((*DECK, MID, MID * TALL)) or ui.take((pygame.K_SPACE,))):

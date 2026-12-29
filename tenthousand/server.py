@@ -10,6 +10,7 @@ other proxy) gives it a public name and the encryption. Everything a player send
 checked here, and all dice are rolled here. No screens are needed to run it.
 """
 import asyncio
+import base64
 import contextlib
 import itertools
 import json
@@ -28,7 +29,7 @@ from websockets.exceptions import ConnectionClosed
 from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_rules
+from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_picture, read_rules, read_skin
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
 
@@ -41,7 +42,8 @@ CHAT = 50               # lines kept in the lobby and in each room; never writte
 ASK_AGAIN = 10          # seconds before the same person can be invited again
 TALK = 60, 15           # messages someone may send at once, and every second after that
 # Seconds to watch each move before the computer makes the next one.
-PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5}
+PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5, "throw": .6}
+THROW = 40              # seconds before the die of someone who does not throw it in the roll-off is thrown
 WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy ember fable fern flint "
          "forest garden ginger harbor hazel honey island ivory jasper kettle lantern lemon lily maple "
          "marble meadow mellow mint moss nutmeg ocean olive orchard otter paper pebble pepper pine "
@@ -54,6 +56,50 @@ def clean(text, limit):
     return "".join(c for c in str(text) if c.isprintable()).strip()[:limit]
 
 
+# ---- pictures on the dice -----------------------------------------------------------------
+class Skins:
+    """What is in the folder "skins" beside the server. skins.json there says who may use what:
+    {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody"."""
+    def __init__(self, folder=None):
+        self.path = folder and folder / "skins.json"
+        self.all, self.seen = {}, None          # skin -> (name, digest, PNG, accounts or None for everybody)
+        self.look()
+
+    def look(self):
+        """Read it again if it changed. True if it did."""
+        try:
+            stamp = self.path and self.path.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+        if stamp == self.seen:
+            return False
+        self.seen, found = stamp, {}
+        try:
+            for skin, about in json.loads(self.path.read_text("utf-8-sig")).items() if stamp else ():
+                data = (self.path.parent / about["picture"]).read_bytes()
+                digest, who = read_picture(data), about["for"]
+                if read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list):
+                    raise ValueError(f"{skin!r} needs a square PNG of 32 to 512 pixels, and a list of names")
+                found[skin] = (str(about.get("name", skin))[:20], digest, data,
+                               None if who == "everybody" else {key_of(str(name)) for name in who})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.error("skins.json is not usable, so nothing changed: %s", e)
+            return False
+        self.all = found
+        return True
+
+    def allowed(self, key):
+        return [skin for skin, (_, _, _, who) in self.all.items() if who is None or key in who]
+
+    def pick(self, key, value):
+        """What this account asked to wear, or "" if it may not."""
+        return value if isinstance(value, str) and value in self.allowed(key) else ""
+
+    def tell(self, person):
+        person.skin = self.pick(person.key, person.wish)
+        person.send(t="skins", wear=self.allowed(person.key), skins={s: [name, digest] for s, (name, digest, _, _) in self.all.items()})
+
+
 # ---- people ----------------------------------------------------------------------------
 class Person:
     """Someone connected."""
@@ -61,7 +107,8 @@ class Person:
         self.name, self.body, self.pips = name, body, pips
         self.key = key                          # their account; gets their seat back
         self.device, self.address = device, address
-        self.games = {"dice"}                   # what their version can play
+        self.games, self.can = {"dice"}, set()  # what their version can play, and what else it does
+        self.wish = self.skin = ""              # the picture they want on their dice, and what they get
         self.here = True                        # False while their phone is in a pocket
         self.room = None
         self.invites = {}                       # room -> who asked them
@@ -93,13 +140,14 @@ class Person:
 class Seat:
     def __init__(self, name, body, pips, person=None):
         self.name, self.body, self.pips = name, body, pips
+        self.skin = person.skin if person else ""
         self.person = person
         self.key = person.key if person else None       # None: a computer player
         self.cpu = person is None                       # who is playing it right now
         self.left = None                                # when their connection was lost
 
     def line(self):
-        return [self.name, self.cpu, self.body, self.pips, self.person is not None]
+        return [self.name, self.cpu, self.body, self.pips, self.person is not None, self.skin]
 
 
 # ---- a room ------------------------------------------------------------------------------
@@ -111,6 +159,7 @@ class Room:
         self.seats, self.chat = [], deque(maxlen=CHAT)
         self.match, self.game_no = None, 0
         self.log = []                           # what happened in this game, for people coming back
+        self.throw_by = 0.0                     # when the roll-off goes on without waiting for anyone
         self.ready = self.quiet = 0.0           # when the last move has been watched; nobody here since
 
     @property
@@ -258,7 +307,7 @@ class Room:
 
     def so_far(self, seat):
         """What someone who comes into a game under way has to know."""
-        return {"log": self.log}
+        return {"log": self.log, "off": [[i, face] for i, face in self.match.thrown.items()]}
 
     def start(self):
         # Whoever left the last game does not play in the next one.
@@ -274,13 +323,16 @@ class Room:
             if s.person:
                 self.table("start", i, **self.so_far(i) if self.game != "dice" else {})
         self.ready = self.clock() + PACE["start"]
+        self.throw_by = self.ready + THROW
 
     def want(self, person, seat, msg):
         match = self.match
         if not match or msg.get("g") != self.game_no:
             return
         dice, move = read_dice(msg.get("dice")), msg.get("do")
-        if (msg.get("n") == match.step and match.seat == seat and not self.seats[seat].cpu
+        if move == "throw" and self.game == "dice" and msg.get("n") == match.step and seat in match.to_throw:
+            self.throw(seat)
+        elif (msg.get("n") == match.step and match.seat == seat and not self.seats[seat].cpu
                 and move in MOVES and move != "rolloff" and match.allowed(move, dice)):
             self.make(move, dice)
         else:
@@ -292,6 +344,12 @@ class Room:
         self.note(t="act", g=self.game_no, n=step, do=move, dice=list(dice), rolls=rolls)
         now = self.clock()              # quick moves add up, but nobody waits longer than this
         self.ready = min(now + 10, max(self.ready, now) + PACE[move] + PACE["bust"] * bust)
+        self.throw_by = self.ready + THROW
+
+    def throw(self, seat):
+        """Someone's die in the roll-off. Versions that do not know this see all of them at the end."""
+        self.tell(t="off", g=self.game_no, n=self.match.step, seat=seat, face=self.match.throw(seat))
+        self.ready = self.clock() + PACE["throw"]
 
     def tick(self):
         """Several times a second: the roll-off, computer players and people who are away."""
@@ -315,7 +373,13 @@ class Room:
         if now < self.ready:
             return
         if match.seat is None:
-            self.make("rolloff", [])
+            for i in match.to_throw:
+                s = self.seats[i]
+                if s.cpu or now > self.throw_by or s.person and "throw" not in s.person.can:
+                    self.throw(i)
+                    return
+            if not match.to_throw:
+                self.make("rolloff", [])
         elif self.seats[match.seat].cpu:
             self.make(*match.idea())
 
@@ -372,8 +436,9 @@ ROOMS = {room.game: room for room in (Room, RummyRoom)}
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None):
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None):
         self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
+        self.skins = Skins(skins)
         self.people, self.rooms = set(), {}
         self.chat = deque(maxlen=CHAT)          # the lobby's own
         self.next_room = 1
@@ -411,6 +476,11 @@ class Server:
             self.decline(person, msg.get("room"))
         elif kind == "look":
             person.body, person.pips = read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)
+            person.wish = read_skin(msg.get("skin"))
+            person.skin = self.skins.pick(person.key, person.wish)
+        elif kind == "skin":
+            if msg.get("id") in list(self.skins.all):
+                person.send(t="skin", id=msg["id"], data=base64.b64encode(self.skins.all[msg["id"]][2]).decode())
         elif kind == "here":
             person.here = bool(msg.get("on"))
         elif kind == "signout":
@@ -516,8 +586,12 @@ class Server:
         person = Person(name, read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP), key, device, address)
         if isinstance(msg.get("games"), list):
             person.games |= {str(g) for g in msg["games"][:20]} & set(ROOMS)
+        if isinstance(msg.get("can"), list):
+            person.can = {str(c) for c in msg["can"][:20]}
+        person.wish = read_skin(msg.get("skin"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw"], name=name, token=token)
+        self.skins.tell(person)
         person.send(t="said", lines=list(self.chat))
         self.shown = None
         self.refresh()
@@ -529,6 +603,11 @@ class Server:
             person.send(t="changed", ok=True, why="Your password is changed. Your other devices have to sign in again.")
         except Refused as e:
             person.send(t="changed", ok=False, why=e.why)
+
+    def check_skins(self):
+        if self.skins.look():
+            for person in self.people:
+                self.skins.tell(person)
 
     def check_accounts(self):
         """Take in what "reset" and "remove" did to accounts.json."""
@@ -601,6 +680,7 @@ class Server:
             await asyncio.sleep(.1)
             if beat % 10 == 0:
                 self.check_accounts()
+                self.check_skins()
             for room in list(self.rooms.values()):
                 try:
                     room.tick()
@@ -643,7 +723,7 @@ def settings(path):
 
 
 async def forever(port, listen, code, accounts):
-    async with Server(code, accounts=accounts).run(listen, port):
+    async with Server(code, accounts=accounts, skins=accounts.with_name("skins")).run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)
         await asyncio.Event().wait()
 

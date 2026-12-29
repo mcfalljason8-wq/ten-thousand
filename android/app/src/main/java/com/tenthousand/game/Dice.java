@@ -1,10 +1,16 @@
 package com.tenthousand.game;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 
 import java.util.Arrays;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Rounded, shaded dice: the same shape and light as tenthousand/dice3d.py. */
 class Dice {
@@ -28,6 +34,11 @@ class Dice {
     private final int[] hull = new int[QUADS * 8];
     private final Path path = new Path();
     private final Paint solid = new Paint(), smooth = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final float SKIN = .84f;             // how much of a face a picture covers
+    private final Paint print = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final ColorMatrix tone = new ColorMatrix();
+    private final Matrix onto = new Matrix();
+    final Map<String, Bitmap> skins = new ConcurrentHashMap<>();
 
     Dice() {
         float in = 1 - ROUND;
@@ -73,13 +84,18 @@ class Dice {
         return 0xff000000 | r << 16 | g << 8 | b;
     }
 
-    /** a: D x y side, nine numbers of the orientation, body, pips, dim */
+    /** a: D x y side, nine numbers of the orientation, body, pips, dim, picture */
     void draw(Canvas canvas, String[] a) {
         float x0 = Float.parseFloat(a[1]), y0 = Float.parseFloat(a[2]), h = Float.parseFloat(a[3]) / 2;
         float[] r = new float[9];
         for (int i = 0; i < 9; i++) r[i] = Float.parseFloat(a[4 + i]);
         int body = (int) Long.parseLong(a[13], 16), pips = (int) Long.parseLong(a[14], 16);
         double dim = a[15].equals("1") ? .6 : 1;
+        Bitmap skin = a[16].isEmpty() ? null : skins.get(a[16]);
+        // On a picture the pips get a wider rim that stands out from them.
+        int rim = skin == null ? body : .3 * (pips >> 16 & 255) + .59 * (pips >> 8 & 255) + .11 * (pips & 255) > 120
+                ? 0xff261e22 : 0xfff4ecd9;
+        float wide = skin == null ? 1.12f : 1.3f;
         float ct = (float) Math.cos(TILT), st = (float) Math.sin(TILT);
         // Screen x, screen y and depth for a point in the die's own frame.
         float[] sx = new float[3], sy = new float[3], sz = new float[3], l = new float[3], s = new float[3];
@@ -122,14 +138,15 @@ class Dice {
             float[] n = FACES[f][0], u = FACES[f][1], v = FACES[f][2];
             if (sz[0] * n[0] + sz[1] * n[1] + sz[2] * n[2] <= .03f) continue;
             double lit = .5 + .5 * Math.max(0, l[0] * n[0] + l[1] * n[1] + l[2] * n[2]);
+            if (skin != null) paste(canvas, skin, x0, y0, sx, sy, n, u, v, (float) (lit * dim));
             float size = f == 0 ? .24f : .165f;
             for (float[] at : PIPS[f])
                 for (int ring = 0; ring < 2; ring++) {
                     path.rewind();
                     for (int i = 0; i < 20; i++) {
                         double angle = i * Math.PI / 10;
-                        float cu = at[0] + (float) Math.cos(angle) * size * (ring == 0 ? 1.12f : 1);
-                        float cv = at[1] + (float) Math.sin(angle) * size * (ring == 0 ? 1.12f : 1);
+                        float cu = at[0] + (float) Math.cos(angle) * size * (ring == 0 ? wide : 1);
+                        float cv = at[1] + (float) Math.sin(angle) * size * (ring == 0 ? wide : 1);
                         float px = n[0] + cu * u[0] + cv * v[0], py = n[1] + cu * u[1] + cv * v[1];
                         float pz = n[2] + cu * u[2] + cv * v[2];
                         float x = x0 + sx[0] * px + sx[1] * py + sx[2] * pz;
@@ -138,10 +155,31 @@ class Dice {
                         else path.lineTo(x, y);
                     }
                     path.close();
-                    smooth.setColor(ring == 0 ? shade(body, lit * .8 * dim, 0) : shade(pips, (.6 + .4 * lit) * dim, 0));
+                    smooth.setColor(ring == 0 ? shade(rim, lit * (skin == null ? .8 : 1) * dim, 0) : shade(pips, (.6 + .4 * lit) * dim, 0));
                     canvas.drawPath(path, smooth);
                 }
         }
+    }
+
+    /** Lay the picture flat on the face with normal n, its right side towards u and its top towards v. */
+    private void paste(Canvas canvas, Bitmap skin, float x0, float y0, float[] sx, float[] sy,
+                       float[] n, float[] u, float[] v, float lit) {
+        float w = skin.getWidth(), h = skin.getHeight();
+        float[] from = {0, 0, w, 0, w, h}, to = new float[6];
+        for (int k = 0; k < 3; k++) {
+            float a = k == 0 ? -SKIN : SKIN, b = k == 2 ? -SKIN : SKIN;
+            for (int i = 0; i < 3; i++) {
+                float p = n[i] + a * u[i] + b * v[i];
+                to[k * 2] += sx[i] * p;
+                to[k * 2 + 1] += sy[i] * p;
+            }
+            to[k * 2] += x0;
+            to[k * 2 + 1] += y0;
+        }
+        onto.setPolyToPoly(from, 0, to, 0, 3);
+        tone.setScale(lit, lit, lit, 1);
+        print.setColorFilter(new ColorMatrixColorFilter(tone));
+        canvas.drawBitmap(skin, onto, print);
     }
 
     /** Puts the convex outline of the first n points in order[] into path. */

@@ -14,6 +14,8 @@ can play each other.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
+- **Shaking the dice:** on a phone, shake it. On a PC, hold the mouse button on the felt, shake, and let go. The buttons
+  still work as well.
 - **Keys in 10,000:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
 - **Updates:** when it starts, the game asks GitHub whether there is a newer version, and offers it if so. Nothing is
   downloaded unless you click **Update now**. The download is checked against the SHA-256 GitHub lists for it.
@@ -69,6 +71,16 @@ while it is running:
     .\TenThousandServer.exe people             who has an account
     .\TenThousandServer.exe reset "Name"       a new password for someone who forgot theirs
     .\TenThousandServer.exe remove "Name"      take an account away
+
+The server can also hand out pictures for the faces of dice, to everybody or to some. Put them in a folder `skins` beside
+the server, with a file `skins.json` that says who may use which. A picture is a square PNG of 32 to 512 pixels, best with
+a transparent background, and the pips are always drawn on top of it:
+
+    {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]},
+     "moon": {"name": "Moon", "picture": "moon.png", "for": "everybody"}}
+
+Saving `skins.json` is enough for the server to read it again. Players choose a picture where they choose the colors of
+their dice, and everyone at the table sees it.
 
 Too many wrong passwords or codes, from one address or for one name, are refused for ten minutes.
 

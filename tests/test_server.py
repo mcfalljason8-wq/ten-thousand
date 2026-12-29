@@ -123,6 +123,33 @@ def test_whole_games(place, house, computers):
     assert room.match is None and len(guests[1].last("lobby")["players"]) == 3 + computers
 
 
+def test_throwing_ones_own_die(place):
+    room, (a, b) = full(place, "Ann", "Bo", computers=1)
+    a.person.can = {"throw"}                    # b has an older version
+    a.say(t="start")
+    g, match = room.game_no, room.match
+    place.pass_time(10)
+    assert match.thrown.keys() == {1, 2} and match.step == 0, "nobody throws for Ann"
+    b.say(t="want", g=g, n=0, do="throw", dice=[])
+    assert b.last("redo") and match.thrown.keys() == {1, 2}
+    a.say(t="want", g=g, n=0, do="throw", dice=[])
+    told = [(m["seat"], m["face"]) for m in a.read().got if m["t"] == "off"]
+    assert dict(told) == match.thrown and len(told) == 3
+    place.pass_time(1)
+    act = a.last("act")
+    assert act["do"] == "rolloff" and act["rolls"] == [dict(told)[i] for i in range(3)]
+
+
+def test_the_roll_off_does_not_wait_forever(place):
+    room, (a, b) = full(place, "Ann", "Bo")
+    a.person.can = b.person.can = {"throw"}
+    a.say(t="start")
+    place.pass_time(S.THROW - 3)
+    assert not room.match.thrown
+    place.pass_time(8)
+    assert room.match.step == 1
+
+
 def test_nobody_can_cheat(place):
     room, (a, b) = full(place, "Ann", "Bo")
     b.say(t="start")

@@ -20,6 +20,9 @@ def app(world):  # noqa: F811
 def click_hand(app, cards):
     t = app.scene
     for card in cards:
+        if card == t.game.must:
+            assert card in t.selected           # held up already
+            continue
         x, y = next((x, y) for k, x, y in t.hand_spots() if k == card)
         tick(app, dt=0, click=(x + 5, y + 60))
         assert card in t.selected
@@ -60,7 +63,7 @@ def my_move(app):
         click_hand(app, [card])
         tick(app, dt=0, click=(1040, 586))
         assert game.path[-1] == card
-    assert not t.selected and not t.choice
+    assert t.selected == ([game.must] if game.current == 0 and game.must is not None else []) and not t.choice
 
 
 @pytest.mark.parametrize("computers", [1, 3, 5])
@@ -128,10 +131,35 @@ def test_picking_up_with_the_mouse(app):
     tick(app, dt=0, click=(T.PATH[0] + 3, T.PATH[1] + 50))
     assert t.game.phase == R.DRAW and "You need a run with the Q of diamonds" in t.toast[0]
     tick(app, dt=0, click=(T.PATH[0] + t.path_step() + 3, T.PATH[1] + 50))
-    assert t.game.must == c("6H")[0] and "6 of hearts first" in t.hint()
+    six = c("6H")[0]
+    assert t.game.must == six and t.selected == [six] and "go with the 6 of hearts" in t.hint()
     click_hand(app, c("9S"))
+    assert "6 of hearts first" in t.hint()
     tick(app, dt=0, keys=[pygame.K_d])
     assert c("9S")[0] in t.game.hand
+    # It stays held up; anything else can be put back
+    for card in (six, *c("9S")):
+        x, y = next((x, y) for k, x, y in t.hand_spots() if k == card)
+        tick(app, dt=0, click=(x + 5, y + 60))
+    assert t.selected == [six] and "has to be in this run" in t.toast[0]
+    click_hand(app, c("4H 5H"))
+    tick(app, dt=0, keys=[pygame.K_l])
+    assert t.game.runs[0].cards == c("4H 5H 6H") and not t.selected and t.game.must is None
+
+
+def test_only_runs_that_can_grow_stay_face_up(app):
+    t = start(app, "5S KC QC", "2S 3S", runs=[(1, "5H 5C 5D"), (0, "6S 7S 8S"), (1, "9H 10H JH")])
+    up = lambda text: {t.sprites[card].face for card in c(text)}
+    settle_for = lambda s: [tick(app, dt=.05) for _ in range(round(s / .05))]
+    settle_for(2.5)
+    assert up("5H 5C 5D 6S 7S 8S 9H 10H JH") == {1}
+    t.game.draw()
+    assert t.game.current == 0
+    t.lay(c("5S"), 0)
+    settle_for(.6)
+    assert up("5H 5C 5D 5S") == {1}, "time to see what was played"
+    settle_for(2.5)
+    assert up("5H 5C 5D 5S") == {0} and up("6S 7S 8S 9H 10H JH") == {1}
 
 
 def test_not_discarding_what_was_just_picked_up(app):

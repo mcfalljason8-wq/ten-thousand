@@ -106,7 +106,7 @@ class Home:
         for r, at in die_faces():
             cx, cy = ui.pt(x + at * size * .92, y + abs(at) * size * .08)
             ui.screen.blit(shade, shade.get_rect(center=(round(cx + side * .06), round(cy + side * .12))))
-            img = dice3d.still(r, side, body=body, pips=pips)
+            img = dice3d.still(r, side, body=body, pips=pips, skin=ui.skins.get(self.app.settings.skin))
             ui.screen.blit(img, img.get_rect(center=(round(cx), round(cy))))
 
     def draw_rummy(self, x, y, size):

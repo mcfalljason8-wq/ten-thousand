@@ -245,6 +245,17 @@ class Rummy:
             self.runs[target].cards = self.runs[target].with_cards(cards)
         self.runs[target].owner.update(dict.fromkeys(cards, player))
 
+    def finished(self, run):
+        """Nothing can be added to this run any more, whatever anyone holds: it is complete, or
+        every card that would go next is on the table already."""
+        s = suit(run.cards[0])
+        if run.kind == "set":
+            wanted = {13 * k + rank(run.cards[0]) - 1 for k in range(4)}
+        else:
+            places = in_a_row([rank(c) for c in run.cards])
+            wanted = {13 * s + (k - 1) % 13 for k in (places[0] - 1, places[-1] + 1) if 1 <= k <= 14}
+        return wanted <= {c for other in self.runs for c in other.cards}
+
     # -- discarding --
     def fits(self, card):
         """The runs on the table this card could be played off of."""

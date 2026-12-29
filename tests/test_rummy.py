@@ -72,6 +72,21 @@ def test_playing_off_of_runs():
     assert game.targets(c("4S")) == [] and not game.lay(c("KC"), None)
 
 
+@pytest.mark.parametrize("runs, done", [
+    (["5H 5C 5D"], [False]), (["5H 5C 5D 5S"], [True]), (["5H 5C 5D", "4S 5S 6S"], [True, False]),
+    (["3H 4H 5H", "2H 2C 2D"], [False, False]), (["3H 4H 5H", "2H 2C 2D", "6H 6C 6D"], [True, False, False]),
+    (["AH 2H 3H", "4H 4C 4D"], [True, False]), (["QH KH AH", "JH JC JD"], [True, False]),
+    (["JH QH KH", "10H 10C 10D"], [False, False]), (["JH QH KH", "10H 10C 10D", "AH AC AS"], [True, False, False]),
+    (["AH 2H 3H 4H 5H 6H 7H 8H 9H 10H JH QH KH"], [True])])
+def test_runs_nobody_can_add_to(runs, done):
+    game = R.Rummy(["A", "B"])
+    game.runs = [R.new_run(c(r)) for r in runs]
+    assert [game.finished(r) for r in game.runs] == done
+    for run in game.runs:
+        table = {card for r in game.runs for card in r.cards}
+        assert game.finished(run) == (not any(run.with_cards([card]) for card in range(52) if card not in table))
+
+
 def test_cards_of_a_kind_do_not_continue_a_series():
     """5H lies in a set, so 3H 4H cannot go on with 6H; but a card may go to a series instead of a set."""
     game = table("6H 5S 9S KC", "2S 3S", runs=[(1, "2H 3H 4H"), (1, "5H 5C 5D"), (1, "6S 7S 8S")])

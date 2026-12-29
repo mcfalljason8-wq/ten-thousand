@@ -72,6 +72,162 @@ def test_whole_game(app, house, seats):
     assert isinstance(app.scene, A.Table) and app.scene is not table
 
 
+def fixed(*rolls):
+    dice = iter(rolls)
+    return type("R", (), {"randint": lambda *_: next(dice)})()
+
+
+def test_everyone_throws_their_own_die(app):
+    app.settings.players = [A.seat("Ann"), A.seat("Bot", True), A.seat("Bo")]
+    t = app.scene = A.Table(app)
+    t.game.rng = fixed(4, 6, 6, 2, 3)
+    step(app, 40)
+    assert t.thrower == 0 and not t.thrown and t.off_say() == ("Ann, roll your die", True)
+    step(app, click=(750, 718))
+    assert t.thrown == {0: 4} and t.thrower is None, "then the computer, by itself"
+    step(app, 20)
+    assert t.thrown == {0: 4, 1: 6} and t.thrower == 2 and t.step == 0
+    step(app, keys=[pygame.K_SPACE])
+    while t.mode != "off_wait" or t.thrown:
+        step(app)
+    assert t.contenders == [1, 2] and t.dice[0].dim and not t.dice[1].dim, "a tie: those two again"
+    step(app, 30)
+    assert t.thrown == {1: 2} and t.off_say()[0] == "Bo, roll your die"
+    step(app, keys=[pygame.K_SPACE])
+    while t.seat is None:
+        step(app)
+    assert t.seat == 2 and t.mode == "ready"
+
+
+def hold(app, *path, dt=.03):
+    """Press at the first point, go along the others and let go at the last."""
+    ui = app.ui
+    ui.held = True
+    step(app, click=path[0], dt=dt)
+    for pos in path[1:]:
+        ui.click, ui.keys, ui.mouse = None, [], pos
+        app.frame(dt)
+    ui.held = False
+    ui.mouse = path[-1]
+    app.frame(dt)
+
+
+SHAKE = [(400 + 90 * (i % 2), 330 + 5 * i) for i in range(9)]
+
+
+def test_shaking_with_the_mouse(app):
+    app.settings.players = [A.seat("Ann"), A.seat("Bo")]
+    t = app.scene = A.Table(app)
+    t.game.rng = fixed(5, 2, 1, 2, 3, 3, 4, 6, 2, 2, 3, 4, 6, 1, 1, 1, 1, 1, 1)
+    hold(app, *SHAKE)                   # in the roll-off
+    assert t.thrown == {0: 5} and t.hand is None
+    hold(app, *SHAKE[:3])
+    assert t.thrown == {0: 5} and t.hand is None, "hardly moved: put back"
+    hold(app, *SHAKE)
+    while t.mode != "ready":
+        step(app)
+    assert t.seat == 0
+    app.ui.held = True
+    step(app, click=SHAKE[0])
+    assert t.hand and t.hand.which == list(range(6)) and t.step == 1
+    app.ui.mouse, app.ui.click = SHAKE[1], None
+    app.frame(.03)
+    assert t.hand.moved > 80 and t.hand.force > .2
+    app.overlay = "menu"
+    app.frame(.03)
+    assert t.hand is None, "the menu puts them down"
+    app.overlay = None
+    hold(app, *SHAKE)
+    assert t.mode == "rolling" and t.step == 2 and abs(t.dice[0].throw.start[0] - SHAKE[-1][0]) < 150
+    while t.mode != "choose":
+        step(app)
+    hold(app, *SHAKE)
+    assert t.step == 2, "nothing chosen yet"
+    t.pick(0)
+    step(app)
+    spot = next((x, y) for x in range(80, 800, 40) for y in range(180, 600, 40)
+                if all(abs(d.pos[0] - x) > 90 or abs(d.pos[1] - y) > 90 for d in t.dice))
+    hold(app, spot, *SHAKE)
+    assert t.step == 3 and t.kept == 1 and t.game.turn_points == 100 and sum(bool(d.throw) for d in t.dice) == 5
+
+
+def test_shaking_after_hot_dice(app):
+    t = turn(app, [1, 2, 3, 4, 5, 6, 1, 1, 1, 2, 3, 4])
+    t.pick_best()
+    assert len(t.selected) == 6
+    for d in t.dice:
+        d.pos = 700, 560                # out of the way
+    hold(app, *SHAKE)
+    assert t.mode == "rolling" and t.kept == 0 and t.game.turn_points == 1500 and all(d.throw for d in t.dice)
+
+
+def picture(size=64):
+    import io
+    s = pygame.Surface((size, size), pygame.SRCALPHA)
+    pygame.draw.circle(s, (0, 160, 90), (size // 2, size // 2), size // 2)
+    out = io.BytesIO()
+    pygame.image.save(s, out, "x.png")
+    return out.getvalue()
+
+
+def test_pictures_on_dice(app):
+    from tenthousand.net import read_picture
+    data, cfg = picture(), app.settings
+    assert app.ui.skins.get("") is None and app.ui.skins.get("star") is None
+    said = []
+
+    class Line:
+        skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"]), A.net.deque(), []
+        look = staticmethod(lambda *what: said.append(what))
+        say = staticmethod(lambda **what: said.append(what))
+    line = Line()
+    for _ in range(3):
+        app.ui.skins.keep_up(line)
+    assert said == [(*cfg.me[2:], "star"), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
+    line.pictures.append(("star", data[:-1]))
+    app.ui.skins.keep_up(line)
+    assert app.ui.skins.get("star") is None, "not what was announced"
+    line.pictures.append(("star", data))
+    app.ui.skins.keep_up(line)
+    assert app.ui.skins.get("star").get_size() == (64, 64)
+    # Only on our own dice, also without a connection later on
+    again = A.App((320, 200))
+    assert again.settings.skin == "star" and again.ui.skins.get("star") and again.settings.wearing == ["star", ""]
+    t = again.scene = A.Table(again)
+    assert [p[2] for p in t.paints] == ["star", ""]
+    step(again, 3, keys=[pygame.K_SPACE])
+    assert A.FreeRoll(again).paints[0][2] == "star"
+    again.go_setup()
+    step(again)
+    again.scene.edit(0)
+    step(again)
+    step(again, click=(444, 568))
+    assert again.settings.skin == ""
+    again.scene.edit(1)
+    step(again)
+    step(again, click=(444, 568))
+    assert again.settings.skin == "", "the others have none to choose from"
+    # Not allowed any more
+    line.skins = {}, []
+    app.ui.skins.keep_up(line)
+    assert cfg.skin == "" and app.ui.skins.get("star") is None
+
+
+def test_the_pips_stay_on_top():
+    from tenthousand import dice3d
+    pygame.display.set_mode((10, 10))
+    skin = pygame.Surface((64, 64), pygame.SRCALPHA)
+    skin.fill((0, 200, 0))
+    for face in range(1, 7):
+        plain, with_it = (dice3d.render(dice3d.FACE_UP[face], 120, skin=s) for s in (None, skin))
+        dark = [(x, y) for x in range(0, plain.get_width(), 2) for y in range(0, plain.get_height(), 2)
+                if plain.get_at((x, y))[3] == 255 and max(plain.get_at((x, y))[:3]) < 45]
+        assert len(dark) > 40
+        for spot in dark:
+            assert max(with_it.get_at(spot)[:3]) < 60, "a pip is covered"
+        assert any(with_it.get_at((x, y))[1] > 2 * with_it.get_at((x, y))[0] + 40 for x in range(0, 216, 4) for y in range(0, 216, 4))
+
+
 def turn(app, rolls, **rules):
     """Two people; the first has just thrown the given dice."""
     app.settings.rules = Rules(**rules)

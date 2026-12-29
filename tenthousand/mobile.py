@@ -22,6 +22,7 @@ from .lobby import STATES, Lobby
 from .net import GAMES, MAX_PLAYERS, in_the_open
 from .records import KINDS, Records
 from .rules import WINNING_SCORE
+from .skins import Skins
 from .ui import (BRASS, BRASS_HOT, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, UI)
 
 W, MIN_H = 720, 1280                    # the page; taller phones get a taller page
@@ -95,10 +96,11 @@ class Screen(UI):
     def paper(self, r):
         self.put("P", *self.area(r), float(self.s))
 
-    def die(self, x, y, side, r, body, pips, dim=False):
+    def die(self, x, y, side, r, body, pips, skin="", dim=False):
+        """skin: the name of a picture for its faces. Android has been given the picture itself."""
         x, y = self.pt(x, y)
         self.put("D", float(x), float(y), float(side * self.s), *(f"{v:.4f}" for row in r for v in row),
-                 self.ink(body), self.ink(pips), int(dim))
+                 self.ink(body), self.ink(pips), int(dim), self.skins.get(skin) or "")
 
     def card(self, x, y, w, card, share=1.0, dim=False):
         """A playing card with its top left corner at x, y; card None is the back. share: how much of
@@ -216,6 +218,21 @@ class Upright:
         return (W / 2 + (i % across - (here - 1) / 2) * 212,
                 (y0 + y1) / 2 - 50 + (row - (rows - 1) / 2) * 210)
 
+    @property
+    def middle(self):
+        _, y0, y1 = self.layout()
+        return W / 2, (y0 + y1) / 2
+
+    def reach(self):
+        """A finger can shake them as well, starting anywhere on the felt but on a die."""
+        ui, (tray, y0, y1) = self.ui, self.layout()
+        if not (ui.down and ui.over((tray[0], y0, tray[2], y1 - y0))) or self.hand:
+            return
+        half = self.SIDE * .7
+        if self.mode != "choose" or not any(ui.over((x - half, y - half, 2 * half, 2 * half))
+                                            for x, y in (self.dice[i].pos for i in self.game.active)):
+            self.take_up(ui.mouse)
+
     def draw(self):
         ui = self.ui
         tray, _, _ = self.layout()
@@ -231,8 +248,8 @@ class Upright:
         self.draw_bar()
         if self.mode != "over":
             self.draw_controls()
-        for i in sorted((i for i in range(6) if self.dice[i].shown), key=lambda i: self.dice[i].pos[1]):
-            self.dice[i].draw(ui, i in self.selected)
+        self.reach()
+        self.draw_dice()
         self.draw_banner()
 
     def draw_roll_off(self):
@@ -240,7 +257,8 @@ class Upright:
         for i, p in enumerate(players):
             x, y = self.off_spot(i)
             live = i in self.contenders or self.mode in ("off_roll", "busy")
-            ui.text(ui.fit(p.name, "bold", 28, 200), x, y + 106, "bold", 28, CREAM if live else (110, 150, 146), "center")
+            ui.text(ui.fit(p.name, "bold", 28, 200), x, y + 106, "bold", 28,
+                    BRASS if i == self.thrower else CREAM if live else (110, 150, 146), "center")
         y = self.layout()[2] + 36
         if self.mode == "off_won":
             ui.text(ui.fit(f"{players[self.contenders[0]].name} goes first", "display", 46, 640), W / 2, y,
@@ -316,12 +334,12 @@ class Upright:
         y = ui.H - 116
         if self.seat is None:
             ui.text("Who goes first?", 30, ui.H - 280, "display", 46)
-            ui.text("Everyone rolls one die. Highest goes first.", 30, ui.H - 224, "ui", 28, SOFT)
-            if not self.leads:
-                if self.mode == "off_wait":
-                    ui.text("The dice are on their way…", W / 2, y + 48, "bold", 32, BRASS, "center")
-            elif ui.button((30, y, 660, 100), "Roll for first", self.mode == "off_wait" and not self.asked, True, 38):
-                self.do("rolloff")
+            text, mine = self.off_say()
+            ui.text(ui.fit(text, "bold" if mine else "ui", 28, 660), 30, ui.H - 224, "bold" if mine else "ui", 28, BRASS if mine else SOFT)
+            if mine:
+                ui.text("Shake the phone, or tap the button.", 30, ui.H - 172, "ui", 27, SOFT)
+            if ui.button((30, y, 660, 100), "Roll your die", mine, True, 38):
+                self.throw_mine()
             return
         player = game.players[self.seat]
         choosing = self.mode == "choose" and self.human and not self.asked
@@ -333,7 +351,7 @@ class Upright:
         final = game.final_by is not None
         hint = ""
         if self.mode == "ready" and self.human:
-            hint = f"Final round, beat {game.leader_total:,}" if final else "Roll all six dice"
+            hint = f"Final round, beat {game.leader_total:,}" if final else "Shake the phone, or tap Roll"
         elif choosing:
             if not self.selected:
                 hint = "Tap the dice to keep"
@@ -483,7 +501,7 @@ class FreeRoll(Upright, A.FreeRoll):
             self.pick_by_hand()
         found = game.score_of(self.selected) if self.selected and choosing else None
         ready = self.mode == "ready"
-        hint = ("Roll until you bust" if ready else "" if not choosing else "Tap the dice to keep"
+        hint = ("Shake the phone, or tap Roll" if ready else "" if not choosing else "Tap the dice to keep"
                 if not self.selected else "Roll on" if found else "Every die you keep has to score")
         self.status("Free roll", hint, "this run", game.turn_points + (found.points if found else 0))
         if found:
@@ -561,7 +579,7 @@ class Home(home.Home):
         for r, at in home.die_faces():
             cx, cy = x + at * size * .92, y + abs(at) * size * .08
             self.ui.shadow(cx + side * .06, cy + side * .12, side, 1)
-            self.ui.die(cx, cy, side, r, body, pips)
+            self.ui.die(cx, cy, side, r, body, pips, self.app.settings.skin)
 
     def draw_rummy(self, x, y, size):
         w = size * .72
@@ -607,11 +625,11 @@ class Setup(A.Setup):
 
     def draw_players(self, ui, cfg):
         remove = None
-        for i, (name, cpu, body, pips) in enumerate(cfg.players):
+        for i, ((name, cpu, body, pips), skin) in enumerate(zip(cfg.players, cfg.wearing)):
             y = 344 + 102 * i
             if ui.button((38, y - 39, 84, 78), "", ink=True):
                 self.edit(i)
-            ui.die(80, y, 46, dice3d.FACE_UP[5], body, pips)
+            ui.die(80, y, 46, dice3d.FACE_UP[5], body, pips, skin)
             if ui.field((134, y - 39, 280, 78), name, f"Player {i + 1}"):
                 def rename(text, player=cfg.players[i]):
                     player[0] = "".join(c for c in text if c.isprintable()).strip()[:12]
@@ -664,13 +682,16 @@ class Setup(A.Setup):
         self.turn += dt
         r = dice3d.mul(dice3d.rot((0, 0, 1), self.turn * .7), dice3d.rot((1, .35, 0), self.turn * .9 + .4))
         ui.shadow(226, y + 298, 140, 2)
-        ui.die(204, y + 260, 140, r, player[2], player[3])
+        cfg = self.app.settings
+        ui.die(204, y + 260, 140, r, player[2], player[3], cfg.wearing[self.editing])
         for part, label, top in ((2, "Dice", 122), (3, "Pips", 222)):
             on = self.part == part
             if ui.button((374, y + top, 286, 84), label, primary=on, ink=not on, size=32):
                 self.show_part(part)
         if contrast(player[2], player[3]) < 1.8:
-            ui.text("Hard to see!", 517, y + 360, "bold", 30, RED, "center")
+            ui.text("Hard to see!", 204, y + 388, "bold", 27, BRASS, "center")
+        if player is cfg.me and cfg.wear and ui.button((374, y + 326, 286, 84), f"Picture: {cfg.skin_name}", ink=True, size=30):
+            cfg.next_skin()
         for i, color in enumerate(SWATCHES):
             r = (60 + 122 * (i % 5), y + 440 + 96 * (i // 5), 110, 82)
             chosen = player[self.part] == color
@@ -975,9 +996,7 @@ class RummyTable(rummy_table.RummyTable):
         card = self.under_mouse(self.hand_spots(), self.BIG)
         if card is not None:
             if ui.clicked((0, 0, W, ui.H)):
-                self.sounds.play("pick")
-                self.choice = []
-                self.selected = [c for c in self.selected if c != card] if card in self.selected else [*self.selected, card]
+                self.tap(card)
             return
         drawing = self.mine and game.phase == R.DRAW
         if drawing and ui.clicked((*self.DECK, self.MID, self.MID * rummy_table.TALL)):
@@ -1122,8 +1141,8 @@ class OnlineLobby(RummyOptions, Lobby):
             for i, line in enumerate(lines):
                 ui.text(line, 30, ui.H - 190 + 36 * (i - (len(lines) - 1) / 2), "bold", 27, BRASS)
 
-    def draw_die(self, x, y, body, pips):
-        self.ui.die(x, y, 46, dice3d.FACE_UP[5], body, pips)
+    def draw_die(self, x, y, body, pips, skin=""):
+        self.ui.die(x, y, 46, dice3d.FACE_UP[5], body, pips, skin)
 
     def box(self, label, y, thing, name, limit, hint="", color=INK):
         """A labelled text box for thing.name; passwords as dots."""
@@ -1309,7 +1328,7 @@ class OnlineLobby(RummyOptions, Lobby):
                 self.add_computer()
             for i, (name, cpu, body, pips, _) in enumerate(wire.players):
                 y = 256 + pitch * i
-                self.draw_die(74, y, body, pips)
+                self.draw_die(74, y, body, pips, wire.wearing[i])
                 ui.text(name, 116, y, "handb", 33, INK)
                 ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
                 ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
@@ -1340,6 +1359,7 @@ class Phone(A.App):
         self.ui = Screen(platform)
         self.ui.fit_to(*size)
         self.settings = A.Settings()
+        self.ui.skins = Skins(self.settings, A.settings_path().with_name("skins"), self.load_skin)
         self.sounds = Sounds(self.settings, platform)
         self.ui.on_tap = lambda: self.sounds.play("tap")
         self.records = Records(A.settings_path().with_name("records.json"))
@@ -1348,6 +1368,10 @@ class Phone(A.App):
         self.overlay, self.running = None, True
         self.scene, self.asleep = Home(self), False
         self.go_online()
+
+    def load_skin(self, skin, path):
+        """Android keeps the picture; here its name is enough."""
+        return skin if self.platform.skin(skin, str(path)) else None
 
     def go_home(self):
         self.overlay, self.scene = None, Home(self)
@@ -1376,7 +1400,7 @@ class Phone(A.App):
 
     # -- one frame --
     def tick(self, dt, w, h, top, bottom, events=""):
-        """events: lines of down/move x y, up, tap x y, back, text <typed>, failed <why>."""
+        """events: lines of down/move x y, up, tap x y, back, shake, text <typed>, failed <why>."""
         ui = self.ui
         ui.fit_to(w, h, top, bottom)
         ui.out, ui.click, ui.keys, ui.typed, ui.down = [], None, [], "", False
@@ -1391,6 +1415,8 @@ class Phone(A.App):
                     ui.held, ui.down = True, ui.down or kind == "down"
             elif kind == "up":
                 ui.held = False
+            elif kind == "shake" and isinstance(self.scene, A.Table) and not self.overlay:
+                self.scene.jolt()
             elif kind == "back":
                 ui.keys.append(pygame.K_ESCAPE)
             elif kind == "text" and ui.waiting:

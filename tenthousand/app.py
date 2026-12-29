@@ -22,6 +22,7 @@ from .records import KINDS, Records, beats
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .rummy_table import RummySetup, RummyTable
+from .skins import Skins
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
                  SOFT, UI, H, Playing, W)
 
@@ -68,6 +69,8 @@ class Settings:
         self.server = self.code = self.user = ""        # for playing online
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
         self.game = "dice"              # what we last played online
+        self.skins, self.wear = {}, []  # pictures for dice: {skin: (name, digest)}, and those we may use
+        self.skin = ""                  # the one on our own dice
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -91,6 +94,10 @@ class Settings:
             self.game = "rummy" if online.get("game") == "rummy" else "dice"
             self.server, self.code, self.user, self.token = (
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
+            pictures = data.get("skins", {})
+            self.skins = {net.read_skin(s): (str(name), str(digest)) for s, (name, digest) in pictures.get("all", {}).items()}
+            self.wear = [s for s in pictures.get("wear", []) if s in self.skins]
+            self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -100,6 +107,7 @@ class Settings:
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy,
+                 "skins": {"all": self.skins, "wear": self.wear, "on": self.skin},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -109,6 +117,20 @@ class Settings:
     def me(self):
         """The first person in the player list."""
         return next((p for p in self.players if not p[1]), self.players[0])
+
+    @property
+    def wearing(self):
+        """The picture on each player's dice."""
+        return [self.skin if p is self.me else "" for p in self.players]
+
+    def next_skin(self):
+        """Another picture for our own dice, or none."""
+        choices = ["", *self.wear]
+        self.skin = choices[(choices.index(self.skin) + 1) % len(choices)]
+
+    @property
+    def skin_name(self):
+        return self.skins[self.skin][0] if self.skin else "none"
 
     def set_rule(self, **change):
         self.rules = Rules(**{**asdict(self.rules), **change})
@@ -163,7 +185,7 @@ class Die:
     def __init__(self, size=DIE, start=START):
         self.size, self.start = size, start
         self.shown = False
-        self.paint = dice3d.IVORY, dice3d.PIP
+        self.paint = dice3d.IVORY, dice3d.PIP, ""       # body, pips, picture
         self.reset()
 
     def reset(self):
@@ -175,10 +197,10 @@ class Die:
         self.lift = 0.0
         self._cache = None
 
-    def toss(self, face, target, delay):
+    def toss(self, face, target, delay, start=None):
         self.reset()
         self.shown = True
-        start = (self.start[0] + random.uniform(-60, 60), self.start[1] + random.uniform(-40, 40))
+        start = start or (self.start[0] + random.uniform(-60, 60), self.start[1] + random.uniform(-40, 40))
         self.throw = dice3d.Throw(face, start, target, self.size, delay)
         self.pos = start
 
@@ -214,9 +236,11 @@ class Die:
         if selected:
             half = self.side * .84
             ui.box((x - half, y - half - 5, half * 2, half * 2), (32, 96, 90), 22, BRASS, 3)
-        key = side, self.dim, self.r, self.paint
+        body, pips, skin = self.paint
+        skin = ui.skins.get(skin)
+        key = side, self.dim, self.r, body, pips, skin
         if self._cache is None or self._cache[0] != key:
-            img = dice3d.render(self.r, side, body=self.paint[0], pips=self.paint[1])
+            img = dice3d.render(self.r, side, body=body, pips=pips, skin=skin)
             if self.dim:
                 img.fill((150, 158, 160, 255), special_flags=pygame.BLEND_RGBA_MULT)
             self._cache = key, img
@@ -224,8 +248,40 @@ class Die:
         ui.screen.blit(img, img.get_rect(center=ui.pt(x, y - up)))
 
 
+class Hand:
+    """Dice being shaken, by a mouse or finger or with the whole phone."""
+    ENOUGH = 350                        # how far they have to be shaken to be thrown
+
+    def __init__(self, which, dice, throw, pos, phone=False):
+        self.which, self.dice, self.throw, self.pos, self.phone = which, dice, throw, pos, phone
+        self.moved = self.still = 0.0
+        self.force, self.rattle = .15, 0.0
+        self.thrown = False             # let go of; online they are kept until the server says how they fall
+
+    def update(self, dt, pos, sounds):
+        if dt <= 0:
+            return
+        way = math.dist(pos, self.pos)
+        self.pos, self.moved, self.still = pos, self.moved + way, self.still + dt
+        self.force += (min(1, way / dt / 1500) - self.force) * min(1, dt * 12)
+        self.rattle -= dt * self.force
+        if self.rattle < 0 and self.force > .2:
+            sounds.clack(.4 * self.force)
+            self.rattle = random.uniform(.03, .07)
+        across = 3 if len(self.dice) > 4 else 2 if len(self.dice) > 1 else 1
+        rows = -(-len(self.dice) // across)
+        for i, die in enumerate(self.dice):
+            gap, jitter = die.size * .8, die.size * .22 * self.force
+            die.pos = (pos[0] + gap * (i % across - (across - 1) / 2) + random.uniform(-jitter, jitter),
+                       pos[1] + gap * (i // across - (rows - 1) / 2) + random.uniform(-jitter, jitter))
+            die.z = die.size * (1.3 + random.uniform(0, .5) * self.force)
+            axis = random.uniform(-1, 1), random.uniform(-1, 1), random.uniform(-1, 1)
+            die.r = dice3d.mul(dice3d.rot(axis, 16 * self.force * dt), die.r)
+
+
 class Table(Playing):
     """A game in progress."""
+    hand = None                         # dice being shaken
     def __init__(self, app, wire=None):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
         self.wire = wire                # the line to the server when playing online
@@ -234,7 +290,7 @@ class Table(Playing):
         self.preview = None             # dice another player has picked so far
         setup = wire or app.settings
         players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
-        self.paints = [(p[2], p[3]) for p in setup.players]
+        self.paints = [(p[2], p[3], skin) for p, skin in zip(setup.players, setup.wearing)]
         self.needed = None              # face wanted while chasing a straight
         self.before = {k: app.records.value(k) for k in KINDS}
         self.broken = set()             # records set during this game
@@ -246,6 +302,8 @@ class Table(Playing):
         self.seat = None                # whose turn is on show (None during the roll-off)
         self.contenders = list(range(len(players)))
         self.off_rolls = {}
+        self.thrown = {}                # who threw their die in this round of the roll-off -> what it shows
+        self.jolts, self.age = [], 0.0  # when the phone was shaken, on the clock of this table
         self.timer = 0.0
         self.banner = None
         self.plan = None                # what a computer player has decided
@@ -331,6 +389,8 @@ class Table(Playing):
         self.step += 1
         self.asked, self.preview = False, None
         self.selected = set(dice)
+        if self.hand and not self.hand.thrown:
+            self.hand = None
         {"rolloff": self.roll_off, "roll": self.roll, "keep": self.keep_and_roll,
          "bank": self.bank, "chase": self.chase}[move]()
 
@@ -391,7 +451,7 @@ class Table(Playing):
         while wire.stream and self.hold <= 0:
             msg = wire.stream[0]
             kind = msg["t"]
-            if not self.idle and (kind in ("act", "lobby") or kind == "start" and "log" not in msg):
+            if not self.idle and (kind in ("act", "lobby", "off") or kind == "start" and "log" not in msg):
                 return
             if kind == "act":
                 move, dice = msg["do"], net.read_dice(msg["dice"])
@@ -406,6 +466,11 @@ class Table(Playing):
                 self.make(move, dice)
                 continue
             wire.stream.popleft()
+            if kind == "off":
+                if self.mode != "off_wait" or msg["n"] != self.step or msg["seat"] not in self.to_throw:
+                    raise ValueError("out of step")
+                self.throw_off(msg["seat"], net.read_dice([msg["face"]], 6, 1)[0])
+                continue
             wire.take(msg)
             if kind == "start":
                 self.app.go_table(wire)
@@ -460,12 +525,15 @@ class Table(Playing):
             if len(player.history) > turns:
                 rail = []
         self.toast = None
-        if not self.step:
-            return
-        if len(self.contenders) > 1:            # tied so far
+        if len(self.contenders) > 1:            # tied so far, or some still have to throw
             for i, face in self.off_rolls.items():
                 self.lay(i, face, self.off_spot(i), self.paints[i])
                 self.dice[i].dim = i not in self.contenders
+            for i, face in self.wire.thrown:
+                if i not in self.to_throw:
+                    raise ValueError("out of step")
+                self.thrown[i] = face
+                self.lay(i, face, self.off_spot(i), self.paints[i])
             return
         self.start_turn()
         if game.phase == CHOOSE:
@@ -484,25 +552,78 @@ class Table(Playing):
         die.shown, die.pos, die.r, die.paint = True, spot, dice3d.FACE_UP[face], paint
 
     # -- who goes first ----------------------------------------------------------
+    # Everyone throws their own die, computers by themselves. Then the move "rolloff" takes it from there.
+    @property
+    def to_throw(self):
+        return [i for i in self.contenders if i not in self.thrown] if len(self.contenders) > 1 else []
+
+    @property
+    def thrower(self):
+        """Who may throw their die on this device now, or None."""
+        if self.mode != "off_wait" or self.asked or not self.to_throw:
+            return None
+        if not self.wire:
+            first = self.to_throw[0]
+            return None if self.game.players[first].cpu else first
+        return self.wire.you if self.wire.on and "throw" in self.wire.can and self.wire.you in self.to_throw else None
+
+    def throw_mine(self):
+        if self.thrower is None:
+            return
+        if self.wire:
+            self.asked = True
+            self.wire.ask(self.step, "throw", [])
+        else:
+            self.throw_off(self.thrower, self.game.rng.randint(1, 6))
+
+    def throw_off(self, i, face):
+        start = None
+        if self.hand and i in self.hand.which:
+            if self.hand.thrown:
+                start = self.hand.dice[0].pos
+            self.hand = None
+        if self.wire and i == self.wire.you:
+            self.asked = False
+        self.thrown[i], self.timer = face, .7
+        self.dice[i].paint = self.paints[i]
+        if start is None:
+            self.sounds.play("shake")
+        self.dice[i].toss(face, self.off_spot(i), 0 if start else .35, start)
+
     def roll_off(self):
-        rolls, top = self.game.roll_off(self.contenders)
+        rolls, top = self.game.roll_off(self.contenders, {} if self.wire else self.thrown)
         self.off_rolls.update(rolls)
-        self.sounds.play("shake")
+        late = [i for i in rolls if self.thrown.get(i) != rolls[i]]     # all of them with an older server
+        self.contenders, self.thrown, self.hand = top, {}, None
         def go():
-            for k, i in enumerate(rolls):
+            for k, i in enumerate(late):
                 self.dice[i].paint = self.paints[i]
                 self.dice[i].toss(rolls[i], self.off_spot(i), k * .05)
             self.mode = "off_roll"
-        for i in self.contenders:
+        if not late:
+            go()
+            return
+        self.sounds.play("shake")
+        for i in late:
             self.dice[i].shown = False
-        self.contenders = top
         self.wait(.5, go)
+
+    def off_say(self):
+        """(what to do in the roll-off, whether it is up to someone here)"""
+        if self.thrower is not None:
+            return "Roll your die" if self.wire else f"{self.game.players[self.thrower].name}, roll your die", True
+        if self.wire and self.mode == "off_wait":
+            late = [self.game.players[i].name for i in self.to_throw if i != self.wire.you]
+            if "throw" not in self.wire.can or not late:
+                return "The dice are on their way…", False
+            return f"Waiting for {late[0]}" + (f" and {len(late) - 1} more" if len(late) > 1 else ""), False
+        return "Everyone rolls one die. Highest goes first.", False
 
     def off_done(self):
         for i in range(len(self.game.players)):
             self.dice[i].dim = i not in self.contenders
         if len(self.contenders) > 1:
-            self.mode = "off_wait"
+            self.mode, self.timer = "off_wait", 1.0
             return
         first = self.contenders[0]
         self.game.set_first(first)
@@ -526,7 +647,79 @@ class Table(Playing):
         self.mode = "ready"
         self.timer = .8
 
+    # -- shaking the dice ----------------------------------------------------------
+    def throwable(self):
+        """(dice to take in the hand, whose, what throwing them does), or None if I may not throw now."""
+        game = self.game
+        if self.thrower is not None:
+            return [self.thrower], self.thrower, self.throw_mine
+        if self.seat is None or not self.human or self.asked:
+            return None
+        if self.mode == "ready":
+            return list(game.active), self.seat, lambda: self.do("roll")
+        if self.mode == "choose" and self.selected and game.score_of(self.selected):
+            rest = [i for i in game.active if i not in self.selected]
+            return rest or list(range(6)), self.seat, lambda: self.do("keep", self.selected)
+        return None
+
+    def take_up(self, pos, phone=False):
+        what = self.throwable()
+        if what:
+            which, whose, throw = what
+            dice = [self.new_die() for _ in which]
+            for die in dice:
+                die.shown, die.paint = True, self.paints[whose]
+                die.r = dice3d.FACE_UP[random.randint(1, 6)]
+            self.hand = Hand(which, dice, throw, pos, phone)
+            self.hand.update(.001, pos, self.sounds)
+
+    def reach(self):
+        """Pressing the felt takes the dice in the hand."""
+        if self.ui.click and self.ui.over(FELT) and not self.hand:
+            self.take_up(self.ui.mouse)
+
+    def jolt(self):
+        """The phone was shaken."""
+        self.jolts = [t for t in self.jolts if self.age - t < .9] + [self.age]
+        if self.hand and self.hand.phone:
+            self.hand.still = 0
+        elif not self.hand and len(self.jolts) >= 3:
+            self.take_up(self.middle, True)
+            if self.hand:
+                self.sounds.play("shake")
+
+    middle = 445, 370                   # where dice are while the phone is shaken
+
+    def shake(self, dt):
+        """The dice in the hand."""
+        hand, ui = self.hand, self.ui
+        if hand.thrown:
+            if not self.asked:          # the server did not agree
+                self.hand = None
+            return
+        what = self.throwable()
+        if self.app.overlay or not what or what[0] != hand.which:
+            self.hand = None
+            return
+        if hand.phone:
+            x, y = self.middle
+            swing = 60 if hand.still < .2 else 0
+            hand.update(dt, (x + swing * math.sin(self.age * 31), y + swing * math.sin(self.age * 23)), self.sounds)
+            go = done = hand.still > .4
+        else:
+            done, go = not ui.held, hand.moved >= hand.ENOUGH
+            if not done:
+                hand.update(dt, ui.mouse, self.sounds)
+        if done:
+            self.hand, self.jolts = hand if go else None, []
+            if go:
+                hand.thrown = True
+                hand.throw()
+
     def roll(self):
+        if self.hand:                   # shaken already
+            self.throw()
+            return
         self.sounds.play("shake")
         self.mode = "busy"
         for i in self.game.active:
@@ -540,8 +733,9 @@ class Table(Playing):
             for d in self.dice:
                 d.shown = False
         values = self.game.roll()
+        hand, self.hand = self.hand, None
         for k, (i, spot) in enumerate(zip(values, self.spots(len(values)))):
-            self.dice[i].toss(values[i], spot, k * .045)
+            self.dice[i].toss(values[i], spot, k * .045, hand and hand.dice[k].pos)
         self.mode = "rolling"
 
     def bust_line(self):
@@ -637,7 +831,10 @@ class Table(Playing):
         if self.game.hot:
             self.sounds.play("hot")
             self.say("Hot dice!", "All six scored. Roll them all again.", 1.5, BRASS)
-            self.wait(1.5, self.roll)
+            if self.hand:
+                self.roll()
+            else:
+                self.wait(1.5, self.roll)
         else:
             self.roll()
 
@@ -683,6 +880,9 @@ class Table(Playing):
             if self.app.scene is not self:
                 return
             self.hold = max(0, self.hold - dt)
+        self.age += dt
+        if self.hand:
+            self.shake(dt)
         robot = self.leads and not self.asked and self.seat is not None and self.game.player.cpu
         for i, d in enumerate(self.dice):
             d.update(dt, i in self.selected, self.sounds)
@@ -702,9 +902,12 @@ class Table(Playing):
             self.off_done()
         elif self.mode == "rolling" and self.settled:
             self.landed()
-        elif self.mode == "off_wait" and self.leads and not self.asked and all(
-                self.game.players[i].cpu for i in self.contenders):
-            self.do("rolloff")
+        elif self.mode == "off_wait" and self.leads:
+            left = self.to_throw
+            if not left and self.settled:
+                self.do("rolloff")
+            elif left and self.game.players[left[0]].cpu and self.timer <= 0:
+                self.throw_off(left[0], self.game.rng.randint(1, 6))
         elif self.mode == "ready" and robot and self.timer <= 0:
             self.do("roll")
         elif self.mode == "choose" and robot and self.timer <= 0:
@@ -726,10 +929,21 @@ class Table(Playing):
             self.draw_roll_off()
         self.draw_pad()
         self.draw_controls()
-        order = sorted((i for i in range(6) if self.dice[i].shown), key=lambda i: self.dice[i].pos[1])
-        for i in order:
-            self.dice[i].draw(ui, i in self.selected)
+        if self.throwable() and not self.hand and self.mode in ("off_wait", "ready"):
+            ui.text("Hold the mouse button here, shake, and let go to throw", 445, 602, "ui", 17, SOFT, "center", 170)
+        self.reach()
+        self.draw_dice()
         self.draw_banner()
+
+    def draw_dice(self):
+        if self.app.overlay and self.hand and not self.hand.thrown:
+            self.hand = None            # the menu was opened
+        held = self.hand.which if self.hand else ()
+        for i in sorted((i for i in range(6) if self.dice[i].shown and i not in held), key=lambda i: self.dice[i].pos[1]):
+            self.dice[i].draw(self.ui, i in self.selected)
+        if self.hand:
+            for die in self.hand.dice:
+                die.draw(self.ui, False)
 
     def draw_roll_off(self):
         ui, players = self.ui, self.game.players
@@ -739,7 +953,7 @@ class Table(Playing):
             x = 445 + (i - (n - 1) / 2) * step
             live = i in self.contenders or self.mode in ("off_roll", "busy")
             name = ui.fit(p.name, "bold", 18, step - 10)
-            ui.text(name, x, 445, "bold", 18, CREAM if live else (110, 150, 146), "center")
+            ui.text(name, x, 445, "bold", 18, BRASS if i == self.thrower else CREAM if live else (110, 150, 146), "center")
         if self.mode == "off_won":
             ui.text(f"{players[self.contenders[0]].name} goes first", 445, 540, "display", 34, BRASS, "center")
         elif self.mode == "off_wait" and self.off_rolls:
@@ -781,13 +995,10 @@ class Table(Playing):
             return
         if self.seat is None:
             ui.text("Who goes first?", 34, 696, "display", 28)
-            ui.text("Everyone rolls one die. Highest goes first.", 34, 734, "ui", 18, SOFT)
-            if not self.leads:
-                if self.mode == "off_wait":
-                    ui.text("The dice are on their way…", 860, 718, "bold", 20, BRASS, "midright")
-            elif ui.button((640, 682, 220, 72), "Roll for first", self.mode == "off_wait" and not self.asked,
-                           True, 21, ROLL_KEYS + BANK_KEYS):
-                self.do("rolloff")
+            text, mine = self.off_say()
+            ui.text(ui.fit(text, "bold" if mine else "ui", 18, 590), 34, 734, "bold" if mine else "ui", 18, BRASS if mine else SOFT)
+            if ui.button((640, 682, 220, 72), "Roll your die", mine, True, 21, ROLL_KEYS + BANK_KEYS):
+                self.throw_mine()
             return
 
         player = game.players[self.seat]
@@ -1012,7 +1223,7 @@ class FreeRoll(Table):
         # The minimum first score is about banking, which there is none of here.
         rules = replace(app.settings.rules, opening=False)
         self.game = Game([Player(name.strip() or "Player 1")], rules)
-        self.paints = [(body, pips)]
+        self.paints = [(body, pips, app.settings.skin)]
         self.top = []                   # best runs so far: (points, rolls)
         self.runs = self.sum = 0
         self.start_turn()
@@ -1163,7 +1374,7 @@ class Setup:
                 self.focus = (self.focus + 1) % len(cfg.players)
                 self.blink = 0
         remove = None
-        for i, (name, cpu, body, pips) in enumerate(cfg.players):
+        for i, ((name, cpu, body, pips), skin) in enumerate(zip(cfg.players, cfg.wearing)):
             y = 270 + i * 62
             ui.text(f"{i + 1}.", 92, y, "hand", 21, FADED)
             field = (122, y - 24, 178, 46)
@@ -1181,7 +1392,7 @@ class Setup:
                 self.focus, clicked_name, self.blink = i, True, 0
             if ui.button((308, y - 21, 46, 42), "", ink=True):
                 self.edit(i)
-            img = dice3d.still(dice3d.FACE_UP[5], ui.px(25), body=body, pips=pips)
+            img = dice3d.still(dice3d.FACE_UP[5], ui.px(25), body=body, pips=pips, skin=ui.skins.get(skin))
             ui.screen.blit(img, img.get_rect(center=ui.pt(331, y)))
             if ui.button((362, y - 21, 130, 42), "Computer" if cpu else "Person", size=17, ink=True):
                 cfg.players[i][1] = not cpu
@@ -1227,7 +1438,8 @@ class Setup:
         side = ui.px(118)
         blob = dice3d.shadow(side // 4 * 4, 2)
         ui.screen.blit(blob, blob.get_rect(center=ui.pt(464, 402)))
-        img = dice3d.render(r, side, body=player[2], pips=player[3])
+        cfg = self.app.settings
+        img = dice3d.render(r, side, body=player[2], pips=player[3], skin=ui.skins.get(cfg.wearing[self.editing]))
         ui.screen.blit(img, img.get_rect(center=ui.pt(444, 366)))
 
         for part, label, x in ((2, "Dice", 600), (3, "Pips", 784)):
@@ -1265,6 +1477,8 @@ class Setup:
                 self.set_color(round(255 * v) for v in colorsys.hsv_to_rgb(*self.hsv))
             cx = x + w * self.hsv[k]
             ui.box((cx - 7, y - 15, 14, 30), CREAM, 6, INK, 2)
+        if player is cfg.me and cfg.wear and ui.button((322, 548, 244, 42), f"Picture: {cfg.skin_name}", size=18, ink=True):
+            cfg.next_skin()
         if contrast(player[2], player[3]) < 1.8:
             ui.text("These pips will be hard to see.", 600, 546, "ui", 17, RED)
 
@@ -1333,6 +1547,7 @@ class App:
         pygame.display.set_mode(size, pygame.RESIZABLE)
         self.ui = UI()
         self.settings = Settings()
+        self.ui.skins = Skins(self.settings, settings_path().with_name("skins"), self.load_skin)
         self.sounds = Sounds(self.settings)
         self.records = Records(settings_path().with_name("records.json"))
         self.updater = update.Updater()
@@ -1346,6 +1561,13 @@ class App:
         self.running = True
         self.scene = Home(self)
         self.go_online()
+
+    @staticmethod
+    def load_skin(skin, path):
+        try:
+            return pygame.image.load(str(path)).convert_alpha()
+        except (OSError, pygame.error):
+            return None
 
     # -- changing screens ------------------------------------------------------------
     def go_home(self):
@@ -1380,7 +1602,7 @@ class App:
         cfg = self.settings
         if password or cfg.token:
             _, _, body, pips = cfg.me
-            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code)
+            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, cfg.skin)
 
     def hang_up(self):
         if self.line:
@@ -1401,10 +1623,13 @@ class App:
     def sign_out(self):
         self.line.say(t="signout")
         self.line.signed_out = True
+        self.ui.skins.forget()
         self.hang_up()
 
     def keep_in_touch(self):
         """Listen to the server on screens that do not do so themselves."""
+        if self.line and self.line.on:
+            self.ui.skins.keep_up(self.line)
         if self.line and not self.scene.wire:
             self.line.poll()
             self.remember()

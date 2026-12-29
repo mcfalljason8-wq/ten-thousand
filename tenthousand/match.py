@@ -13,6 +13,7 @@ class Match:
         self.game = Game([Player(name) for name in names], rules, Feed())
         self.dice = rng or random.SystemRandom()
         self.contenders = list(range(len(names)))
+        self.thrown = {}                        # seat -> die, in the roll-off that is going on
         self.step = 0
 
     @property
@@ -23,6 +24,16 @@ class Match:
     @property
     def over(self):
         return self.game.phase == OVER
+
+    @property
+    def to_throw(self):
+        """Who still has to throw a die in the roll-off."""
+        return [i for i in self.contenders if i not in self.thrown] if len(self.contenders) > 1 else []
+
+    def throw(self, seat):
+        """One of them does. The move "rolloff" then takes in what everybody threw."""
+        self.thrown[seat] = self.dice.randint(1, 6)
+        return self.thrown[seat]
 
     def allowed(self, move, dice):
         game = self.game
@@ -46,11 +57,13 @@ class Match:
         game = self.game
         count = {"rolloff": len(self.contenders), "roll": len(game.active), "bank": 0, "chase": 1,
                  "keep": len(game.active) - len(dice) or 6}[move]
-        rolls = [self.dice.randint(1, 6) for _ in range(count)]
+        rolls = ([self.thrown.get(i) or self.dice.randint(1, 6) for i in self.contenders] if move == "rolloff"
+                 else [self.dice.randint(1, 6) for _ in range(count)])
         game.rng.rolls.extend(rolls)
         self.step += 1
         if move == "rolloff":
             _, self.contenders = game.roll_off(self.contenders)
+            self.thrown = {}
             if len(self.contenders) == 1:
                 game.set_first(self.contenders[0])
         elif move == "chase":

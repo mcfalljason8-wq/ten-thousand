@@ -60,6 +60,65 @@ def touch(tmp_path, monkeypatch):
     return t
 
 
+def test_shaking_the_phone(touch):
+    phone = touch.phone
+    phone.settings.players = [A.seat("Ann"), A.seat("Bo")]
+    touch.tap("Start game")
+    t = phone.scene
+    t.game.rng = random.Random(4)
+
+    def shake(times):
+        for _ in range(times):
+            touch.go(2, "shake", dt=.05)
+    shake(2)
+    touch.go(20)
+    assert t.hand is None and not t.thrown, "a bump is not shaking"
+    shake(3)
+    assert t.hand and t.hand.which == [0]
+    shake(8)
+    assert t.hand and not t.thrown, "as long as it is being shaken"
+    touch.go(12)
+    assert t.hand is None and list(t.thrown) == [0]
+    while t.mode != "ready":
+        if t.thrower is not None:
+            shake(4)
+            touch.go(12)
+        touch.go()
+    n = t.step
+    phone.overlay = "menu"
+    shake(6)
+    assert t.hand is None
+    phone.overlay = None
+    shake(5)
+    assert len(t.hand.dice) == 6 and touch.out.count("\nD\t") == 6
+    touch.go(12)
+    assert t.step == n + 1 and t.mode in ("rolling", "choose", "bust")
+
+
+def test_shaking_with_a_finger(touch):
+    phone = touch.phone
+    t = phone.scene = M.FreeRoll(phone)
+    t.game.rng = random.Random(4)
+    touch.go()
+    x, y = phone.ui.pt(*t.middle)
+    touch.go(1, f"down {x} {y}")
+    assert t.hand
+    for i in range(8):
+        touch.go(1, f"move {x + 150 * (i % 2)} {y}")
+    touch.go(1, "up")
+    assert t.step == 1 and t.mode == "rolling"
+    while t.mode == "rolling":
+        touch.go()
+    touch.tap("Best pick")
+    chosen = set(t.selected)
+    assert chosen
+    die = phone.ui.pt(*t.dice[min(chosen)].pos)
+    touch.go(1, "down {} {}".format(*die))
+    assert t.hand is None, "that is choosing a die"
+    touch.go(1, "tap {} {}".format(*die))
+    assert min(chosen) not in t.selected
+
+
 @pytest.mark.parametrize("size,seats,house", [((1080, 2340), 2, False), ((720, 1280), 6, True), ((1600, 2000), 3, True)])
 def test_whole_game_by_touch(touch, size, seats, house):
     touch.size = size
@@ -73,7 +132,7 @@ def test_whole_game_by_touch(touch, size, seats, house):
         if table.mode == "over":
             break
         if table.mode == "off_wait":
-            touch.tap("Roll for first")
+            touch.tap("Roll your die") if table.thrower is not None else touch.go()
         elif table.human and table.mode == "ready":
             touch.tap("Roll 6")
         elif table.human and table.mode == "choose":
@@ -382,6 +441,7 @@ class Wire(net.Online):
                        for i, s in enumerate(["lobby", "waiting", "playing", "away"] * 4)]
         self.rooms = [dict(room=i, game="rummy" if i % 2 else "dice", names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
         self.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(5)]
+        self.wearing = [""] * 5
         self.chat.extend(("WWWWWWWWWWWW", text) for text in ("W" * 200, "short", "many words " * 18) * 5)
         self.hall_chat.extend(self.chat)
         self.owner, self.unread = 0, 12
@@ -520,7 +580,7 @@ for kind in (mobile.Table, mobile.FreeRoll):
     t = phone.scene = kind(phone)
     for _ in range(3000):
         go()
-        if t.mode == "off_wait": t.do("rolloff")
+        if t.mode == "off_wait": t.throw_mine()
         elif t.human and t.mode == "ready": t.do("roll")
         elif t.human and t.mode == "choose": t.pick_best(); go(); t.do("keep", t.selected)
 for phone.overlay in ("menu", "scoring", "records", "pad"): go()

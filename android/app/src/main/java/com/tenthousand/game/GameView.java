@@ -109,6 +109,12 @@ public class GameView extends View {
         invalidate();
     }
 
+    boolean skin(String name, String path) {
+        Bitmap b = BitmapFactory.decodeFile(path);
+        if (b != null) dice.skins.put(name, b);
+        return b != null;
+    }
+
     double width(String text, String font) {
         ruler.setTypeface(fonts.get(font));
         return ruler.measureText(text);

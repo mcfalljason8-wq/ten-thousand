@@ -27,9 +27,10 @@ class Game:
         self._begin_turn()
 
     # -- who goes first ----------------------------------------------------
-    def roll_off(self, contenders):
-        """One die each. Returns ({player: die}, players tied for highest)."""
-        rolls = {i: self.rng.randint(1, 6) for i in contenders}
+    def roll_off(self, contenders, thrown=()):
+        """One die each; thrown: {player: die} for who threw theirs already.
+        Returns ({player: die}, players tied for highest)."""
+        rolls = {i: thrown[i] if i in thrown else self.rng.randint(1, 6) for i in contenders}
         top = max(rolls.values())
         return rolls, [i for i in contenders if rolls[i] == top]
 

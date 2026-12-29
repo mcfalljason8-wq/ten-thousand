@@ -34,7 +34,7 @@ class Lobby(RummyOptions):
         if cfg.token and not app.line and not note:
             app.go_online()
         if app.line:
-            app.line.look(self.me[2], self.me[3])
+            app.line.look(self.me[2], self.me[3], cfg.skin)
 
     @property
     def wire(self):
@@ -266,8 +266,8 @@ class Lobby(RummyOptions):
         elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             self.view, self.guest = "", None
 
-    def draw_die(self, x, y, body, pips):
-        img = dice3d.still(dice3d.FACE_UP[5], self.ui.px(28), body=body, pips=pips)
+    def draw_die(self, x, y, body, pips, skin=""):
+        img = dice3d.still(dice3d.FACE_UP[5], self.ui.px(28), body=body, pips=pips, skin=self.ui.skins.get(skin))
         self.ui.screen.blit(img, img.get_rect(center=self.ui.pt(x, y)))
 
     def boxes(self, fields, busy=False):
@@ -429,7 +429,7 @@ class Lobby(RummyOptions):
             ui.text("Players", 92, 212, "handb", 28, INK)
             for i, (name, cpu, body, pips, _) in enumerate(wire.players):
                 y = 264 + 58 * i
-                self.draw_die(110, y, body, pips)
+                self.draw_die(110, y, body, pips, wire.wearing[i])
                 ui.text(name, 142, y - 2, "handb", 21, INK)
                 ui.line(92, y + 26, 568, y + 26, PAPER_LINE)
                 ui.text(self.seat_note(i), 490 if wire.runs else 568, y, "ui", 17, FADED, "midright")

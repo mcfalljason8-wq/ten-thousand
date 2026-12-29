@@ -126,8 +126,8 @@ def act(table):
     """Play a sensible move for whoever sits at this PC."""
     if table.asked:
         return
-    if table.mode == "off_wait" and table.leads:
-        table.do("rolloff")
+    if table.mode == "off_wait":
+        table.throw_mine()
     elif table.human and table.mode == "ready":
         table.do("roll")
     elif table.human and table.mode == "choose":
@@ -138,6 +138,15 @@ def act(table):
             table.do("chase")
         else:
             table.do("bank" if points >= 500 and game.can_bank(points) else "keep", table.selected)
+
+
+def throw_all(apps):
+    """The roll-off, until someone's turn begins."""
+    def step():
+        for a in apps:
+            a.scene.throw_mine()
+        return all(a.scene.mode == "ready" for a in apps)
+    until(step, *apps, seconds=20)
 
 
 def state(table):
@@ -181,6 +190,119 @@ def test_whole_games(world, place, monkeypatch, names, computers):
     assert all(isinstance(a.scene, A.Table) and a.scene.mode != "over" for a in apps)
     apps[0].scene.end_for_all()
     until(lambda: all(isinstance(a.scene, Lobby) and a.scene.where == "room" for a in apps), *apps)
+
+
+def test_each_throws_their_own_die(world, place, monkeypatch):
+    monkeypatch.setitem(S.PACE, "rolloff", 60)
+    a, b, c = connect(world, place, ("Ann", "Bo", "Cy"), computers=1)
+    c.scene.wire.leave()
+    until(lambda: len(a.scene.wire.players) == 3, a, b)
+    ann, bo = begin([a, b])
+    until(lambda: ann.thrown.keys() == bo.thrown.keys() == {2}, a, b)       # the computer
+    for _ in range(10):
+        tick(a, b)
+    assert ann.off_say() == ("Roll your die", True) and place.room.match.step == 0
+    ann.throw_mine()
+    ann.throw_mine()
+    until(lambda: 0 in ann.thrown and 0 in bo.thrown, a, b)
+    assert ann.thrower is None and ann.off_say() == ("Waiting for Bo", False) and bo.thrower == 1
+    # Someone who comes back sees what has been thrown so far
+    b.hang_up()
+    b.go_lobby()
+    until(lambda: b.line.on and b.line.rooms, a, b)
+    b.line.join(place.room.id)
+    until(lambda: isinstance(b.scene, A.Table) and b.scene is not bo, a, b)
+    bo = b.scene
+    assert bo.thrown == ann.thrown and all(bo.dice[i].shown for i in (0, 2)) and not bo.dice[1].shown
+    bo.throw_mine()
+    until(lambda: ann.step == bo.step == 1 and ann.mode != "off_roll" and bo.mode != "off_roll", a, b)
+    assert ann.off_rolls == bo.off_rolls and ann.contenders == bo.contenders == place.room.match.contenders
+
+
+def test_the_roll_off_with_older_versions(world, place, monkeypatch):
+    """An older game is thrown for, and an older server throws for everyone."""
+    b = world()
+    monkeypatch.setattr(net, "CAN", [])
+    a, = connect(world, place, ("Ann",))
+    monkeypatch.setattr(net, "CAN", ["throw"])
+    enter(b, place, "Bo")
+    until(lambda: b.scene.where == "hall" and b.scene.wire.rooms, a, b)
+    b.scene.wire.join(place.room.id)
+    until(lambda: len(a.scene.wire.players) == 2, a, b)
+    ann, bo = begin([a, b])
+    until(lambda: 0 in bo.thrown, a, b)
+    assert bo.thrower == 1
+    bo.throw_mine()
+    until(lambda: bo.step >= 1, a, b)
+    a.scene.end_for_all()
+    until(lambda: a.scene.where == b.scene.where == "room" if isinstance(a.scene, Lobby) and isinstance(b.scene, Lobby) else False, a, b)
+    monkeypatch.setattr(S.Room, "play_on", lambda self, now: self.match.seat is None and self.make("rolloff", []))
+    b.line.can = set()
+    ann, bo = begin([a, b])
+    assert bo.thrower is None and bo.off_say()[0] == "The dice are on their way…" or bo.step
+    until(lambda: bo.seat is not None, a, b)
+    assert bo.off_rolls.keys() == {0, 1}
+
+
+def test_shaking_online(world, place):
+    a, b = connect(world, place)
+    tables = begin([a, b])
+    ann = tables[0]
+    throw_all([a, b])
+
+    def my_turn():
+        act(tables[1])
+        return ann.human and ann.mode == "ready"
+    until(my_turn, a, b, seconds=20)
+    a.ui.held = True
+    ann.take_up((400, 300))
+    for i in range(8):
+        a.ui.click, a.ui.mouse, a.ui.keys = None, (400 + 80 * (i % 2), 300), []
+        a.frame(.03)
+    step = ann.step
+    a.ui.held = False
+    a.frame(.03)
+    assert ann.hand and ann.hand.thrown and ann.step == step, "kept in the hand until the server answers"
+    until(lambda: ann.step == step + 1, a, b)
+    assert ann.hand is None and all(d.throw for d in ann.dice)
+
+
+def test_pictures_for_some(world, place, tmp_path, monkeypatch):
+    """Who may wear one, that others see it, and that more people get it without starting anything again."""
+    import json as J
+
+    from tests.test_app import picture
+    folder = tmp_path / "skins"
+    folder.mkdir()
+    (folder / "star.png").write_bytes(picture())
+    (folder / "skins.json").write_text(J.dumps({"star": {"name": "Star", "picture": "star.png", "for": ["ANN"]}}))
+    place.server.skins = S.Skins(folder)
+    monkeypatch.setattr(A, "settings_path", lambda: tmp_path / "data" / "settings.json")
+    a, b = connect(world, place)
+    until(lambda: a.settings.skin == "star" and a.ui.skins.get("star") and place.server.find("ann").skin == "star", a, b)
+    assert not b.settings.wear and not b.settings.skin
+    a.scene.wire.leave()
+    until(lambda: a.scene.where == "hall" and place.room.owner is not None, a, b)
+    a.scene.wire.join(place.room.id)
+    until(lambda: a.scene.where == "room" and len(b.scene.wire.players) == 2, a, b)
+    b.ui.skins.pictures.clear()
+    begin([b, a])
+    me = b.scene.wire.you
+    assert b.scene.paints[1 - me][2] == "star" and b.scene.paints[me][2] == ""
+    until(lambda: b.ui.skins.get("star"), a, b)
+    # Bo asks for it anyway
+    b.line.look((1, 2, 3), (4, 5, 6), "star")
+    until(lambda: place.server.find("bo").body == (1, 2, 3), a, b)
+    assert place.server.find("bo").skin == ""
+    # A broken file changes nothing; a good one counts at once
+    for text in ("{", '{"star": {"picture": "none.png", "for": "everybody"}}', '{"star": {"picture": "star.png", "for": "Bo"}}'):
+        (folder / "skins.json").write_text(text)
+        place.server.skins.look()
+        assert place.server.skins.allowed("ann") == ["star"] and not place.server.skins.allowed("bo")
+    (folder / "skins.json").write_text('{"star": {"picture": "star.png", "for": "everybody"}}')
+    until(lambda: b.settings.wear == ["star"] and place.server.find("bo").skin == "star", a, b)
+    a.sign_out()
+    assert a.settings.skin == "" and not a.settings.wear
 
 
 def test_through_the_buttons(world, place):
@@ -297,7 +419,7 @@ def test_signing_out_and_in(world, place):
 def test_others_see_picks(world, place):
     apps = connect(world, place)
     tables = begin(apps)
-    until(lambda: all(t.mode == "ready" for t in tables), *apps)
+    throw_all(apps)
     for _ in range(20):
         me, other = sorted(tables, key=lambda t: not t.human)
         if me.human and not me.asked and me.mode == "ready":
@@ -394,7 +516,9 @@ def test_server_restarts(world, place):
 def test_menu_does_not_pause_an_online_game(world, place):
     apps = connect(world, place)
     tables = begin(apps)
+    tables[1].throw_mine()
     apps[1].overlay = "menu"
+    tables[0].throw_mine()
     until(lambda: tables[1].step >= 1, *apps)
 
 
@@ -495,6 +619,7 @@ def test_coming_in_at_any_moment(world, house):
         players, you, owner, game_no, log, on, room, unread, ended = seats, 0, 0, 1, [], True, 1, 0, None
         owns = runs = staticmethod(lambda *_: True)
         close = staticmethod(lambda: None)
+        wearing, thrown, can = ["", "", ""], [], {"throw"}
     wire = Wire()
     wire.rules = rules
     seen = set()
