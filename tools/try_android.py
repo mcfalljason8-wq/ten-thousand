@@ -16,6 +16,7 @@ os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", APPDATA=str(
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tenthousand import app as A  # noqa: E402
 from tenthousand import rummy_table as T  # noqa: E402
+from tenthousand import server as S  # noqa: E402
 from tests import test_rummy_net as RN  # noqa: E402
 from tests.test_net import CODE, Place, act, enter, state, tick  # noqa: E402
 
@@ -195,6 +196,18 @@ def press(*wanted):
     return False
 
 
+def picture_for(place, name):
+    """Lets someone wear a picture on their dice: an arrow up, red at its left and blue at its right."""
+    folder, pg = Path("pc-data/for-dice"), A.pygame
+    folder.mkdir(parents=True, exist_ok=True)
+    s = pg.Surface((128, 128), pg.SRCALPHA)
+    pg.draw.polygon(s, (220, 40, 40), [(64, 0), (0, 64), (32, 64), (32, 128), (64, 128)])
+    pg.draw.polygon(s, (40, 80, 230), [(64, 0), (128, 64), (96, 64), (96, 128), (64, 128)])
+    pg.image.save(s, str(folder / "arrow.png"))
+    (folder / "skins.json").write_text(json.dumps({"arrow": {"name": "Arrow", "picture": "arrow.png", "for": [name]}}))
+    place.server.skins = S.Skins(folder)
+
+
 def installed():
     return re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", APP)).group(1)
 
@@ -297,6 +310,7 @@ def main():
     print("finding the server", flush=True)
     A.dice3d.render = lambda r, side, **k: A.pygame.Surface((4, 4))
     place = Place()
+    picture_for(place, "Zoe")
     tap("Play online")
     tap("I am new here")
     type_in("at least 8 characters", "zoe-has-a-secret", "password")
@@ -338,6 +352,11 @@ def main():
 
     def turns():
         return isinstance(pc.scene, A.Table) and all(len(p.history) >= 2 for p in pc.scene.game.players)
+    rest(1)
+    tap("Roll your die")
+    rest(2)
+    shot("picture")
+    assert re.search("\tarrow$", adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), "no picture on the dice"
     play(300, turns)
     shot("against-pc")
     assert turns(), state(pc.scene)
