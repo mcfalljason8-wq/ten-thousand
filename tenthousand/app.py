@@ -19,6 +19,7 @@ from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, Records, beats
 from .rules import WINNING_SCORE, Rules, best, kind_value
+from .rummy_ai import LEVELS
 from .rummy_table import RummySetup
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
                  SOFT, UI, H, Playing, W)
@@ -64,7 +65,7 @@ class Settings:
         self.sound = True
         self.busts = "points"
         self.server = self.code = self.user = ""        # for playing online
-        self.rummy = {"target": 500, "computers": 2}
+        self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -81,6 +82,9 @@ class Settings:
                 self.busts = data["busts"]
             for name, low, high in (("target", 50, 100_000), ("computers", 1, 5)):
                 self.rummy[name] = max(low, min(high, int(data.get("rummy", {}).get(name, self.rummy[name]))))
+            if data.get("rummy", {}).get("level") in list(LEVELS):
+                self.rummy["level"] = data["rummy"]["level"]
+            self.rummy["sudden"] = data.get("rummy", {}).get("sudden") is True
             online = data.get("online", {})
             self.server, self.code, self.user, self.token = (
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
@@ -1777,7 +1781,7 @@ class App:
     def frame(self, dt):
         self.keep_in_touch()
         ui, scene = self.ui, self.scene
-        result = isinstance(scene, Playing) and scene.mode == "over"
+        result = isinstance(scene, Playing) and scene.mode in ("over", "sudden")
         saved = ui.mouse, ui.click, ui.keys
         before = self.overlay           # a click that opens one is not also a click in it
         if self.overlay or result:      # the scene behind is only scenery

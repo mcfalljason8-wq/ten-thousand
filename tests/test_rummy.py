@@ -204,7 +204,70 @@ def test_winning():
     assert game.winners == []
 
 
-def play_round(game, rng):
+def test_sudden_death():
+    game = table("4H", "KS", "KD", target=100)
+    game.finish(None)
+    game.totals = [120, 120, 90]
+    assert game.tied == [0, 1] and game.winners == []
+    duel = R.SuddenDeath(game.tied, random.Random(3))
+    assert set(duel.cards) == {0, 1} and len({x for h in duel.cards.values() for x in h}) == 6
+    duel.cards = {0: c("KD 2S 3S"), 1: c("AH KC 5D")}
+    assert not duel.pick(2, 0) and not duel.pick(0, 3), "only who is tied, one of three"
+    assert duel.pick(0, 0) and not duel.pick(0, 1), "one pick each"
+    assert not duel.done and duel.best == []
+    duel.pick(1, 0)
+    assert duel.done and duel.best == [1], "an ace beats a king"
+    game.champion = duel.best[0]
+    assert game.winners == [1] and game.tied == []
+    # Three tied: the lowest is out, the other two go again
+    duel = R.SuddenDeath([0, 2, 3], random.Random(3))
+    duel.cards = {0: c("QD 2S 3S"), 2: c("AH QC 5D"), 3: c("10D 4C 4D")}
+    duel.pick(0, 0), duel.pick(2, 1), duel.pick(3, 0)
+    assert duel.best == [0, 2]
+    duel.again()
+    assert duel.players == [0, 2] and duel.picks == {} and all(len(h) == 3 for h in duel.cards.values())
+
+
+def test_everyone_sees_what_is_picked_up():
+    game = table("4H 5H 9S", "2S 3S", path="QD 6H JC KD 7C")
+    game.take(1)
+    assert game.shown == [c("6H JC KD 7C"), []]
+    game.lay(c("4H 5H 6H"))
+    game.discard(c("KD")[0])
+    assert game.shown == [c("JC 7C"), []]
+    game.draw()
+    assert game.shown[1] == [], "what comes from the deck stays hidden"
+
+
+def test_hard_holds_the_ace_that_may_still_play():
+    """10 J Q of spades are down and the king is not seen yet: the ace of spades is worth waiting with."""
+    game = table("AS 4D 9C 6H 2H", "2D 3H 7H 7D 8S", path="3C", deck="8H 9D 9H 2C KS JD 5C 10D QC",
+                 runs=[(1, "10S JS QS")])
+    game.draw()
+    assert AI.choose_discard(game, AI.HARD) != c("AS")[0]
+    # With the king of spades gone it is only a danger
+    game.runs = []
+    game.put(c("KS KD KH KC"), None, 1)
+    game.put(c("10S JS QS"), None, 1)
+    game.deck.remove(c("KS")[0])
+    assert AI.choose_discard(game, AI.HARD) == c("AS")[0]
+
+
+def test_hard_does_not_give_away_what_someone_collects():
+    game = table("8D 4C JH QH", "2D 3H 8H 8C", path="KS", deck="8S 9D 9H 2C JD 5C 10D QC")
+    game.draw()
+    game.shown[1] = c("8H 8C")
+    assert AI.Mind(game, AI.HARD).gift(c("8D")[0]) > 12 > AI.Mind(game, AI.HARD).gift(c("4C")[0])
+    assert AI.choose_discard(game, AI.HARD) == c("4C")[0]
+
+
+def test_two_players_do_not_swap_the_top_card_forever():
+    game = table("4H 9S 2C", "2S KS 7D")
+    game.quiet = 4
+    assert AI.choose_draw(game, AI.HARD) is None and AI.choose_draw(game) is None
+
+
+def play_round(game, rng, level=AI.EASY):
     """The computers play one round out; checks that no card is ever lost or doubled."""
     for turn in range(5000):
         if game.phase == R.OVER:
@@ -217,24 +280,25 @@ def play_round(game, rng):
         if callers and rng.random() < .3:
             assert game.call(rng.choice(callers)) is not None
         elif game.phase == R.DRAW:
-            at = AI.choose_draw(game)
+            at = AI.choose_draw(game, level)
             deck = len(game.deck)
             assert (game.draw() is not None) == bool(deck) if at is None else game.take(at)
-        elif play := AI.choose_play(game, rng):
+        elif play := AI.choose_play(game, rng, level):
             assert game.lay(*play)
         else:
-            assert game.discard(AI.choose_discard(game))
+            assert game.discard(AI.choose_discard(game, level))
     raise AssertionError("the round never ended")
 
 
+@pytest.mark.parametrize("level", list(AI.LEVELS.values()), ids=list(AI.LEVELS))
 @pytest.mark.parametrize("players", [2, 3, 4, 6])
-def test_computers_play_whole_games(players):
+def test_computers_play_whole_games(players, level):
     outs, turns, calls = 0, [], 0
-    for seed in range(6):
+    for seed in range(6 if level is AI.EASY else 3):
         rng = random.Random(seed)
         game = R.Rummy([str(i) for i in range(players)], 300, rng)
         for _ in range(100):
-            turns.append(play_round(game, rng))
+            turns.append(play_round(game, rng, level))
             outs += game.out is not None
             for (pot, left, score), hand in zip(game.rounds[-1], game.hands):
                 assert score == pot - left and left == sum(map(R.value, hand))

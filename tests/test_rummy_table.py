@@ -157,32 +157,81 @@ def test_calling_a_rummy(app):
     assert t.game.pot(2) == 5 and "P2 gets" in t.toast[0]
 
 
-def test_computers_do_not_look_at_hidden_cards(app):
+@pytest.mark.parametrize("level", list(AI.LEVELS.values()), ids=list(AI.LEVELS))
+def test_computers_do_not_look_at_hidden_cards(level):
     """What they choose is the same whatever is in the others' hands and in the deck."""
     rng = random.Random(4)
     for seed in range(60):
         game = R.Rummy("ABC", 500, random.Random(seed))
         for _ in range(seed % 25):
             if game.phase == R.DRAW:
-                at = AI.choose_draw(game)
+                at = AI.choose_draw(game, level)
                 game.draw() if at is None else game.take(at)
-            elif play := AI.choose_play(game, rng):
+            elif play := AI.choose_play(game, rng, level):
                 game.lay(*play)
             elif game.phase == R.PLAY:
-                game.discard(AI.choose_discard(game))
+                game.discard(AI.choose_discard(game, level))
         if game.phase == R.OVER:
             continue
 
         def choice():
-            return AI.choose_draw(game) if game.phase == R.DRAW else (AI.plays(game, game.hand, game.must), game.hand and not game.must and AI.choose_discard(game))
+            if game.phase == R.DRAW:
+                return AI.choose_draw(game, level)
+            return AI.choose_play(game, random.Random(1), level), not game.must and AI.choose_discard(game, level)
         before = choice()
-        hidden = game.deck + [x for k, h in enumerate(game.hands) if k != game.current for x in h]
+        # What was picked up from the path was seen by all, so it stays where it is
+        hidden = game.deck + [x for k, h in enumerate(game.hands) if k != game.current for x in h if x not in game.shown[k]]
         rng.shuffle(hidden)
         for k, h in enumerate(game.hands):
             if k != game.current:
-                game.hands[k] = [hidden.pop() for _ in h]
+                game.hands[k] = [x if x in game.shown[k] else hidden.pop() for x in h]
         game.deck = hidden
         assert choice() == before
+
+
+def tie(app, totals, sudden=True):
+    t = app.scene = T.RummyTable(app, [f"P{i}" for i in range(len(totals))], 500, random.Random(1), "hard", sudden)
+    t.game.finish(None)
+    t.game.totals, t.mode = list(totals), "over"
+    tick(app)
+    return t
+
+
+def test_sudden_death_by_mouse(app):
+    t = tie(app, [510, 510, 300, 510])
+    tick(app, keys=[pygame.K_RETURN])
+    assert t.mode == "sudden" and t.duel.players == [0, 1, 3]
+    t.duel.cards.update({0: c("QD 2S 3S"), 1: c("QC QS QH"), 3: c("9D 9C 9H")})
+    x, y = t.sudden_layout()[1][0]
+    tick(app, click=(x + 40, y + 50))
+    assert t.duel.picks[0] == 0
+    tick(app, click=(x + 92 + 40, y + 50))
+    assert t.duel.picks[0] == 0, "no second thoughts"
+    for _ in range(200):
+        tick(app)
+    assert t.turned == 1 and t.duel.best == [0, 1]
+    tick(app, keys=[pygame.K_RETURN])
+    assert t.duel.players == [0, 1] and t.turned < 0
+    t.duel.cards.update({0: c("QD AS 3S"), 1: c("KC KS KH")})
+    tick(app, keys=[pygame.K_2])
+    for _ in range(200):
+        tick(app)
+    tick(app, keys=[pygame.K_RETURN])
+    assert t.mode == "over" and t.game.winners == [0]
+    tick(app, keys=[pygame.K_RETURN])
+    new = app.scene
+    assert new is not t and new.level is AI.HARD and new.game.sudden and new.game.winners == []
+
+
+def test_sudden_death_without_me_and_without_the_rule(app):
+    t = tie(app, [300, 510, 510])
+    tick(app, keys=[pygame.K_SPACE])
+    for _ in range(200):
+        tick(app)
+    assert t.duel.done and 0 not in t.duel.picks
+    t = tie(app, [510, 510], sudden=False)
+    tick(app, keys=[pygame.K_SPACE])
+    assert t.mode == "play" and len(t.game.rounds) == 1, "another round decides"
 
 
 def test_menu_rules_and_settings(app):
@@ -196,8 +245,10 @@ def test_menu_rules_and_settings(app):
     assert app.settings.rummy["computers"] == 5
     tick(app, click=(537, 268 + 58 * 5))
     assert app.settings.rummy["computers"] == 4
+    tick(app, click=(1100, 535))
+    tick(app, click=(1150, 632))
     tick(app, keys=[pygame.K_ESCAPE])
-    assert isinstance(app.scene, A.Setup) and A.Settings().rummy == {"target": 75, "computers": 4}
+    assert isinstance(app.scene, A.Setup) and A.Settings().rummy == {"target": 75, "computers": 4, "level": "hard", "sudden": True}
     app.scene = T.RummyTable(app, ["Ann", "Bo"], 500)
     t = app.scene
     tick(app, keys=[pygame.K_ESCAPE])

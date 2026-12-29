@@ -37,7 +37,12 @@ HELP = ("On your turn draw from the deck, or take the top card of the path.",
         "before the next discard covers it, and it goes into your pot.",
         "2 to 9 count 5, 10 to K 10, an ace 15, or 5 at the start of a series.",
         "What is left in your hand is taken off your score.",
-        "When the deck is empty and nobody can play, the round ends as well.")
+        "When the deck is empty and nobody can play, the round ends as well.",
+        "A tie for the lead means another round, or sudden death if that is on:",
+        "pick one of three cards face down. The highest wins, aces high.")
+LEVELS = (("easy", "Plays what it has, and does not look far ahead."),
+          ("medium", "Plans its hand, and thinks a little about what others could use."),
+          ("hard", "Holds cards that may still play, and remembers pickups."))
 
 
 def label(card):
@@ -214,11 +219,17 @@ class RummySetup:
             if ui.button((680 + 126 * k, 344, 116, 46), f"{points:,}", primary=cfg["target"] == points, size=18):
                 self.set_target(points)
                 self.typed = None
-        for i, line in enumerate(("Whoever has the most points once someone gets there wins.",
-                                  "You deal first, then the deal goes around to the left.",
-                                  "This is a first version to try the rules with. For now it",
-                                  "is played against the computer, on this PC.")):
-            ui.text(line, 680, 436 + 27 * i, "ui", 18, PALE if i < 2 else BRASS)
+        ui.text("Whoever has the most points once someone gets there wins.", 680, 420, "ui", 17, PALE)
+        ui.text("Computer players", 680, 470, "display", 26)
+        ui.line(680, 496, 1180, 496, RULE, 2)
+        for k, (level, about) in enumerate(LEVELS):
+            if ui.button((680 + 169 * k, 512, 158, 46), ai.LEVELS[level].name, primary=cfg["level"] == level, size=18):
+                cfg["level"] = level
+            if cfg["level"] == level:
+                ui.text(about, 680, 582, "ui", 17, PALE)
+        ui.text("Sudden death", 680, 630, "display", 24)
+        ui.text("House rule: a tie for the lead is settled by one card each.", 680, 660, "ui", 17, PALE)
+        cfg["sudden"] = ui.toggle(1126, 632, cfg["sudden"])
         if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             app.settings.save()
             app.go_setup()
@@ -226,7 +237,7 @@ class RummySetup:
             app.overlay = "scoring"
         elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()
-            app.scene = RummyTable(app, players, cfg["target"])
+            app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
 
     def draw_help(self):
         draw_help(self.app)
@@ -248,17 +259,18 @@ class RummyTable(Playing):
     wire = None
     ME = 0
 
-    def __init__(self, app, names, target, rng=None):
+    def __init__(self, app, names, target, rng=None, level="easy", sudden=False):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
         pygame.key.set_repeat()
         self.rng = rng or random.Random()
-        self.game = R.Rummy(names, target, rng)
+        self.game = R.Rummy(names, target, rng, sudden)
+        self.level = ai.LEVELS[level]
         self.art = Art(self.ui)
         self.by_suit = True             # how my hand is sorted
         self.new_round()
 
     def new_round(self):
-        self.mode = "play"              # "over" while the result of a round is shown
+        self.mode = "play"              # "over" while the result of a round is shown, "sudden" in sudden death
         self.selected = []
         self.choice = []                # where the selected cards could go, while asking
         self.news = []                  # what happened, newest last
@@ -335,8 +347,8 @@ class RummyTable(Playing):
         if game.discard(card):
             self.sounds.clack(.5)
             self.tell(f"{self.name(who)} discarded the {label(card)}.")
-            self.callers = [[self.rng.uniform(2.5, 7), k] for k in range(1, len(game.names))
-                            if game.can_call(k) and self.rng.random() < .8]
+            self.callers = [[self.rng.uniform(*self.level.calls), k] for k in range(1, len(game.names))
+                            if game.can_call(k) and self.rng.random() < self.level.notice]
             self.after(who, 1.5)                # time to notice a rummy
 
     def call(self, player):
@@ -362,12 +374,12 @@ class RummyTable(Playing):
         """The next step of a computer player."""
         game = self.game
         if game.phase == R.DRAW:
-            at = ai.choose_draw(game)
+            at = ai.choose_draw(game, self.level)
             self.draw_card() if at is None else self.take(at)
-        elif play := ai.choose_play(game, self.rng):
+        elif play := ai.choose_play(game, self.rng, self.level):
             self.lay(*play)
         else:
-            self.discard(ai.choose_discard(game))
+            self.discard(ai.choose_discard(game, self.level))
 
     def update(self, dt):
         for s in self.sprites.values():
@@ -376,7 +388,9 @@ class RummyTable(Playing):
             self.toast[1] -= dt
             if self.toast[1] <= 0:
                 self.toast = None
-        if self.mode == "over":
+        if self.mode == "sudden":
+            self.update_sudden(dt)
+        if self.mode != "play":
             return
         self.wait -= dt
         for caller in self.callers:
@@ -662,7 +676,88 @@ class RummyTable(Playing):
                 self.lay(self.selected, target)
 
     # -- after a round --
+    # Sudden death: everyone who is tied picks one of three cards.
+    def start_sudden(self):
+        self.mode, self.duel = "sudden", R.SuddenDeath(self.game.tied, self.game.rng)
+        self.new_cards()
+
+    def new_cards(self):
+        self.sounds.play("pick")
+        self.thinking = {p: self.rng.uniform(1.2, 3.2) for p in self.duel.players if p != self.ME}
+        self.turned = -.7               # below 0: a moment's rest once all have picked; 1: the cards are turned over
+
+    def pick(self, i):
+        if self.duel.pick(self.ME, i):
+            self.sounds.clack(.5)
+
+    def update_sudden(self, dt):
+        duel = self.duel
+        for p in self.thinking:
+            self.thinking[p] -= dt
+            if self.thinking[p] <= 0 and duel.pick(p, self.rng.randrange(3)):
+                self.sounds.clack(.4)
+        if duel.done and self.turned < 1:
+            self.turned = min(1, self.turned + dt * 2.5)
+            if self.turned == 1:
+                self.sounds.play("win" if duel.best == [self.ME] else "bank")
+
+    def sudden_layout(self):
+        """(panel, {player: (x, y) of their first card})"""
+        players = sorted(self.duel.players, key=lambda p: p != self.ME)
+        across = 1 if len(players) <= 3 else 2
+        rows = -(-len(players) // across)
+        w, h = 90 + 440 * across, 206 + 136 * rows
+        x, y = (1280 - w) / 2, (H - h) / 2
+        return (x, y, w, h), {p: (x + 190 + 440 * (i % across), y + 116 + 136 * (i // across)) for i, p in enumerate(players)}
+
+    def draw_sudden(self):
+        ui, duel = self.ui, self.duel
+        ui.shade(120)
+        (x, y, w, h), spots = self.sudden_layout()
+        ui.box((x, y, w, h), PAPER, 12)
+        ui.text("Sudden death", 640, y + 44, "display", 38, INK, "center")
+        over, best = self.turned == 1, duel.best if self.turned == 1 else []
+        mine = self.ME in duel.players and self.ME not in duel.picks
+        ui.text((f"{self.name(best[0])} {'win' if best[0] == self.ME else 'wins'} the game!" if len(best) == 1 else
+                 "A tie again! Whoever shares the highest card plays on.") if over else
+                "Pick one of your three cards. The highest wins." if mine else "The highest card wins, aces high.",
+                640, y + 86, "bold", 18, RED if over else INK, "center")
+        for p, (cx, cy) in spots.items():
+            ui.text(ui.fit(self.name(p), "handb", 21, 140), cx - 160, cy + 50, "handb", 21, INK)
+            if over and len(best) < len(duel.players):
+                ui.text("highest" if p in best else "out", cx - 160, cy + 78, "ui", 16, RED if p in best else FADED)
+            for i, card in enumerate(duel.cards[p]):
+                r = (cx + 92 * i, cy, 80, 80 * TALL)
+                picked = duel.picks.get(p) == i
+                choose = p == self.ME and mine
+                if picked or choose and ui.over(r):
+                    ui.box((r[0] - 4, r[1] - 4, r[2] + 8, r[3] + 8), BRASS, 8)
+                face = max(0, self.turned) if picked else 0
+                img = self.art.get(card if face > .5 else None, ui.px(80))
+                px, py = ui.pt(r[0], r[1])
+                if 0 < face < 1:
+                    thin = max(2, round(img.get_width() * abs(2 * face - 1)))
+                    px += (img.get_width() - thin) / 2
+                    img = pygame.transform.smoothscale(img, (thin, img.get_height()))
+                if p in duel.picks and not picked:
+                    img = img.copy()
+                    img.set_alpha(110)
+                ui.screen.blit(img, (round(px), round(py)))
+                if choose and (ui.clicked(r) or ui.take((pygame.K_1 + i,))):
+                    self.pick(i)
+                    mine = False
+        if over and ui.button((x + w - 230, y + h - 72, 200, 52), "Go on" if len(best) == 1 else "Three more cards", primary=True,
+                              key=(pygame.K_RETURN, pygame.K_SPACE)):
+            if len(best) == 1:
+                self.game.champion, self.mode = best[0], "over"
+            else:
+                duel.again()
+                self.new_cards()
+
     def draw_result(self, dt):
+        if self.mode == "sudden":
+            self.draw_sudden()
+            return
         ui, game = self.ui, self.game
         ui.shade(120)
         n, winners = len(game.names), game.winners
@@ -674,7 +769,7 @@ class RummyTable(Playing):
         ui.text(title, 640, y + 52, "display", 40, INK, "center")
         for text, right in (("pot", 640), ("hand", 720), ("round", 812), ("total", 912)):
             ui.text(text, right, y + 100, "ui", 16, FADED, "midright")
-        for i, k in enumerate(sorted(range(n), key=lambda k: -game.totals[k])):
+        for i, k in enumerate(sorted(range(n), key=lambda k: (-game.totals[k], k not in winners))):
             pot, left, score = game.rounds[-1][k]
             cy, font = y + 134 + 44 * i, "handb" if k in winners else "hand"
             if k in winners:
@@ -683,13 +778,18 @@ class RummyTable(Playing):
             for text, right, color in ((f"{pot}", 640, INK), (f"−{left}" if left else "0", 720, RED if left else INK),
                                        (f"{score:+d}", 812, RED if score < 0 else INK), (f"{game.totals[k]:,}", 912, INK)):
                 ui.text(text, right, cy, font, 21, color, "midright")
-        if not winners and max(game.totals) >= game.target:
-            ui.text("A tie for the lead: another round decides.", 640, y + h - 92, "bold", 17, RED, "center")
+        if game.champion is not None:
+            ui.text(f"{self.name(game.champion)} won the tie in sudden death.", 640, y + h - 98, "bold", 17, RED, "center")
+        elif game.tied:
+            ui.text(f"A tie for the lead: {'sudden death' if game.sudden else 'another round'} decides.", 640, y + h - 92, "bold", 17, RED, "center")
         if winners:
             if ui.button((x + 30, y + h - 76, 180, 54), "Change setup", ink=True, size=18):
                 self.quit_game()
             elif ui.button((x + 390, y + h - 76, 200, 54), "Play again", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
-                self.app.scene = RummyTable(self.app, game.names, game.target)
+                self.app.scene = RummyTable(self.app, game.names, game.target, level=self.level.name.lower(), sudden=game.sudden)
+        elif game.tied and game.sudden:
+            if ui.button((x + 390, y + h - 76, 200, 54), "Sudden death", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                self.start_sudden()
         elif ui.button((x + 390, y + h - 76, 200, 54), "Next round", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
             game.deal()
             self.new_round()

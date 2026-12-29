@@ -117,8 +117,10 @@ def plays_with(card, pool, runs):
 
 class Rummy:
     """One game: rounds are dealt until someone reaches the target."""
-    def __init__(self, names, target=500, rng=None):
+    def __init__(self, names, target=500, rng=None, sudden=False):
         self.names, self.target = list(names), target
+        self.sudden = sudden                    # house rule: a tie at the end is settled by sudden death
+        self.champion = None                    # who won that
         self.rng = rng or random.SystemRandom()
         self.totals = [0] * len(self.names)
         self.rounds = []                        # per round: per player (pot, hand, score)
@@ -136,6 +138,8 @@ class Rummy:
                 self.hands[(self.dealer + 1 + k) % len(self.names)].append(self.deck.pop())
         self.path = [self.deck.pop()]           # the discards, oldest first
         self.runs = []
+        self.shown = [[] for _ in self.names]   # what everyone saw go into each hand, oldest first
+        self.quiet = 0                          # turns since someone drew from the deck or laid something down
         self.rummy_by = None                    # who discarded a card that could have been played
         self.current = self.dealer
         self.out = None                         # who ended the round
@@ -175,6 +179,7 @@ class Rummy:
         if not self.deck:
             return None
         self.hand.append(self.deck.pop())
+        self.quiet = 0
         return self.hand[-1]
 
     def can_take(self, i):
@@ -192,6 +197,7 @@ class Rummy:
         del self.path[i:]
         self.rummy_by = None
         self.hand.extend(cards)
+        self.shown[self.current].extend(cards)
         self.must = cards[0] if len(cards) > 1 or not self.deck else None
         self.phase = PLAY
         return cards
@@ -210,12 +216,18 @@ class Rummy:
         if target not in self.targets(cards):
             return False
         for c in cards:
-            self.hand.remove(c)
+            self.leaves(c)
+        self.quiet = 0
         self.put(cards, target, self.current)
         self.must = None
         if not self.hand:                       # everything is down and there is no discard: floating
             self.next_turn()
         return True
+
+    def leaves(self, card):
+        self.hand.remove(card)
+        if card in self.shown[self.current]:
+            self.shown[self.current].remove(card)
 
     def put(self, cards, target, player):
         if target is None:
@@ -238,8 +250,9 @@ class Rummy:
     def discard(self, card):
         if not self.can_discard(card):
             return False
-        self.hand.remove(card)
+        self.leaves(card)
         self.path.append(card)
+        self.quiet += 1
         self.rummy_by = self.current if self.fits(card) else None
         if self.hand:
             self.next_turn()
@@ -278,10 +291,62 @@ class Rummy:
         self.rounds.append(results)
 
     @property
+    def tied(self):
+        """Who shares the lead, once a round has ended with someone at the target."""
+        best = max(self.totals)
+        if self.phase != OVER or best < self.target or self.champion is not None or self.totals.count(best) < 2:
+            return []
+        return [k for k, total in enumerate(self.totals) if total == best]
+
+    @property
     def winners(self):
         """Who won the game, once a round has ended with someone at the target. Nobody while the
-        lead is shared: then another round decides."""
+        lead is shared: then another round decides, or sudden death."""
+        if self.champion is not None:
+            return [self.champion]
         best = max(self.totals)
-        if self.phase != OVER or best < self.target or self.totals.count(best) > 1:
+        if self.phase != OVER or best < self.target or self.tied:
             return []
         return [self.totals.index(best)]
+
+
+class SuddenDeath:
+    """Everyone who is tied gets three cards face down and picks one. The highest wins, aces high;
+    whoever shares the highest goes on to another three cards, and the others are out."""
+    def __init__(self, players, rng=None):
+        self.players, self.rng = list(players), rng or random.SystemRandom()
+        self.deal()
+
+    def deal(self):
+        deck = list(range(52))
+        self.rng.shuffle(deck)
+        self.cards = {p: [deck.pop() for _ in range(3)] for p in self.players}
+        self.picks = {}                         # player -> which of the three
+
+    def pick(self, player, i):
+        if player not in self.players or player in self.picks or i not in (0, 1, 2):
+            return False
+        self.picks[player] = i
+        return True
+
+    @property
+    def done(self):
+        """Everyone has picked, so the cards are turned over."""
+        return len(self.picks) == len(self.players)
+
+    def height(self, player):
+        return rank(self.cards[player][self.picks[player]]) - 1 or 13
+
+    @property
+    def best(self):
+        """Who picked the highest card. More than one: a tie again."""
+        if not self.done:
+            return []
+        top = max(map(self.height, self.players))
+        return [p for p in self.players if self.height(p) == top]
+
+    def again(self):
+        """Another three cards for those who tied again."""
+        if len(self.best) > 1:
+            self.players = self.best
+            self.deal()
