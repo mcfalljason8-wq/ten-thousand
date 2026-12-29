@@ -29,7 +29,8 @@ from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
 from .match import MOVES, Match
 from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_rules
-from .rules import Rules
+from .rummy_match import RummyMatch
+from .rummy_match import read_rules as read_rummy
 
 MAX_PEOPLE, MAX_ROOMS = 60, 20
 MAX_MESSAGE = 4_096
@@ -59,6 +60,7 @@ class Person:
         self.name, self.body, self.pips = name, body, pips
         self.key = key                          # their account; gets their seat back
         self.device, self.address = device, address
+        self.games = {"dice"}                   # what their version can play
         self.here = True                        # False while their phone is in a pocket
         self.room = None
         self.invites = {}                       # room -> who asked them
@@ -101,6 +103,8 @@ class Seat:
 
 # ---- a room ------------------------------------------------------------------------------
 class Room:
+    game, title = "dice", "10,000"
+
     def __init__(self, number, rules, clock=time.monotonic, rng=None):
         self.id, self.rules, self.clock, self.rng = number, rules, clock, rng
         self.seats, self.chat = [], deque(maxlen=CHAT)
@@ -124,7 +128,7 @@ class Room:
 
     def table(self, kind, seat, **more):
         self.seats[seat].person.send(
-            t=kind, g=self.game_no, room=self.id, owner=self.owner, you=seat,
+            t=kind, game=self.game, g=self.game_no, room=self.id, owner=self.owner, you=seat,
             players=[s.line() for s in self.seats], rules=asdict(self.rules), **more)
 
     def show(self):
@@ -142,6 +146,8 @@ class Room:
     def refuse(self, person):
         """Why they cannot come in, or None."""
         mine = next((s for s in self.seats if s.key == person.key), None)
+        if self.game not in person.games:
+            return f"Your game is too old to play {self.title}. Please update it."
         if mine:
             return "You are already in that game." if mine.person else None
         if self.match:
@@ -160,7 +166,7 @@ class Room:
                     self.note(t="back", seat=i)     # before they are here: they get it with the rest
                 s.person, s.left = person, None
                 if self.match:
-                    self.table("start", i, log=self.log)
+                    self.table("start", i, **self.so_far(i))
                     self.tell(skip=person, t="away", seat=i, away=False)
                     self.tell(skip=person, t="owner", owner=self.owner)
                 else:
@@ -212,7 +218,7 @@ class Room:
                 self.tell(skip=person, t="sel", g=self.game_no, n=msg["n"], dice=read_dice(msg.get("dice")))
         elif kind == "again":                   # they fell behind, say with the phone in a pocket
             if self.match:
-                self.table("start", seat, log=self.log)
+                self.table("start", seat, **self.so_far(seat))
         elif seat == self.owner:
             self.manage(kind, msg)
 
@@ -237,13 +243,22 @@ class Room:
                 self.seats.pop(i)
                 self.show()
         elif self.match is None and kind == "rules":
-            self.rules = read_rules(msg["rules"])
+            self.rules = self.read_rules(msg["rules"])
             self.show()
         elif self.match is None and kind == "computer" and len(self.seats) < MAX_PLAYERS:
             self.add("Computer", read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP))
             self.show()
 
     # -- playing --
+    read_rules = staticmethod(read_rules)
+
+    def begin(self):
+        self.match = Match([s.name for s in self.seats], self.rules, self.rng)
+
+    def so_far(self, seat):
+        """What someone who comes into a game under way has to know."""
+        return {"log": self.log}
+
     def start(self):
         # Whoever left the last game does not play in the next one.
         self.seats = [s for s in self.seats if s.person or s.key is None]
@@ -251,12 +266,12 @@ class Room:
             self.match = None
             self.show()
             return
-        self.match = Match([s.name for s in self.seats], self.rules, self.rng)
         self.game_no += 1
         self.log = []
+        self.begin()
         for i, s in enumerate(self.seats):
             if s.person:
-                self.table("start", i)
+                self.table("start", i, **self.so_far(i) if self.game != "dice" else {})
         self.ready = self.clock() + PACE["start"]
 
     def want(self, person, seat, msg):
@@ -291,7 +306,12 @@ class Room:
             if s.left is not None and not s.cpu and now - s.left >= AWAY:
                 s.cpu = True
                 self.note(t="cpu", seat=i)
-        if now < self.ready or not self.people:         # nobody watching: wait for them
+        if self.people:                 # with nobody watching, wait for them
+            self.play_on(now)
+
+    def play_on(self, now):
+        match = self.match
+        if now < self.ready:
             return
         if match.seat is None:
             self.make("rolloff", [])
@@ -305,6 +325,48 @@ class Room:
         if self.match and not self.match.over:
             return self.clock() - self.quiet > EMPTY
         return not any(s.key and self.clock() - s.left < HOLD for s in self.seats)
+
+
+class RummyRoom(Room):
+    game, title = "rummy", "Rummy"
+    read_rules = staticmethod(read_rummy)
+
+    def begin(self):
+        self.match = RummyMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
+
+    def so_far(self, seat):
+        return {"view": self.match.view(seat, True), "n": self.match.step}
+
+    def note(self, **msg):
+        self.tell(**msg)                # a view of the game says all there is to know: nothing to remember
+
+    @property
+    def computers(self):
+        return [i for i, s in enumerate(self.seats) if s.cpu]
+
+    def want(self, person, seat, msg):
+        match = self.match
+        if not match or msg.get("g") != self.game_no:
+            return
+        self.publish(match.move(seat, msg.get("do"), msg, seat == self.owner, self.computers), person)
+
+    def publish(self, event, person=None):
+        """Tell everyone what happened, each with their own view of the cards."""
+        if event is None:
+            if person:
+                person.send(t="redo", n=self.match.step)
+            return
+        for i, s in enumerate(self.seats):
+            if s.person:
+                s.person.send(t="rummy", g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
+
+    def play_on(self, now):
+        event = self.match.tick(self.computers)
+        if event:
+            self.publish(event)
+
+
+ROOMS = {room.game: room for room in (Room, RummyRoom)}
 
 
 # ---- the whole place -------------------------------------------------------------------------
@@ -329,7 +391,7 @@ class Server:
         self.shown = state
         for p in self.people:
             p.send(t="hall", people=state[0], rooms=[{
-                "room": r.id, "names": [s.name for s in r.seats],
+                "room": r.id, "game": r.game, "names": [s.name for s in r.seats],
                 "playing": r.match is not None,
                 "open": r.match is None and len(r.seats) < MAX_PLAYERS,
                 "mine": any(s.key == p.key and s.person is None for s in r.seats)} for r in self.rooms.values()])
@@ -368,11 +430,12 @@ class Server:
         if len(self.rooms) >= MAX_ROOMS:
             person.send(t="note", why="There are too many games already.")
             return None
-        rules = read_rules(msg["rules"]) if isinstance(msg.get("rules"), dict) else Rules()
-        room = self.rooms[self.next_room] = Room(self.next_room, rules, self.clock, self.rng)
+        kind = ROOMS.get(str(msg.get("game")), Room)
+        rules = kind.read_rules(msg["rules"] if isinstance(msg.get("rules"), dict) else {})
+        room = self.rooms[self.next_room] = kind(self.next_room, rules, self.clock, self.rng)
         self.next_room += 1
         room.enter(person)
-        log.info("game %s opened by %s", room.id, person.name)
+        log.info("game %s (%s) opened by %s", room.id, room.title, person.name)
         return room
 
     def join(self, person, number):
@@ -408,6 +471,8 @@ class Server:
             why = "This game has already started."
         elif room and len(room.seats) >= MAX_PLAYERS:
             why = "This game is full."
+        elif (room.game if room else msg.get("game", "dice")) not in guest.games:
+            why = f"{guest.name} has to update the game first to play this."
         elif now - person.asked.get(guest.key, float("-inf")) < ASK_AGAIN:
             why = f"You have just asked {guest.name}."
         else:
@@ -415,7 +480,7 @@ class Server:
             if not room:
                 return
             person.asked[guest.key], guest.invites[room.id] = now, person.key
-            guest.send(t="invite", room=room.id, by=person.name, names=[s.name for s in room.seats])
+            guest.send(t="invite", room=room.id, game=room.game, by=person.name, names=[s.name for s in room.seats])
             why = f"{guest.name} has been invited."
         person.send(t="note", why=why)
 
@@ -448,8 +513,10 @@ class Server:
             raise Refused("The server is full.")
         name = self.accounts.people[key]["name"]
         person = Person(name, read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP), key, device, address)
+        if isinstance(msg.get("games"), list):
+            person.games |= {str(g) for g in msg["games"][:20]} & set(ROOMS)
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), name=name, token=token)
         person.send(t="said", lines=list(self.chat))
         self.shown = None
         self.refresh()

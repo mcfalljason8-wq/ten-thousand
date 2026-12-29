@@ -7,10 +7,14 @@ from pathlib import Path
 import pytest
 
 from tests import test_net as N
+from tests import test_rummy_net as RN
 from tests.test_net import place, tick, until, world  # noqa: F401
 from tenthousand import app as A
 from tenthousand import mobile as M
 from tenthousand import net, update
+from tenthousand import rummy as R
+from tenthousand import rummy_ai as AI
+from tenthousand import rummy_table as T
 from tenthousand.rules import Rules
 from tools.phone import Platform
 
@@ -81,6 +85,100 @@ def test_whole_game_by_touch(touch, size, seats, house):
     touch.go(5)
     touch.tap("Play again")
     assert isinstance(phone.scene, M.Table) and phone.scene is not table
+
+
+def rummy_by_touch(touch):
+    """One step of a person who thinks like the computer but uses a finger."""
+    t, game = touch.phone.scene, touch.phone.scene.game
+
+    def press(x, y):
+        x, y = touch.phone.ui.pt(x, y)
+        touch.go(1, f"down {x} {y}", dt=0)
+        touch.go(1, f"tap {x} {y}", dt=0)
+    if game.phase == R.DRAW:
+        at = AI.choose_draw(game) if random.random() < .8 else None
+        if at is None:
+            touch.tap("Draw" if game.deck else "Play on")
+        else:
+            x, y = next((x, y) for i, x, y in t.path_spots() if i == at)
+            before = len(game.hand)
+            press(x + 4, y + 30)
+            assert t.aim == game.path[at] and len(game.hand) == before, "pointing alone takes nothing"
+            n = len(game.path) - at
+            touch.tap(f"Take the {R.RANKS[R.rank(game.path[at])]}" if n == 1 else f"Pick up {n}")
+        return
+    play = AI.choose_play(game)
+    cards, target = play or ([AI.choose_discard(game)], None)
+    for card in cards:
+        x, y = next((x, y) for c, x, y in t.hand_spots() if c == card)
+        press(x + 5, y + 30)
+        assert card in t.selected
+    touch.tap("Lay down" if play else "Discard")
+    if play and t.choice:
+        touch.tap(t.place_name(target))
+
+
+@pytest.mark.parametrize("size,computers", [((1080, 2340), 2), ((720, 1280), 5), ((1600, 2000), 1)])
+def test_rummy_by_touch(touch, size, computers):
+    touch.size = size
+    phone = touch.phone
+    phone.settings.rummy.update(target=150, computers=computers)
+    touch.tap("Rummy")
+    touch.tap("Hard")
+    touch.tap("Start game")
+    t = phone.scene
+    assert isinstance(t, M.RummyTable) and len(t.game.names) == computers + 1 and t.level is AI.HARD
+    t.game.rng = t.rng = random.Random(computers)
+    for _ in range(9000):
+        if t.mode == "over":
+            touch.go()
+            if t.game.winners:
+                break
+            touch.tap("Sudden death" if t.game.tied and t.game.sudden else "Next round")
+        elif t.mine:
+            rummy_by_touch(touch)
+        else:
+            touch.go()
+    assert t.game.winners
+    touch.tap("Play again")
+    assert isinstance(phone.scene, M.RummyTable) and phone.scene is not t
+    touch.go(1, "back")
+    touch.tap("Rules")
+    touch.tap("Back")
+    touch.tap("Scores")
+    touch.tap("Close")
+    touch.go(1, "back")
+    touch.tap("End game, change setup")
+    assert isinstance(phone.scene, M.RummySetup)
+    touch.tap("500" if phone.settings.rummy["target"] != 500 else "300")
+    touch.tap(str(phone.settings.rummy["target"]))
+    if touch.platform.asked:
+        touch.go(1, "text 7x5")
+        assert phone.settings.rummy["target"] == 75
+    touch.go(1, "back")
+    assert isinstance(phone.scene, M.Setup)
+
+
+@pytest.mark.parametrize("phone_runs", [True, False])
+def test_rummy_phone_against_pc(world, place, monkeypatch, phone_runs):
+    monkeypatch.setattr(RN.RM, "PACE", dict.fromkeys(RN.RM.PACE, .01))
+    random.seed(2)
+    touch, kinds = Touch(), []
+
+    def make():
+        kinds.append(1)
+        app = touch.phone if (len(kinds) == 1) == phone_runs else world()
+        app.settings.game = "rummy"
+        app.settings.rummy.update(target=100, sudden=True)
+        return app
+    apps = N.connect(None, place, ("Ann", "Bo"), Rules(), 1, make)
+    apps[0].scene.wire.say(t="start")
+    until(lambda: all(isinstance(a.scene, T.RummyTable) for a in apps), *apps)
+    assert isinstance(touch.phone.scene, M.RummyTable)
+    RN.play(apps, lambda: all(a.scene.mode == "over" and a.scene.game.winners for a in apps))
+    assert apps[0].scene.game.rounds == apps[1].scene.game.rounds
+    touch.go(3)
+    touch.phone.close()
 
 
 def test_tapping_dice_and_seeing_the_pad(touch):
@@ -199,10 +297,51 @@ def test_every_screen_stays_on_the_page(touch):
             for wire.you, lobby.view in ((0, ""), (1, ""), (0, "people"), (0, "account")):
                 wire.tell(long)
                 check()
-        wire.invites = [dict(room=1, by="WWWWWWWWWWWW", names=["WWWWWWWWWWWW"] * 6, at=N.time.monotonic())]
+        wire.invites = [dict(room=1, by="WWWWWWWWWWWW", game="rummy", names=["WWWWWWWWWWWW"] * 6, at=N.time.monotonic())]
         phone.overlay, phone.shown, wire.on = "invite", 0, True
         check()
-        phone.overlay, wire.invites, phone.line = None, [], None
+        phone.overlay, wire.invites, wire.room, wire.games = None, [], None, {"dice", "rummy"}
+        lobby.view, lobby.guest = "new", "WWWWWWWWWWWW"
+        for phone.settings.game in ("dice", "rummy"):
+            check()
+        wire.room, lobby.view, wire.game, wire.rules = 1, "", "rummy", T.RummyRules(100_000, "medium", True)
+        check()
+        match = RN.RM.RummyMatch([p[0] for p in wire.players], wire.rules, lambda: 0, random.Random(1))
+        for wire.you in (0, 1):
+            wire.view = match.view(wire.you, True)
+            cards = phone.scene = M.RummyTable.online(phone, wire)
+            for cards.wait, cards.news in ((9, ["WWWWWWWWWWWW took the queen of diamonds and 10 more."] * 3), (0, [])):
+                for phone.overlay in (None, "chat", "menu", "scoring", "pad"):
+                    check()
+        phone.overlay, wire.game, wire.rules = None, "dice", Rules()
+        cards = phone.scene = M.RummyTable(phone, ["WWWWWWWWWWWW"] * 6, 100_000, random.Random(1), "medium", True)
+        cards.game.hands[0] = [*range(20)]
+        cards.game.path = [*range(20, 50)]
+        cards.game.totals, cards.game.rounds = [99_995] * 6, [[(1000, 500, -1000)] * 6] * 60
+        cards.wait, cards.game.current, cards.toast = 0, 0, ["W" * 80, 9]
+        cards.choice = [None, None, None, None]
+        for phone.overlay in (None, "pad"):
+            check()
+        phone.overlay, cards.choice = None, []
+        cards.game.totals = [99_995] * 6
+        cards.game.finish(1)
+        cards.game.totals = [100_000] * 6
+        cards.mode = "over"
+        check()
+        cards.start_sudden()
+        check()
+        touch.go(100)
+        cards.pick(2)
+        touch.go(60)
+        check()
+        cards.game.champion, cards.mode = 3, "over"
+        check()
+        phone.go_rummy()
+        phone.settings.rummy.update(computers=5, target=100_000)
+        for phone.settings.rummy["level"] in AI.LEVELS:
+            check()
+        lobby = M.OnlineLobby(phone)
+        phone.scene, phone.line = lobby, None
         for phone.settings.token in ("", "t"):
             for lobby.new in (False, True):
                 for lobby.note in ("", long):
@@ -232,7 +371,7 @@ class Wire(net.Online):
         self.ended = None
         self.people = [dict(name=f"{i:02}WWWWWWWWWW", state=s, body=(1, 2, 3), pips=(4, 5, 6))
                        for i, s in enumerate(["lobby", "waiting", "playing", "away"] * 4)]
-        self.rooms = [dict(room=i, names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
+        self.rooms = [dict(room=i, game="rummy" if i % 2 else "dice", names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
         self.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(5)]
         self.chat.extend(("WWWWWWWWWWWW", text) for text in ("W" * 200, "short", "many words " * 18) * 5)
         self.hall_chat.extend(self.chat)
@@ -283,6 +422,7 @@ def test_going_online_by_touch(touch, place):
     touch.go(1, "text hello lobby")
     wait("hello lobby")
     touch.tap("New game")
+    touch.tap("Open game")
     wait("Add computer")
     touch.tap("Add computer")
     wait("computer")
@@ -375,6 +515,16 @@ for kind in (mobile.Table, mobile.FreeRoll):
         elif t.human and t.mode == "ready": t.do("roll")
         elif t.human and t.mode == "choose": t.pick_best(); go(); t.do("keep", t.selected)
 for phone.overlay in ("menu", "scoring", "records", "pad"): go()
+phone.overlay = None; phone.go_rummy(); go()
+t = phone.scene = mobile.RummyTable(phone, ["A", "B", "C"], 100, level="hard", sudden=True)
+for _ in range(20000):
+    go()
+    if t.mode == "sudden": t.pick(0); t.duel.best and t.turned == 1 and t.sudden_next(t.duel.best)
+    elif t.mode == "over" and t.game.winners: break
+    elif t.mode == "over": t.next_step()[1]()
+    elif t.mine: t.think()
+assert t.game.winners
+for phone.overlay in ("menu", "scoring", "pad"): go()
 phone.settings.token = "t"; phone.overlay = None; phone.go_lobby("why"); go(); phone.settings.server = "x y"; phone.scene.connect(); go(3 and ""); go(); phone.close()
 """
     env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'android/app/src/main/python'}{__import__('os').pathsep}{ROOT}"}

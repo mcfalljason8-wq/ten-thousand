@@ -83,7 +83,7 @@ turned away, and connection times.
 | `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |
 | `tenthousand/update.py` | Updating from GitHub releases |
 | `tenthousand/ai.py` | Computer player |
-| `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard) and table (being tried out) |
+| `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table (being tried out) |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py` | Screens |
 | `tenthousand/mobile.py`, `android/` | The Android version |

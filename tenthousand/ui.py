@@ -26,7 +26,44 @@ FONTS = {"display": ("palab.ttf", "palatinolinotype"), "ui": ("segoeui.ttf", "se
 
 
 class Playing:
-    """A screen with a game under way."""
+    """A screen with a game under way. wire is the line to the server when it is played online."""
+    kick = None                         # player the room's owner is about to remove
+
+    def notify(self, text, brief=False):
+        """Show a line over the table."""
+        raise NotImplementedError
+
+    @property
+    def decides(self):
+        """Whether a person here decides what happens after the game."""
+        return not self.wire or self.wire.runs
+
+    def hear_room(self):
+        """What people say, and whether we are still in the room."""
+        wire = self.wire
+        while wire.heard:
+            name, text = wire.heard.popleft()
+            if self.app.overlay != "chat":
+                self.sounds.play("pick")
+                self.notify(f"{name}: {text}")
+        if wire.ended:
+            self.app.leave_network(wire.ended)
+        elif wire.room is None:                 # removed from it, or it closed
+            self.app.go_lobby()
+        elif not wire.on:
+            self.notify("Connection lost. Trying again…", True)
+
+    def someone_moved(self, kind, msg):
+        """Someone left, came back, or a computer plays on for them."""
+        name = self.wire.players[msg["seat"]][0]
+        if kind != "away":
+            self.notify(f"The computer plays on for {name}." if kind == "cpu" else f"{name} is back.")
+        elif msg["away"]:
+            self.notify(f"{name} is away.")
+
+    def end_for_all(self):
+        self.wire.say(t="stop")                 # the answer brings everyone back to the room
+        self.app.overlay = None
 
 
 class UI:

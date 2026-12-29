@@ -15,6 +15,8 @@ from pathlib import Path
 os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", APPDATA=str(Path("pc-data").resolve()))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tenthousand import app as A  # noqa: E402
+from tenthousand import rummy_table as T  # noqa: E402
+from tests import test_rummy_net as RN  # noqa: E402
 from tests.test_net import CODE, Place, act, enter, state, tick  # noqa: E402
 
 APP, OUT = "com.tenthousand.game", Path(sys.argv[1])
@@ -33,6 +35,8 @@ def rest(seconds):
             tick(pc, dt=.02)
             if isinstance(pc.scene, A.Table):
                 act(pc.scene)
+            elif isinstance(pc.scene, T.RummyTable):
+                RN.act(pc)
         time.sleep(.01)
 
 
@@ -131,6 +135,45 @@ def play(seconds, stop=lambda: False):
             rest(.2)
 
 
+def play_rummy(seconds, stop=lambda: False):
+    """Draw, try to lay down, discard: enough to keep a game of Rummy going."""
+    end, k, shots = time.monotonic() + seconds, 0, set()
+    while time.monotonic() < end and not stop():
+        text, seen = adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), None
+        seen = screen()[1]
+        live = [t for t, (_, _, on) in seen.items() if on]
+        k += 1
+        if "Next round" in live or "Play again" in live:
+            shot("rummy-result")
+            tap("Next round" if "Next round" in live else "Play again", 3)
+        elif "Draw" in live or "Play on" in live:
+            adb("shell", "input", "tap", *(str(round(v)) for v in seen["Draw" if "Draw" in live else "Play on"][:2]))
+            rest(.4)
+        elif "Discard" in live:
+            if "discard" not in shots:
+                shots.add("discard")
+                shot("rummy-discard")
+            adb("shell", "input", "tap", *(str(round(v)) for v in seen["Discard"][:2]))
+            rest(.4)
+        elif any(t.startswith("Lay down what") or t.startswith("It plays") for t in seen):
+            # My cards are the lowest on screen; select another one each time
+            cards = [list(map(float, line.split("\t")[1:4])) for line in text.split("\n") if line.startswith("C\t")]
+            low = max(c[1] for c in cards)
+            mine = sorted((c for c in cards if c[1] > low - c[2] * .9 and c[2] > .8 * max(d[2] for d in cards)), key=lambda c: c[0])
+            x, y, w = mine[k % len(mine)]
+            adb("shell", "input", "tap", str(round(x - w * .4)), str(round(y + w * .3)))
+            rest(.3)
+            now = screen()[1]
+            if "Lay down" in now and now["Lay down"][2]:
+                adb("shell", "input", "tap", *(str(round(v)) for v in now["Lay down"][:2]))
+                rest(.4)
+            elif not now.get("Discard", (0, 0, False))[2]:     # more than one selected: take this one back
+                adb("shell", "input", "tap", str(round(x - w * .4)), str(round(y + w * .3)))
+                rest(.2)
+        else:
+            rest(.3)
+
+
 def press(*wanted):
     """Tap a button of Android itself. False if there is none."""
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
@@ -211,6 +254,26 @@ def main():
     adb("shell", "input", "keyevent", "4")
     tap("End game, change setup")
 
+    print("rummy alone", flush=True)
+    tap("Rummy")
+    shot("rummy-setup")
+    tap("Medium")
+    tap("Start game")
+    rest(1)
+    shot("rummy-dealing")
+    play_rummy(60)
+    shot("rummy")
+    adb("shell", "input", "keyevent", "4")
+    tap("Rules")
+    shot("rummy-rules")
+    tap("Back")
+    if "Resume" in screen()[1]:
+        tap("Resume")
+    if "Scores" in screen()[1]:
+        adb("shell", "input", "keyevent", "4")
+    tap("End game, change setup")
+    tap("Back")
+
     print("finding the server", flush=True)
     A.dice3d.render = lambda r, side, **k: A.pygame.Surface((4, 4))
     place = Place()
@@ -277,6 +340,8 @@ def main():
     print("phone invites the PC", flush=True)
     wait(lambda seen: "in the lobby" in seen, "the PC in the lobby")
     tap("Invite")
+    tap("10,000")
+    tap("Invite and open")
     wait(lambda seen: pc.overlay == "invite", "the invitation on the PC")
     pc.answer_invite(True)
     tap("Add computer")
@@ -288,6 +353,34 @@ def main():
     shot("phone-runs")
     assert turns(), state(pc.scene)
     print(state(pc.scene))
+    pc.scene.quit_game()
+    adb("shell", "input", "keyevent", "4")
+    tap("End game for everyone")
+    tap("Leave")
+
+    print("rummy against the PC", flush=True)
+    wait(lambda seen: pc.scene.where == "hall", "the PC back in the lobby")
+    tap("New game")
+    tap("Rummy")
+    shot("choosing-rummy")
+    tap("Open game")
+    wait(lambda seen: pc.scene.wire.rooms and pc.scene.wire.rooms[0]["game"] == "rummy", "the phone's game of Rummy")
+    pc.scene.wire.join(pc.scene.wire.rooms[0]["room"])
+    wait(lambda seen: "PC" in seen, "the PC in it")
+    tap("Start game")
+    wait(lambda seen: isinstance(pc.scene, T.RummyTable), "Rummy on the PC")
+    match = place.room.match
+    play_rummy(150, lambda: match.step > 45)
+    shot("rummy-against-pc")
+    assert match.step > 45, match.step
+    adb("shell", "input", "keyevent", "3")
+    rest(4)
+    adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
+    step = match.step
+    play_rummy(90, lambda: match.step > step + 8)
+    shot("rummy-back-again")
+    assert match.step > step + 8 and pc.scene.game.totals == match.game.totals, (match.step, step)
+    print("rummy moves", match.step, match.game.totals)
     pc.close()
     PC.clear()
     update_itself(Path("newer/app-debug.apk").read_bytes())

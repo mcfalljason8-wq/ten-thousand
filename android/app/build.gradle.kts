@@ -5,7 +5,7 @@ plugins {
 
 // The game itself is shared with the Windows version: copy it in from the repository.
 val repo = rootDir.parentFile
-val version = Regex("VERSION = \"([\\d.]+)\"").find(File(repo, "tenthousand/__init__.py").readText())!!.groupValues[1]
+val version = Regex("VERSION = \"([\\d.]+[a-z]?)\"").find(File(repo, "tenthousand/__init__.py").readText())!!.groupValues[1]
     .let { findProperty("pretend") as String? ?: it }      // another version number, to test updating
 sync {
     from(File(repo, "tenthousand")) { include("*.py") }
@@ -24,7 +24,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionName = version
-        versionCode = version.split(".").fold(0) { n, part -> n * 100 + part.toInt() }
+        versionCode = version.trimEnd { it.isLetter() }.split(".").fold(0) { n, part -> n * 100 + part.toInt() }
         // Phones need arm64-v8a, emulators on a PC x86_64.   gradle -Pabis=arm64-v8a,x86_64 ...
         ndk { abiFilters += (findProperty("abis") as String? ?: "arm64-v8a").split(",") }
     }

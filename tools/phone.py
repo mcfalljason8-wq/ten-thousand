@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import pygame  # noqa: E402
 
 from tenthousand import dice3d  # noqa: E402
+from tenthousand.rummy_table import Art  # noqa: E402
 
 FONTS = ROOT / "android/app/src/main/assets/fonts"
 FILES = {"display": FONTS / "CrimsonText-Bold.ttf", "hand": FONTS / "Kalam-Regular.ttf",
@@ -31,6 +32,7 @@ class Platform:
     def __init__(self):
         self.fonts, self.log = {}, []
         self.asked = None
+        self.s, self.cards = 1, Art(self)       # which wants to know a scale and fonts
 
     def font(self, name, size):
         key = name, max(4, round(size))
@@ -96,6 +98,12 @@ class Platform:
                 img.set_alpha(c[3])
                 at = round(float(a[0])), round(float(a[1]))
                 screen.blit(img, img.get_rect(**{("midleft", "center", "midright")[int(a[5])]: at}))
+            elif kind == "C":
+                x, y, w, share = map(float, a[:4])
+                img = self.cards.get(None if a[4] == "-1" else int(a[4]), max(8, w)).copy()
+                img = pygame.transform.smoothscale(img, (max(1, round(img.get_width() * share)), img.get_height()))
+                img.set_alpha(110 if a[5] == "1" else 255)
+                screen.blit(img, img.get_rect(midtop=(round(x), round(y))))
             elif kind == "D":
                 x, y, side = map(float, a[:3])
                 m = [float(v) for v in a[3:12]]

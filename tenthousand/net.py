@@ -14,9 +14,11 @@ from collections import deque
 from dataclasses import asdict, fields
 
 from .rules import Rules
+from .rummy_match import read_rules as read_rummy
 
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
+GAMES = {"dice": "10,000", "rummy": "Rummy"}      # what this version plays; older ones only know dice
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
 
 
@@ -102,7 +104,7 @@ class Online:
     def __init__(self, server, user, body, pips, token="", password="", code=None):
         self.look_of = body, pips
         self.name, self.token = user, token
-        self.hello = {"t": "hello", "p": PROTOCOL, "user": user, "body": body, "pips": pips}
+        self.hello = {"t": "hello", "p": PROTOCOL, "user": user, "body": body, "pips": pips, "games": list(GAMES)}
         self.hello.update({"token": token} if token else {"password": password})
         if code is not None:
             self.hello["code"] = code
@@ -111,6 +113,7 @@ class Online:
         self.signed_out = False                 # the token is no longer any good
         self.trouble = ""                       # why there is no connection right now
         self.tell("")
+        self.games = {"dice"}                   # what the server knows
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
         self.asked = {}                         # who we invited -> when
@@ -131,6 +134,7 @@ class Online:
 
     def forget_room(self):
         self.room, self.players, self.rules = None, [], Rules()
+        self.game, self.view, self.step = "dice", None, 0     # view: the cards, in Rummy
         self.you = self.owner = -1
         self.game_no, self.log = 0, []
         for kept in (self.stream, self.sels, self.chat, self.heard):
@@ -228,14 +232,15 @@ class Online:
             if msg.get("token"):
                 self.token = str(msg["token"])[:100]
             self.hello = {"t": "hello", "p": PROTOCOL, "user": self.name, "token": self.token,
-                          "body": self.look_of[0], "pips": self.look_of[1]}
+                          "body": self.look_of[0], "pips": self.look_of[1], "games": list(GAMES)}
+            self.games = {str(g) for g in msg.get("games", ["dice"])} & set(GAMES)
             if self.room is not None:           # back after a drop
                 self.say(t="join", room=self.room)
         elif kind == "no":
             self.signed_out = msg.get("again") is True
             self.end(read_text(msg["why"], 200))
         elif kind == "hall":
-            self.rooms = [{"room": int(r["room"]), "names": [read_name(n) for n in r["names"][:MAX_PLAYERS]],
+            self.rooms = [{"room": int(r["room"]), "game": str(r.get("game", "dice")), "names": [read_name(n) for n in r["names"][:MAX_PLAYERS]],
                            "playing": bool(r["playing"]), "open": bool(r["open"]), "mine": bool(r["mine"])}
                           for r in msg["rooms"][:100]]
             self.rooms.sort(key=lambda r: (not r["mine"], not r["open"], r["room"]))
@@ -255,7 +260,7 @@ class Online:
                 self.changed = msg["ok"] is True
         elif kind == "invite":
             self.invites = [i for i in self.invites if i["room"] != msg["room"]][-4:] + [{
-                "room": int(msg["room"]), "by": read_name(msg["by"]),
+                "room": int(msg["room"]), "game": str(msg.get("game", "dice")), "by": read_name(msg["by"]),
                 "names": [read_name(n) for n in msg["names"][:MAX_PLAYERS]], "at": time.monotonic()}]
         elif kind == "left":
             self.leaving = False
@@ -275,8 +280,8 @@ class Online:
                 self.unread += 1
         elif kind == "sel":
             self.sels.append(msg)
-        elif kind in ("lobby", "start", "act", "cpu", "back", "away", "owner", "redo"):
-            if kind == "start" and "log" in msg:        # holds everything that was still waiting
+        elif kind in ("lobby", "start", "act", "cpu", "back", "away", "owner", "redo", "rummy"):
+            if kind == "start" and ("log" in msg or "view" in msg):        # holds everything that was still waiting
                 self.stream.clear()
             self.stream.append(msg)
 
@@ -290,7 +295,11 @@ class Online:
                 raise ValueError("bad table")
             if kind == "start" and len(players) < 2 or type(owner) is not int:
                 raise ValueError("bad table")
-            self.rules, self.log = read_rules(msg["rules"]), list(msg.get("log", []))
+            self.game = msg.get("game", "dice")
+            if self.game not in GAMES:
+                raise ValueError("unknown game")
+            self.rules = (read_rummy if self.game == "rummy" else read_rules)(msg["rules"])
+            self.log, self.view, self.step = list(msg.get("log", [])), msg.get("view"), int(msg.get("n", 0))
             self.players, self.you, self.owner = players, you, owner
             self.game_no, self.room = int(msg["g"]), int(msg["room"])
         elif kind == "owner":
@@ -318,19 +327,19 @@ class Online:
     def owns(self, seat):
         return seat == self.you
 
-    def create(self, rules):
+    def create(self, rules, game="dice"):
         self.tell("")
-        self.say(t="create", rules=asdict(rules))
+        self.say(t="create", game=game, rules=asdict(rules))
 
     def join(self, room):
         self.tell("")
         self.invites = [i for i in self.invites if i["room"] != room]
         self.say(t="join", room=room)
 
-    def invite(self, name, rules):
+    def invite(self, name, rules, game="dice"):
         """Opens a game with these rules if we are not in one."""
         self.asked[name] = time.monotonic()
-        self.say(t="invite", name=name, rules=asdict(rules))
+        self.say(t="invite", name=name, game=game, rules=asdict(rules))
 
     def decline(self, room):
         self.invites = [i for i in self.invites if i["room"] != room]
@@ -355,6 +364,10 @@ class Online:
 
     def ask(self, step, move, dice):
         self.say(t="want", g=self.game_no, n=step, do=move, dice=list(dice))
+
+    def play(self, move, **what):
+        """Ask for a move in Rummy."""
+        self.say(t="want", g=self.game_no, do=move, **what)
 
     def select(self, step, dice):
         self.say(t="sel", g=self.game_no, n=step, dice=list(dice))

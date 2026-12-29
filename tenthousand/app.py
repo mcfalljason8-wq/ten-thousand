@@ -20,7 +20,7 @@ from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, Records, beats
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
-from .rummy_table import RummySetup
+from .rummy_table import RummySetup, RummyTable
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
                  SOFT, UI, H, Playing, W)
 
@@ -66,6 +66,7 @@ class Settings:
         self.busts = "points"
         self.server = self.code = self.user = ""        # for playing online
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
+        self.game = "dice"              # what we last played online
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -86,6 +87,7 @@ class Settings:
                 self.rummy["level"] = data["rummy"]["level"]
             self.rummy["sudden"] = data.get("rummy", {}).get("sudden") is True
             online = data.get("online", {})
+            self.game = "rummy" if online.get("game") == "rummy" else "dice"
             self.server, self.code, self.user, self.token = (
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -97,7 +99,7 @@ class Settings:
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy,
-                 "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token}},
+                 "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
             pass
@@ -251,7 +253,6 @@ class Table(Playing):
         self.mode = "off_wait"
         self.hold = 0.0                 # to let everyone see which dice a player takes
         self.behind = False             # asked the server for all that we missed
-        self.kick = None                # player the room's owner is about to remove
         pygame.key.set_repeat()         # a held key must not roll twice
         if wire:
             self.catch_up(wire.log)
@@ -312,11 +313,6 @@ class Table(Playing):
     def leads(self):
         """Whether this PC runs the computer players and the roll-off; online the server does."""
         return not self.wire
-
-    @property
-    def decides(self):
-        """Whether a person here decides what happens after the game."""
-        return not self.wire or self.wire.runs
 
     # -- moves -------------------------------------------------------------------
     # Every move goes through do(). Online the server checks it, adds the dice it
@@ -380,17 +376,10 @@ class Table(Playing):
                     self.sounds.play("pick")
                 self.selected = set(self.preview[1])
             self.preview = None
-        while wire.heard:
-            name, text = wire.heard.popleft()
-            if self.app.overlay != "chat":
-                self.sounds.play("pick")
-                self.toast = [f"{name}: {text}", 0.0]
-        if wire.ended:
-            self.app.leave_network(wire.ended)
-        elif wire.room is None:                 # removed from it, or it closed
-            self.app.go_lobby()
-        elif not wire.on:
-            self.toast = ["Connection lost. Trying again…", .5]
+        self.hear_room()
+
+    def notify(self, text, brief=False):
+        self.toast = [text, .5 if brief else 0.0]
 
     def follow(self):
         """Replay the server's messages in order, each once we are ready."""
@@ -429,13 +418,9 @@ class Table(Playing):
                 self.someone_moved(kind, msg)
 
     def someone_moved(self, kind, msg):
-        player = self.game.players[msg["seat"]]
-        if kind == "away":
-            if msg["away"]:
-                self.toast = [f"{player.name} is away.", 0.0]
-            return
-        player.cpu = kind == "cpu"
-        self.toast = [f"The computer plays on for {player.name}." if player.cpu else f"{player.name} is back.", 0.0]
+        if kind != "away":
+            self.game.players[msg["seat"]].cpu = kind == "cpu"
+        super().someone_moved(kind, msg)
 
     def catch_up(self, log):
         """Come into a game under way: take in all that happened before, at once."""
@@ -1007,10 +992,6 @@ class Table(Playing):
         else:
             self.app.go_table()
 
-    def end_for_all(self):
-        self.wire.say(t="stop")                 # and this one back to the room
-        self.app.overlay = None
-
     def quit_game(self):
         """Leave the table. Online the others play on."""
         if self.wire:
@@ -1169,7 +1150,7 @@ class Setup:
             self.app.overlay = "update"
         if ui.button((806, 722, 164, 50), "Rummy", size=18):
             cfg.save()
-            self.app.scene = RummySetup(self.app)
+            self.app.go_rummy()
             return
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
@@ -1380,7 +1361,11 @@ class App:
         self.overlay, self.scene = None, Setup(self)
 
     def go_table(self, wire=None):
-        self.overlay, self.scene = None, Table(self, wire)
+        self.overlay = None
+        self.scene = RummyTable.online(self, wire) if wire and wire.game == "rummy" else Table(self, wire)
+
+    def go_rummy(self):
+        self.overlay, self.scene = None, RummySetup(self)
 
     def go_lobby(self, note=""):
         self.overlay, self.scene = None, Lobby(self, note)
@@ -1437,7 +1422,7 @@ class App:
         """Show an invitation, except in the middle of a game with others."""
         line, scene = self.line, self.scene
         if (line and line.on and line.invites and not self.overlay
-                and not (isinstance(scene, Table) and scene.wire and scene.mode != "over")):
+                and not (isinstance(scene, Playing) and scene.wire and scene.mode != "over")):
             self.overlay, self.shown = "invite", time.monotonic()
             self.sounds.play("final")
             self.nudge()
@@ -1461,7 +1446,8 @@ class App:
         elif scene.wire and scene.wire.room is not None:
             lines.append("Joining takes you out of the game you are in.")
         # Not at once: it may have appeared under a finger or the mouse.
-        return f"{asked['by']} invites you to play", lines, line.on and time.monotonic() - self.shown > .6
+        what = " Rummy" if asked["game"] == "rummy" else ""
+        return f"{asked['by']} invites you to play{what}", lines, line.on and time.monotonic() - self.shown > .6
 
     def answer_invite(self, yes):
         asked = self.line.invites[-1]
@@ -1560,7 +1546,7 @@ class App:
         if self.overlay == "invite":
             self.draw_invite()
             return
-        if self.overlay == "scoring" and hasattr(self.scene, "draw_help"):
+        if self.overlay == "scoring" and getattr(self.scene, "draw_help", None):
             self.scene.draw_help()
             return
         if self.overlay == "scoring":

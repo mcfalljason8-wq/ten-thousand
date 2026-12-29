@@ -202,6 +202,7 @@ def test_through_the_buttons(world, place):
     tick(a, keys=[pygame.K_RETURN])
     until(lambda: list(b.scene.wire.hall_chat) == [("Ann", "hello Bo")], a, b)
     tick(a, click=(526, 268))                   # Invite
+    tick(a, click=(1100, 746))                  # to 10,000
     until(lambda: b.overlay == "invite" and a.scene.where == "room", a, b)
     assert "Ann invites you" in b.invite_text()[0]
     tick(b, click=(555, 469))
@@ -231,7 +232,7 @@ def test_through_the_buttons(world, place):
     tick(a, keys=[pygame.K_ESCAPE])
     assert a.overlay is None
     again = A.Settings()
-    assert again.server and again.token and again.user == "Bo"
+    assert again.server and again.token and again.user in ("Ann", "Bo"), "both keep the same file here"
     assert "secret" not in A.settings_path().read_text("utf-8")
 
 

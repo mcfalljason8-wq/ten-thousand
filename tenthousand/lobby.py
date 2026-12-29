@@ -4,6 +4,7 @@ import time
 import pygame
 
 from . import dice3d, net
+from .rummy_table import RummyOptions, about, draw_help, rules_of
 from .ui import BRASS, CREAM, FADED, INK, PAPER_LINE, SOFT
 
 PALE = (158, 196, 188)
@@ -13,7 +14,9 @@ IVORY = net.IVORY, net.PIP
 STATES = {"lobby": "in the lobby", "waiting": "setting up a game", "playing": "playing", "away": "away"}
 
 
-class Lobby:
+class Lobby(RummyOptions):
+    guest = None                        # who to invite to the game that is being chosen
+
     def __init__(self, app, note=""):
         self.app, self.ui = app, app.ui
         self.note = note
@@ -55,7 +58,7 @@ class Lobby:
             return "off"
         if wire.room is not None:
             return "room"
-        return "account" if self.view == "account" else "hall"
+        return self.view if self.view in ("account", "new") else "hall"
 
     # -- what the buttons do ------------------------------------------------------
     @property
@@ -90,8 +93,41 @@ class Lobby:
         """To the first screen, still online."""
         self.app.go_setup()
 
+    @property
+    def chosen(self):
+        """(rules, game) for a new game."""
+        cfg = self.app.settings
+        rummy = cfg.game == "rummy" and "rummy" in self.wire.games
+        return (rules_of(cfg.rummy), "rummy") if rummy else (cfg.rules, "dice")
+
     def new_game(self):
-        self.wire.create(self.app.settings.rules)
+        """Open a game, for the guest if there is one."""
+        self.app.settings.save()
+        if self.guest:
+            self.wire.invite(self.guest, *self.chosen)
+        else:
+            self.wire.create(*self.chosen)
+        self.view, self.guest = "", None
+
+    def choose_game(self, guest=None):
+        """Which game is it to be? An older server only knows one."""
+        self.guest = guest
+        if "rummy" in self.wire.games:
+            self.view, self.typed = "new", None
+        else:
+            self.new_game()
+
+    def invite(self, name):
+        if self.wire.room is None:
+            self.choose_game(name)
+        else:
+            self.wire.invite(name, self.wire.rules, self.wire.game)
+
+    @property
+    def draw_help(self):
+        """The rules of Rummy, in a room for that."""
+        rummy = self.wire and self.wire.room is not None and self.wire.game == "rummy"
+        return (lambda: draw_help(self.app)) if rummy else None
 
     def add_computer(self):
         """The computer players of the setup screen lend their dice."""
@@ -131,7 +167,7 @@ class Lobby:
         if wire.changed:
             self.view = ""
         wire.changed = None
-        if wire.room is None and self.view == "people":
+        if wire.room is None and self.view == "people" or wire.room is not None and self.view == "new":
             self.view = ""
 
     # -- words both versions of the screens use ----------------------------------------
@@ -152,6 +188,8 @@ class Lobby:
         n = len(room["names"])
         state = ("your seat is waiting" if room["mine"] else "game under way" if room["playing"]
                  else f"{n} player{'s' if n != 1 else ''}, waiting for more" if room["open"] else "full")
+        if room["game"] != "dice":
+            state = f"{net.GAMES.get(room['game'], 'another game')}, {state}"
         return ", ".join(room["names"]), state, "Go back" if room["mine"] else "Join"
 
     @property
@@ -190,15 +228,43 @@ class Lobby:
         ui.screen.blit(self.app.backdrop("setup"), (0, 0))
         ui.text("Play online", 58, 74, "display", 56, CREAM)
         where = self.where
-        ui.text(f"The lobby is always open. You are signed in as {self.app.settings.user}." if where != "door"
+        ui.text(f"{net.GAMES[self.wire.game]} {self.about}" if where == "room" else f"The lobby is always open. You are signed in as {self.app.settings.user}." if where != "door"
                 else "Everyone plays at the same table, on PCs and phones, wherever they are.", 62, 128, "ui", 19, SOFT)
         getattr(self, f"draw_{where}")()
         if self.app.scene is self and self.message and self.where == where:
-            right, room = (1222, 730) if where in ("door", "off", "account") else (960, 560)
+            right, room = (1222, 730) if where in ("door", "off", "account", "new") else (960, 560)
             size = 18
             while size > 14 and ui.width(self.message, "bold", size) > room:
                 size -= 1
             ui.text(ui.fit(self.message, "bold", size, room), right, 746, "bold", size, BRASS, "midright")
+
+    @property
+    def about(self):
+        """The rules of the game in this room, in a few words."""
+        wire = self.wire
+        return about(wire.rules) if wire.game == "rummy" else "with house rules" if wire.rules.house else "with the usual rules"
+
+    def draw_new(self):
+        ui, cfg = self.ui, self.app.settings
+        ui.text(ui.fit(f"New game with {self.guest}" if self.guest else "New game", "handb", 28, 470), 92, 212, "handb", 28, INK)
+        ui.text("What would you like to play?", 92, 262, "ui", 19, INK)
+        for k, (game, title, line) in enumerate((("dice", "10,000", "Six dice. Push your luck."),
+                                                 ("rummy", "Rummy", "Lay down runs, and play off of everyone’s."))):
+            y = 300 + 128 * k
+            if ui.button((92, y, 476, 64), title, primary=cfg.game == game, ink=cfg.game != game, size=24):
+                cfg.game = game
+            ui.text(line, 330, y + 84, "ui", 17, FADED, "center")
+        if cfg.game == "rummy":
+            self.draw_options()
+        else:
+            ui.text("House rules", 680, 214, "display", 26)
+            ui.line(680, 246, 1180, 246, RULE, 2)
+            ui.text("On, as you set them on the first screen." if cfg.rules.house else "Off. You can turn them on on the first screen.",
+                    680, 280, "ui", 18, PALE)
+        if ui.button((982, 716, 240, 60), "Invite and open" if self.guest else "Open game", self.wire.on and self.typed is None, True, 21):
+            self.new_game()
+        elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
+            self.view, self.guest = "", None
 
     def draw_die(self, x, y, body, pips):
         img = dice3d.still(dice3d.FACE_UP[5], self.ui.px(28), body=body, pips=pips)
@@ -310,7 +376,7 @@ class Lobby:
             ui.text(STATES.get(p["state"], ""), 474, y, "ui", 16, FADED, "midright")
             label, able = self.invite_button(p)
             if ui.button((484, y - 19, 84, 38), label, able, size=16, ink=True):
-                wire.invite(p["name"], self.app.settings.rules)
+                self.invite(p["name"])
 
     def draw_talk(self, lines, top, empty):
         """The chat on the right page, from top down."""
@@ -346,7 +412,7 @@ class Lobby:
         ui.line(680, top, 1180, top, RULE, 2)
         self.draw_talk(wire.hall_chat, top + 8, "Everyone who is online can read what you say here.")
         if ui.button((982, 716, 240, 60), "New game", wire.on, True, 23):
-            self.new_game()
+            self.choose_game()
         elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             self.back()
         elif ui.button((230, 722, 130, 50), "Account", size=18):
@@ -380,7 +446,7 @@ class Lobby:
         self.draw_talk(wire.chat, 256, "Only the players in this game can read what you say here.")
         if ui.button((58, 722, 160, 50), "Leave", size=18, key=(pygame.K_ESCAPE,)):
             wire.leave()
-        elif ui.button((230, 722, 130, 50), "Scoring", size=18):
+        elif ui.button((230, 722, 130, 50), "Rules" if wire.game == "rummy" else "Scoring", size=18):
             self.app.overlay = "scoring"
         elif wire.runs:
             if ui.button((982, 716, 240, 60), "Start game", n > 1 and wire.on, True, 23):
