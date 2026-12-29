@@ -39,6 +39,7 @@ HOLD = 300              # seconds a lost player keeps their seat before a game s
 EMPTY = 900             # seconds a game without anybody is kept, so that they can come back
 CHAT = 50               # lines kept in the lobby and in each room; never written down
 ASK_AGAIN = 10          # seconds before the same person can be invited again
+TALK = 60, 15           # messages someone may send at once, and every second after that
 # Seconds to watch each move before the computer makes the next one.
 PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5}
 WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy ember fable fern flint "
@@ -555,10 +556,10 @@ class Server:
                 return
             log.info("%s connected", person.name)
             writer = asyncio.create_task(self.write(ws, person))
-            allowance, last = 60.0, self.clock()
+            allowance, last = TALK[0], self.clock()
             async for text in ws:
                 now = self.clock()
-                allowance, last = min(60, allowance + (now - last) * 15) - 1, now
+                allowance, last = min(TALK[0], allowance + (now - last) * TALK[1]) - 1, now
                 if allowance < 0 or person.lost:
                     break
                 msg = json.loads(text)

@@ -208,6 +208,7 @@ def test_sudden_death_on_the_server(still):
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(RM, "PACE", dict.fromkeys(RM.PACE, .01))
+    monkeypatch.setattr(S, "TALK", (10_000, 1000))       # nobody plays this fast
 
 
 def rummy(world, place, names=("Ann", "Bo"), computers=0, **options):  # noqa: F811
@@ -288,6 +289,33 @@ def test_whole_games(world, place, quick, names, computers):  # noqa: F811
     tick(apps[1], keys=[])
     apps[1].overlay = "scoring"
     tick(apps[1])
+
+
+def test_thrown_out_and_straight_back(world, place, quick, monkeypatch):  # noqa: F811
+    """Losing the line in the middle of a game, again and again, changes nothing about it."""
+    random.seed(5)
+    monkeypatch.setattr(S, "TALK", (20, 5))
+    apps = rummy(world, place)
+    tables = [a.scene for a in apps]
+    play(apps, lambda: all(isinstance(a.scene, T.RummyTable) and a.scene.mode == "over" and a.scene.game.winners for a in apps))
+    assert any(a.scene not in tables for a in apps), "it did happen"
+    same(apps, place)
+
+
+@pytest.mark.parametrize("hands", [("4H 5H 6H 7S 9S KC JS", "2S 3S"), ("4H 5H", "2S 3S 5D 7H 9C QH KS"), ("4H 5H 6H", ""),
+                                   ("4H 5H 6H 7S 9S KC JS QC", "2S 3S 5D 7H 9C QH KS")])
+def test_coming_back_whatever_everyone_holds(world, place, quick, hands):  # noqa: F811
+    apps = rummy(world, place)
+    ann, bo = apps
+    match = place.room.match
+    set_up(match, *hands, path="JD 7D 8C", runs=[(1, "4C 5C 6C")])
+    match.step, match.ready = 9, float("inf")
+    bo.scene.quit_game()
+    until(lambda: bo.scene.where == "hall" and bo.scene.wire.rooms and bo.scene.wire.rooms[0]["mine"], *apps)
+    match.ready = float("inf")                  # the computer in the empty chair waits
+    bo.scene.wire.join(bo.scene.wire.rooms[0]["room"])
+    until(lambda: isinstance(bo.scene, T.RummyTable), *apps)
+    same([bo], place)
 
 
 def test_moves_shown_on_the_other_screen(world, place, quick):  # noqa: F811

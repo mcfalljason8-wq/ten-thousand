@@ -337,8 +337,7 @@ class RummyTable(Playing):
         self.callers = []               # [seconds left, computer] about to call a rummy
         game = self.game
         self.sprites = {c: Sprite(*self.DECK, self.MID) for c in (*range(52), *game.deck, *(c for h in game.hands for c in h))}
-        most = max(map(len, game.hands))
-        if most != R.HAND or not game.path:     # not at its beginning
+        if any(len(h) != R.HAND for h in game.hands) or not game.path:     # not at its beginning
             self.wait = 0
             return
         order = [game.hands[(game.dealer + 1 + k) % len(game.names)][i]
@@ -670,7 +669,7 @@ class RummyTable(Playing):
         text = f"pot {game.pot(p)}" + ("" if game.hands[p] or game.phase == R.OVER else ", floating")
         if self.wire and p != self.ME:
             _, cpu, _, _, here = self.wire.players[p]
-            text += ", away" if not here and not cpu else ", computer" if cpu and p < len(game.names) else ""
+            text += ", away" if not here and not cpu else ", computer" if cpu and not self.name(p).startswith("Computer") else ""
         return text
 
     def paint_card(self, card, glow=None):
