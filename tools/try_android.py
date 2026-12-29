@@ -231,11 +231,12 @@ def main():
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     adb("shell", "run-as", APP, "sh", "-c", "'mkdir -p files; touch files/watch'")
     wait(lambda seen: "Pick a game" in seen, "the first screen", 90)
+    rest(5)                             # let a slow emulator settle
+    press("wait")                       # its own programs may be too slow for it, and say so on top of ours
     shot("home")
     tap("10,000")
     wait(lambda seen: "Start game" in seen, "the setup of 10,000")
     shot("setup")
-    rest(5)                             # let a slow emulator settle
     type_in("Player 1", "Zoe", "typing")
     wait(lambda seen: "Zoe" in seen, "the new name")
     tap("House rules")
