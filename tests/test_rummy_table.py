@@ -1,0 +1,214 @@
+"""The Rummy table, played with clicks and keys."""
+import random
+
+import pygame
+import pytest
+
+from tests.test_net import tick, world  # noqa: F401
+from tenthousand import app as A
+from tenthousand import rummy as R
+from tenthousand import rummy_ai as AI
+from tenthousand import rummy_table as T
+from tests.test_rummy import c
+
+
+@pytest.fixture
+def app(world):  # noqa: F811
+    return world()
+
+
+def click_hand(app, cards):
+    t = app.scene
+    for card in cards:
+        x, y = next((x, y) for k, x, y in t.hand_spots() if k == card)
+        tick(app, dt=0, click=(x + 5, y + 60))
+        assert card in t.selected
+
+
+def settle(app, check=lambda t: t.mine, limit=4000):
+    t = app.scene
+    for _ in range(limit):
+        if t.mode == "over" or check(t):
+            return
+        t.update(.05)
+    raise AssertionError(f"waited too long: {t.news}")
+
+
+def my_move(app):
+    """One step of a person who thinks like the computer but uses the mouse."""
+    t, game = app.scene, app.scene.game
+    if game.phase == R.DRAW:
+        at = AI.choose_draw(game)
+        if at is None:
+            tick(app, dt=0, click=(80, 530))
+            assert game.phase == R.PLAY
+        else:
+            before = len(game.hand)
+            tick(app, dt=0, click=(T.PATH[0] + t.path_step() * at + 3, T.PATH[1] + 50))
+            assert len(game.hand) > before
+    elif play := AI.choose_play(game):
+        cards, target = play
+        click_hand(app, cards)
+        runs = [list(r.cards) for r in game.runs]
+        tick(app, dt=0, click=(1100, 527))
+        if t.choice:
+            k = t.choice.index(target)
+            tick(app, dt=0, click=(1040 + 145 * (k % 2), 554 + 46 * (k // 2)))
+        assert [list(r.cards) for r in game.runs] != runs
+    else:
+        card = AI.choose_discard(game)
+        click_hand(app, [card])
+        tick(app, dt=0, click=(1040, 586))
+        assert game.path[-1] == card
+    assert not t.selected and not t.choice
+
+
+@pytest.mark.parametrize("computers", [1, 3, 5])
+def test_whole_game_by_mouse(app, computers):
+    app.settings.players[0][0] = "Ann"
+    tick(app, click=(880, 746))
+    assert isinstance(app.scene, T.RummySetup)
+    app.settings.rummy.update(computers=computers, target=150)
+    tick(app, click=(1100, 746))
+    t = app.scene
+    assert isinstance(t, T.RummyTable) and len(t.game.names) == computers + 1 and t.game.names[0] == "Ann"
+    assert t.game.current == 1, "I deal, so the next one begins"
+    t.game.rng = t.rng = random.Random(computers)
+    for _ in range(3000):
+        settle(app)
+        if t.mode == "over":
+            tick(app)                           # shows the result
+            assert t.game.rounds
+            if t.game.winners:
+                break
+            dealer = t.game.dealer
+            tick(app, keys=[pygame.K_RETURN])
+            assert t.mode == "play" and t.game.dealer == (dealer + 1) % (computers + 1)
+            continue
+        my_move(app)
+    assert max(t.game.totals) >= 150
+    tick(app, keys=[pygame.K_RETURN])
+    assert isinstance(app.scene, T.RummyTable) and app.scene is not t and app.scene.game.totals == [0] * (computers + 1)
+
+
+def start(app, *hands, path="KD", deck="9C 9D 9H 2C", runs=()):
+    """A table where I am on turn."""
+    t = app.scene = T.RummyTable(app, [f"P{i}" for i in range(len(hands))], 500, random.Random(1))
+    game = t.game
+    game.hands, game.path, game.deck, game.runs = [c(h) for h in hands], c(path), c(deck)[::-1], []
+    for owner, cards in runs:
+        game.put(c(cards), None, owner)
+    game.dealer = game.current = len(hands) - 1
+    game.next_turn()
+    t.wait = 0
+    return t
+
+
+def test_choosing_where_a_card_goes(app):
+    t = start(app, "5S KC QC", "2S 3S", runs=[(1, "5H 5C 5D"), (1, "6S 7S 8S")])
+    tick(app, dt=0, keys=[pygame.K_SPACE])
+    click_hand(app, c("5S"))
+    tick(app, dt=0, keys=[pygame.K_l])
+    assert t.choice == [0, 1] and t.place_name(0) == "Kill the 5s" and t.place_name(1) == "On 6–8 spades"
+    tick(app, dt=0, click=(1190, 554))
+    assert t.game.runs[1].cards == c("5S 6S 7S 8S")
+    # Or by clicking the run itself
+    t = start(app, "5S KC QC", "2S 3S", runs=[(1, "5H 5C 5D"), (1, "6S 7S 8S")])
+    tick(app, dt=0, keys=[pygame.K_SPACE])
+    for _ in range(80):
+        tick(app)
+    click_hand(app, c("5S"))
+    s = t.sprites[c("5D")[0]]
+    tick(app, dt=0, click=(s.x + s.w / 2, s.y + 20))
+    assert t.game.runs[0].dead
+
+
+def test_picking_up_with_the_mouse(app):
+    t = start(app, "4H 5H 9S", "2S 3S", path="QD 6H JC")
+    tick(app, dt=0, click=(T.PATH[0] + 3, T.PATH[1] + 50))
+    assert t.game.phase == R.DRAW and "You need a run with the Q of diamonds" in t.toast[0]
+    tick(app, dt=0, click=(T.PATH[0] + t.path_step() + 3, T.PATH[1] + 50))
+    assert t.game.must == c("6H")[0] and "6 of hearts first" in t.hint()
+    click_hand(app, c("9S"))
+    tick(app, dt=0, keys=[pygame.K_d])
+    assert c("9S")[0] in t.game.hand
+
+
+def test_calling_a_rummy(app):
+    t = start(app, "KS QH", "7H 9S KC", "2D 4C", runs=[(1, "4H 5H 6H")])
+    t.game.current = 1
+    t.game.draw()
+    t.rng.random = lambda: .99                  # the computers overlook it
+    t.discard(c("7H")[0])
+    assert not t.callers
+    tick(app, dt=0, click=(T.PATH[0] + t.path_step() + 30, T.PATH[1] + 50))
+    assert t.game.pot(0) == 5 and "You get the 7 of hearts" in t.toast[0] and t.game.path == c("KD")
+    tick(app, dt=0, keys=[pygame.K_r])
+    assert "does not play" in t.toast[0]
+    # A computer is quicker
+    t = start(app, "7H KS QH", "9S KC", "2D 4C", runs=[(1, "4H 5H 6H")])
+    t.rng.random = lambda: 0
+    t.draw_card()
+    t.discard(c("7H")[0])
+    assert len(t.callers) == 2
+    t.callers, t.wait = [[.1, 2]], 5
+    for _ in range(4):
+        tick(app)
+    assert t.game.pot(2) == 5 and "P2 gets" in t.toast[0]
+
+
+def test_computers_do_not_look_at_hidden_cards(app):
+    """What they choose is the same whatever is in the others' hands and in the deck."""
+    rng = random.Random(4)
+    for seed in range(60):
+        game = R.Rummy("ABC", 500, random.Random(seed))
+        for _ in range(seed % 25):
+            if game.phase == R.DRAW:
+                at = AI.choose_draw(game)
+                game.draw() if at is None else game.take(at)
+            elif play := AI.choose_play(game, rng):
+                game.lay(*play)
+            elif game.phase == R.PLAY:
+                game.discard(AI.choose_discard(game))
+        if game.phase == R.OVER:
+            continue
+
+        def choice():
+            return AI.choose_draw(game) if game.phase == R.DRAW else (AI.plays(game, game.hand, game.must), game.hand and not game.must and AI.choose_discard(game))
+        before = choice()
+        hidden = game.deck + [x for k, h in enumerate(game.hands) if k != game.current for x in h]
+        rng.shuffle(hidden)
+        for k, h in enumerate(game.hands):
+            if k != game.current:
+                game.hands[k] = [hidden.pop() for _ in h]
+        game.deck = hidden
+        assert choice() == before
+
+
+def test_menu_rules_and_settings(app):
+    tick(app, click=(880, 746))
+    tick(app, click=(740, 295))
+    tick(app, typed="7x5")
+    tick(app, keys=[pygame.K_RETURN])
+    assert app.settings.rummy["target"] == 75
+    for _ in range(6):
+        tick(app, click=(190, 655))
+    assert app.settings.rummy["computers"] == 5
+    tick(app, click=(537, 268 + 58 * 5))
+    assert app.settings.rummy["computers"] == 4
+    tick(app, keys=[pygame.K_ESCAPE])
+    assert isinstance(app.scene, A.Setup) and A.Settings().rummy == {"target": 75, "computers": 4}
+    app.scene = T.RummyTable(app, ["Ann", "Bo"], 500)
+    t = app.scene
+    tick(app, keys=[pygame.K_ESCAPE])
+    assert app.overlay == "menu"
+    wait = t.wait
+    tick(app)
+    assert t.wait == wait, "the menu stops the clock"
+    tick(app, keys=[pygame.K_ESCAPE])
+    app.overlay = "scoring"
+    tick(app)
+    tick(app, keys=[pygame.K_ESCAPE])
+    assert app.overlay is None
+    t.quit_game()
+    assert isinstance(app.scene, T.RummySetup)

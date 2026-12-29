@@ -1,0 +1,701 @@
+"""Rummy on the PC: the cards, choosing who plays, and the table."""
+import math
+import random
+
+import pygame
+
+from . import rummy as R
+from . import rummy_ai as ai
+from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, Playing, H
+
+TRAY, FELT = (20, 18, 945, 596), (36, 34, 913, 564)
+PAD = (980, 18, 282, 470)
+DECK, PATH = (52, 484), (146, 484, 790)             # the path: x, y, width
+MID, BIG, BACK = 70, 92, 26                         # widths of cards on the felt, in the hand, held by others
+HAND = (30, 656, 920)
+RED_SUIT, BLACK_SUIT = (190, 34, 38), (30, 32, 40)
+PALE = (158, 196, 188)
+RULE = (44, 112, 106)
+NAMES = ("Ruby", "Jack", "Pearl", "Duke", "Hazel", "Otto")
+TALL = 1.4                                          # height of a card for its width
+SUIT_NAMES = R.SUITS
+PIPS = {2: [(1, 0), (1, 6)], 3: [(1, 0), (1, 3), (1, 6)], 4: [(0, 0), (2, 0), (0, 6), (2, 6)],
+        5: [(0, 0), (2, 0), (1, 3), (0, 6), (2, 6)], 6: [(0, 0), (2, 0), (0, 3), (2, 3), (0, 6), (2, 6)],
+        7: [(0, 0), (2, 0), (1, 1.5), (0, 3), (2, 3), (0, 6), (2, 6)],
+        8: [(0, 0), (2, 0), (1, 1.5), (0, 3), (2, 3), (1, 4.5), (0, 6), (2, 6)],
+        9: [(0, 0), (2, 0), (0, 2), (2, 2), (1, 3), (0, 4), (2, 4), (0, 6), (2, 6)],
+        10: [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2), (0, 4), (2, 4), (1, 5), (0, 6), (2, 6)]}
+HELP = ("On your turn draw from the deck, or take the top card of the path.",
+        "Deeper in the path: you also get every card above the one you pick,",
+        "and have to make a run with that one before anything else.",
+        "Lay down runs of 3 or more: a series in one suit, or 3 or 4 of a kind.",
+        "Play off of any run on the table. The cards count for you.",
+        "Then discard one card. Whoever discards their last card ends the round.",
+        "No card left to discard? You float: next turn you draw from the deck,",
+        "play that card if it plays, and otherwise discard it and end the round.",
+        "Rummy on the board: a discard that plays on the table. Call it first,",
+        "before the next discard covers it, and it goes into your pot.",
+        "2 to 9 count 5, 10 to K 10, an ace 15, or 5 at the start of a series.",
+        "What is left in your hand is taken off your score.",
+        "When the deck is empty and nobody can play, the round ends as well.")
+
+
+def label(card):
+    return f"{R.RANKS[R.rank(card)]} of {SUIT_NAMES[R.suit(card)]}"
+
+
+def kind_of(card):
+    """'aces', '7s', 'queens'"""
+    r = R.rank(card)
+    return {1: "aces", 11: "jacks", 12: "queens", 13: "kings"}.get(r, f"{r}s")
+
+
+def draw_suit(surface, suit, x, y, size, color):
+    """Drawn rather than taken from a font, so that it looks the same everywhere."""
+    def at(px, py):
+        return x + px * size, y + py * size
+
+    def ball(px, py, r):
+        pygame.draw.circle(surface, color, at(px, py), r * size)
+    if suit == 3:
+        pygame.draw.polygon(surface, color, [at(0, -.52), at(.4, 0), at(0, .52), at(-.4, 0)])
+        return
+    if suit == 1:
+        ball(-.225, -.2, .255), ball(.225, -.2, .255)
+        pygame.draw.polygon(surface, color, [at(-.45, -.07), at(0, .5), at(.45, -.07), at(0, -.25)])
+        return
+    if suit == 0:
+        ball(-.225, .1, .24), ball(.225, .1, .24)
+        pygame.draw.polygon(surface, color, [at(-.43, -.02), at(0, -.52), at(.43, -.02), at(0, .2)])
+    else:
+        ball(0, -.25, .235), ball(-.25, .1, .235), ball(.25, .1, .235), ball(0, 0, .15)
+    pygame.draw.polygon(surface, color, [at(-.05, 0), at(.05, 0), at(.17, .5), at(-.17, .5)])
+
+
+class Art:
+    """Pictures of cards, kept per size."""
+    def __init__(self, ui):
+        self.ui, self.kept = ui, {}
+
+    def get(self, card, width):
+        """card None is the back. width in pixels."""
+        width = max(8, width // 2 * 2)
+        key = card, width
+        if key not in self.kept:
+            if len(self.kept) > 700:
+                self.kept.clear()
+            self.kept[key] = self.make(card, width)
+        return self.kept[key]
+
+    def make(self, card, w):
+        k = 3 if w < 130 else 2                 # painted larger, then shrunk: smooth edges
+        W, T = w * k, round(w * TALL) * k
+        s = pygame.Surface((W, T), pygame.SRCALPHA)
+        s.fill((120, 112, 100, 0))
+        edge = max(1, round(W * .014))
+        pygame.draw.rect(s, (120, 112, 100), s.get_rect(), border_radius=round(W * .09))
+        inner = s.get_rect().inflate(-2 * edge, -2 * edge)
+        pygame.draw.rect(s, (252, 250, 244), inner, border_radius=round(W * .08))
+        if card is None:
+            panel = s.get_rect().inflate(-W * .13, -W * .13)
+            pygame.draw.rect(s, (142, 40, 44), panel, border_radius=round(W * .05))
+            step = W * .13
+            for i in range(-12, 24):
+                for way in (1, -1):
+                    a = panel.left + i * step
+                    line = pygame.Surface(panel.size, pygame.SRCALPHA)
+                    pygame.draw.line(line, (222, 174, 88, 110), (a - panel.left, 0 if way == 1 else panel.h),
+                                     (a - panel.left + panel.h, panel.h if way == 1 else 0), max(1, round(W * .012)))
+                    s.blit(line, panel)
+            pygame.draw.rect(s, (222, 174, 88), panel, max(1, round(W * .018)), border_radius=round(W * .05))
+        else:
+            self.paint(s, card, W, T)
+        return pygame.transform.smoothscale(s, (w, round(w * TALL)))
+
+    def write(self, s, text, font, height, x, y, color, most=None):
+        """Text centred at x, y; height in pixels, narrowed to most."""
+        img = self.ui.font(font, height / self.ui.s).render(text, True, color)
+        img = img.subsurface(img.get_bounding_rect())
+        if most and img.get_width() > most:
+            img = pygame.transform.smoothscale(img, (round(most), img.get_height()))
+        s.blit(img, img.get_rect(center=(round(x), round(y))))
+
+    def paint(self, s, card, W, T):
+        suit, r = R.suit(card), R.rank(card)
+        color = RED_SUIT if suit in (1, 3) else BLACK_SUIT
+        corner = pygame.Surface((W, T), pygame.SRCALPHA)
+        self.write(corner, R.RANKS[r], "bold", W * .27, W * .145, W * .17, color, W * .22)
+        draw_suit(corner, suit, W * .145, W * .39, W * .185, color)
+        s.blit(corner, (0, 0))
+        s.blit(pygame.transform.rotate(corner, 180), (0, 0))
+        if r == 1:
+            draw_suit(s, suit, W / 2, T / 2, W * .5, color)
+        elif r > 10:
+            box = pygame.Rect(W * .27, T * .13, W * .46, T * .74)
+            pygame.draw.rect(s, (246, 236, 206), box, border_radius=round(W * .04))
+            pygame.draw.rect(s, (200, 160, 84), box, max(1, round(W * .014)), border_radius=round(W * .04))
+            self.write(s, R.RANKS[r], "display", W * .5, W / 2, T * .4, color, W * .36)
+            draw_suit(s, suit, W / 2, T * .68, W * .24, color)
+        else:
+            for cx, cy in PIPS[r]:
+                draw_suit(s, suit, W * (.33 + .17 * cx), T * (.17 + .11 * cy), W * .17, color)
+
+
+class Sprite:
+    """A card on its way to where it belongs."""
+    def __init__(self, x, y, w):
+        self.x, self.y, self.w, self.face, self.delay = x, y, w, 0.0, 0.0
+        self.goal = x, y, w, 0
+
+    def update(self, dt):
+        if self.delay > 0:
+            self.delay -= dt
+            return
+        x, y, w, face = self.goal
+        k = 1 - math.exp(-dt * 11)
+        self.x, self.y, self.w = self.x + (x - self.x) * k, self.y + (y - self.y) * k, self.w + (w - self.w) * k
+        self.face += max(-dt * 5, min(dt * 5, face - self.face))
+
+    @property
+    def moving(self):
+        return abs(self.x - self.goal[0]) + abs(self.y - self.goal[1]) > 6
+
+
+# ---- before the game -------------------------------------------------------------------
+class RummySetup:
+    wire = None
+
+    def __init__(self, app):
+        self.app, self.ui, self.focus = app, app.ui, None
+        self.typed = None               # the target while it is being typed
+
+    def update(self, dt):
+        pass
+
+    @property
+    def players(self):
+        """The person, then the computers."""
+        me = self.app.settings.me[0].strip() or "Player 1"
+        return [me, *[n for n in NAMES if n.casefold() != me.casefold()][:self.app.settings.rummy["computers"]]]
+
+    def set_target(self, points):
+        self.app.settings.rummy["target"] = max(50, min(100_000, points))
+
+    def draw(self):
+        ui, app, cfg = self.ui, self.app, self.app.settings.rummy
+        ui.screen.blit(app.backdrop("setup"), (0, 0))
+        ui.text("Rummy", 58, 74, "display", 68)
+        ui.text("Lay down runs, play off of everyone’s, and get rid of your last card.", 62, 128, "ui", 19, SOFT)
+        ui.text("Players", 92, 212, "handb", 28, INK)
+        players = self.players
+        for i, name in enumerate(players):
+            y = 268 + 58 * i
+            ui.text(name, 92, y, "handb", 22, INK)
+            ui.text("you" if i == 0 else "computer", 470, y, "ui", 17, FADED, "midright")
+            ui.line(92, y + 27, 568, y + 27, PAPER_LINE)
+            if i == len(players) - 1 > 1 and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
+                cfg["computers"] -= 1
+        if len(players) < R.MOST and ui.button((92, 632, 200, 46), "Add computer", size=18, ink=True):
+            cfg["computers"] += 1
+        ui.text("Play to", 680, 214, "display", 26)
+        ui.line(680, 246, 1180, 246, RULE, 2)
+        if self.typed is not None:
+            self.typed = "".join(ch for ch in ui.typing(self.typed, 6) if ch.isdigit())
+        hit = ui.field((680, 270, 150, 50), f"{cfg['target']}" if self.typed is None else self.typed, self.typed is not None)
+        ui.text("points", 846, 294, "ui", 19)
+        done = self.typed is not None and (ui.take((pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_TAB)) or ui.click and not hit)
+        if done:
+            if self.typed:
+                self.set_target(int(self.typed))
+            self.typed = None
+        elif hit:
+            self.typed = ""
+        for k, points in enumerate((100, 300, 500, 1000)):
+            if ui.button((680 + 126 * k, 344, 116, 46), f"{points:,}", primary=cfg["target"] == points, size=18):
+                self.set_target(points)
+                self.typed = None
+        for i, line in enumerate(("Whoever has the most points once someone gets there wins.",
+                                  "You deal first, then the deal goes around to the left.",
+                                  "This is a first version to try the rules with. For now it",
+                                  "is played against the computer, on this PC.")):
+            ui.text(line, 680, 436 + 27 * i, "ui", 18, PALE if i < 2 else BRASS)
+        if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
+            app.settings.save()
+            app.go_setup()
+        elif ui.button((230, 722, 130, 50), "Rules", size=18):
+            app.overlay = "scoring"
+        elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
+            app.settings.save()
+            app.scene = RummyTable(app, players, cfg["target"])
+
+    def draw_help(self):
+        draw_help(self.app)
+
+
+def draw_help(app):
+    ui, h = app.ui, 150 + 34 * len(HELP)
+    y = (H - h) / 2
+    ui.box((322, y, 636, h), PAPER, 10)
+    ui.text("Rummy", 362, y + 44, "handb", 28, INK)
+    for i, line in enumerate(HELP):
+        ui.text(line, 362, y + 92 + 34 * i, "ui", 18, INK)
+    if ui.button((750, y + h - 58, 168, 42), "Back", size=17, ink=True, key=(pygame.K_ESCAPE, pygame.K_RETURN)):
+        app.overlay = None
+
+
+# ---- the table ----------------------------------------------------------------------------
+class RummyTable(Playing):
+    wire = None
+    ME = 0
+
+    def __init__(self, app, names, target, rng=None):
+        self.app, self.ui, self.sounds = app, app.ui, app.sounds
+        pygame.key.set_repeat()
+        self.rng = rng or random.Random()
+        self.game = R.Rummy(names, target, rng)
+        self.art = Art(self.ui)
+        self.by_suit = True             # how my hand is sorted
+        self.new_round()
+
+    def new_round(self):
+        self.mode = "play"              # "over" while the result of a round is shown
+        self.selected = []
+        self.choice = []                # where the selected cards could go, while asking
+        self.news = []                  # what happened, newest last
+        self.toast = None
+        self.callers = []               # [seconds left, computer] about to call a rummy
+        self.sprites = {c: Sprite(*DECK, MID) for c in range(52)}
+        game = self.game
+        order = [game.hands[(game.dealer + 1 + k) % len(game.names)][i]
+                 for i in range(R.HAND) for k in range(len(game.names))]
+        for k, card in enumerate([*order, game.path[0]]):
+            self.sprites[card].delay = .3 + .06 * k
+        self.wait = .3 + .06 * len(order) + .7
+        self.tell(f"{game.names[game.dealer]} deals.")
+
+    # -- little helpers --
+    @property
+    def mine(self):
+        """It is my turn and I may do something."""
+        return self.game.current == self.ME and self.game.phase != R.OVER and self.wait <= 0
+
+    def tell(self, text):
+        self.news = [*self.news, text][-4:]
+
+    def say(self, text, seconds=2.6):
+        self.toast = [text, seconds]
+
+    def name(self, player):
+        return "You" if player == self.ME else self.game.names[player]
+
+    # -- moves, by anyone --
+    def after(self, player, seconds=.9):
+        """Something was done: check how things stand now."""
+        game = self.game
+        self.selected = [c for c in self.selected if c in game.hands[self.ME]]
+        self.choice = []
+        self.wait = seconds if game.current != self.ME else 0 if player == self.ME else .25
+        if game.phase == R.OVER:
+            self.wait = 1.6
+            self.tell("The deck is empty and nobody can play." if game.out is None else
+                      f"{self.name(game.out)} {'go' if game.out == self.ME else 'goes'} out!")
+        elif game.current != player and not game.hands[player]:
+            self.tell(f"{self.name(player)} {'are' if player == self.ME else 'is'} floating.")
+
+    def draw_card(self):
+        game, who = self.game, self.game.current
+        empty = not game.deck
+        game.draw()
+        self.sounds.play("pick")
+        self.tell(f"{self.name(who)} {'play on' if who == self.ME else 'plays on'} without drawing." if empty
+                  else f"{self.name(who)} drew from the deck.")
+        self.after(who, 1.2)
+
+    def take(self, i):
+        game, who = self.game, self.game.current
+        cards = game.take(i)
+        if cards:
+            self.callers = []
+            self.sounds.play("pick")
+            self.tell(f"{self.name(who)} took the {label(cards[0])}" + (f" and {len(cards) - 1} more." if len(cards) > 1 else "."))
+            self.after(who, 1.2)
+
+    def lay(self, cards, target):
+        game, who = self.game, self.game.current
+        killed = target is not None and game.runs[target].kind == "set"
+        if game.lay(cards, target):
+            self.sounds.clack(.8)
+            self.tell(f"{self.name(who)} killed the {kind_of(cards[0])}." if killed else
+                      f"{self.name(who)} laid down {len(cards)} cards." if target is None else
+                      f"{self.name(who)} played the {label(cards[0])}" + (f" and {len(cards) - 1} more." if len(cards) > 1 else "."))
+            self.after(who, 1.1)
+
+    def discard(self, card):
+        game, who = self.game, self.game.current
+        if game.discard(card):
+            self.sounds.clack(.5)
+            self.tell(f"{self.name(who)} discarded the {label(card)}.")
+            self.callers = [[self.rng.uniform(2.5, 7), k] for k in range(1, len(game.names))
+                            if game.can_call(k) and self.rng.random() < .8]
+            self.after(who, 1.5)                # time to notice a rummy
+
+    def call(self, player):
+        """Rummy on the board!"""
+        game = self.game
+        if game.phase == R.OVER:
+            return
+        card = game.call(player)
+        if card is None:
+            if player == self.ME:
+                self.say("That card does not play on the table." if game.rummy_by != self.ME else "You discarded that one yourself.")
+            return
+        self.callers = []
+        self.sounds.play("hot")
+        self.say(f"Rummy on the board! {self.name(player)} {'get' if player == self.ME else 'gets'} the {label(card)}.", 3.2)
+        self.tell(f"{self.name(player)} called the {label(card)}.")
+        self.wait = max(self.wait, 1.0)
+        self.selected = [c for c in self.selected if c in game.hands[self.ME]]
+        if game.phase == R.OVER:
+            self.wait = 1.6
+
+    def think(self):
+        """The next step of a computer player."""
+        game = self.game
+        if game.phase == R.DRAW:
+            at = ai.choose_draw(game)
+            self.draw_card() if at is None else self.take(at)
+        elif play := ai.choose_play(game, self.rng):
+            self.lay(*play)
+        else:
+            self.discard(ai.choose_discard(game))
+
+    def update(self, dt):
+        for s in self.sprites.values():
+            s.update(dt)
+        if self.toast:
+            self.toast[1] -= dt
+            if self.toast[1] <= 0:
+                self.toast = None
+        if self.mode == "over":
+            return
+        self.wait -= dt
+        for caller in self.callers:
+            caller[0] -= dt
+            if caller[0] <= 0:
+                self.call(caller[1])
+                break
+        if self.wait > 0:
+            return
+        if self.game.phase == R.OVER:
+            self.mode = "over"
+            self.sounds.play("win" if self.ME in self.game.winners else "bank")
+        elif self.game.current != self.ME:
+            self.think()
+
+    # -- where everything goes --
+    def sorted_hand(self):
+        def by(card):
+            return (R.suit(card), R.rank(card)) if self.by_suit else (R.rank(card), R.suit(card))
+        return sorted(self.game.hands[self.ME], key=by)
+
+    def regions(self):
+        """player -> their part of the felt. Mine is the last, next to my hand."""
+        n = len(self.game.names)
+        across = 1 if n <= 3 else 2
+        rows = -(-n // across)
+        w, h = (FELT[2] - 12) / across, 440 / rows
+        order = [*range(1, n), 0]
+        return {p: (FELT[0] + 6 + w * (i % across) + 3, FELT[1] + 4 + h * (i // across) + 3, w - 6, h - 6)
+                for i, p in enumerate(order)}
+
+    def pot_layout(self, player, r):
+        """[(card, x, y, w)] for what a player has laid down: as large as fits."""
+        groups = [[c for c in run.cards if run.owner[c] == player] for run in self.game.runs]
+        groups = [g for g in groups if g]
+        x0, y0, wide, high = r[0] + 12, r[1] + 34, r[2] - 24, r[3] - 40
+        for w in (58, 52, 47, 42, 38, 34, 30, 26, 22):
+            step, gap = w * .42, w * .3
+            x, y, spots = x0, y0, []
+            for g in groups:
+                need = w + step * (len(g) - 1)
+                if x > x0 and x + need > x0 + wide:
+                    x, y = x0, y + w * TALL * .78
+                for c in g:
+                    spots.append((c, x, y, w))
+                    x += step
+                x += w - step + gap
+            if y + w * TALL <= y0 + high:
+                break
+        return spots
+
+    def path_step(self):
+        n = len(self.game.path)
+        return min(30, (PATH[2] - MID) / max(1, n - 1))
+
+    def hand_spots(self):
+        cards = self.sorted_hand()
+        step = min(BIG + 6, (HAND[2] - BIG) / max(1, len(cards) - 1))
+        x0 = HAND[0] + (HAND[2] - BIG - step * (len(cards) - 1)) / 2
+        return [(c, x0 + step * i, HAND[1] - (20 if c in self.selected else 0)) for i, c in enumerate(cards)]
+
+    def place(self):
+        """Give every card its goal. Returns them in the order they are painted."""
+        game, order = self.game, []
+
+        def put(card, x, y, w, face):
+            self.sprites[card].goal = x, y, w, face
+            order.append(card)
+        for card in game.deck:
+            put(card, *DECK, MID, 0)
+        for p, r in self.regions().items():
+            for spot in self.pot_layout(p, r):
+                put(*spot, 1)
+            if p != self.ME:
+                hand, w = sorted(game.hands[p]), BACK
+                step = min(15, 190 / max(1, len(hand)))
+                for i, card in enumerate(hand):
+                    put(card, r[0] + r[2] - 14 - w - step * (len(hand) - 1 - i), r[1] - 1, w, int(game.phase == R.OVER))
+        step = self.path_step()
+        for i, card in enumerate(game.path):
+            put(card, PATH[0] + step * i, PATH[1] - (12 if self.lifted is not None and i >= self.lifted else 0), MID, 1)
+        for card, x, y in self.hand_spots():
+            put(card, x, y, BIG, 1)
+        return order
+
+    def under_mouse(self, spots, w):
+        """The topmost of [(thing, x, y)] under the mouse."""
+        for thing, x, y in reversed(spots):
+            if self.ui.over((x, y, w, w * TALL)):
+                return thing
+        return None
+
+    # -- painting --
+    def backdrop(self):
+        app = self.app
+        if "rummy" not in app._backdrops:
+            ui, real = self.ui, self.ui.screen
+            page = app.wood_page()
+            ui.screen = page
+            app.tray(TRAY, FELT)
+            app.paper(PAD)
+            ui.screen = real
+            app._backdrops["rummy"] = page
+        return app._backdrops["rummy"]
+
+    def paint_card(self, card, glow=None):
+        s, ui = self.sprites[card], self.ui
+        w = ui.px(s.w)
+        img = self.art.get(card if s.face > .5 else None, w)
+        x, y = ui.pt(s.x, s.y)
+        if s.face not in (0, 1):                # turning over
+            thin = max(2, round(img.get_width() * abs(2 * s.face - 1)))
+            img = pygame.transform.smoothscale(img, (thin, img.get_height()))
+            x += (w - thin) / 2
+        if glow:
+            ui.box((s.x - 3, s.y - 3, s.w + 6, s.w * TALL + 6), glow, 7)
+        ui.screen.blit(img, (round(x), round(y)))
+
+    def draw(self):
+        ui, game = self.ui, self.game
+        ui.screen.blit(self.backdrop(), (0, 0))
+        step, n = self.path_step(), len(game.path)
+        spots = [(i, PATH[0] + step * i, PATH[1]) for i in range(n)]
+        at = self.under_mouse(spots, MID)
+        drawing = self.mine and game.phase == R.DRAW
+        self.lifted = at if drawing and at is not None and game.can_take(at) else None
+
+        for p, r in self.regions().items():
+            now = p == game.current and game.phase != R.OVER
+            ui.box(r, FELT_DARK, 10, BRASS if now else (12, 46, 45), 2, 190)
+            ui.text(self.name(p), r[0] + 12, r[1] + 17, "bold", 17, BRASS if now else CREAM)
+            pot = game.pot(p)
+            ui.text(f"pot {pot}" + ("" if game.hands[p] or game.phase == R.OVER else ", floating"),
+                    r[0] + 18 + ui.width(self.name(p), "bold", 17), r[1] + 18, "ui", 15, PALE)
+        ui.box((DECK[0] - 3, DECK[1] - 3, MID + 6, MID * TALL + 6), (19, 66, 63), 8)
+        ui.box((PATH[0] - 3, PATH[1] - 3, MID + 6, MID * TALL + 6), (19, 66, 63), 8)
+
+        order = self.place()
+        where = game.targets(self.selected) if self.mine else []
+        glows = {c: BRASS for t in where if t is not None for c in game.runs[t].cards}
+        seen = [(c, self.sprites[c].x, self.sprites[c].y, self.sprites[c].w) for run in game.runs for c in run.cards]
+        over = next((c for c, x, y, w in reversed(seen) if ui.over((x, y, w, w * TALL))), None)
+        if over is not None and over not in glows:
+            glows.update({c: PALE for c in next(run for run in game.runs if over in run.cards).cards})
+        deck, rest = set(game.deck[:-2]), []
+        for card in order:
+            if card in deck and not self.sprites[card].moving:
+                continue
+            (rest if self.sprites[card].moving else [None]).append(card)
+            if not self.sprites[card].moving:
+                self.paint_card(card, glows.get(card))
+        for card in rest:                       # on top of everything else
+            self.paint_card(card)
+        x, y = DECK[0] + MID / 2, DECK[1] + MID * TALL / 2
+        ui.box((x - 17, y - 13, 34, 26), FELT_DARK, 13)
+        ui.text(f"{len(game.deck)}", x, y - 1, "bold", 15, CREAM, "center")
+
+        self.draw_pad()
+        self.draw_controls(where, at, over)
+
+    def draw_pad(self):
+        ui, game = self.ui, self.game
+        x, y, w, h = PAD
+        ui.text("Rummy", x + 18, y + 38, "handb", 25, INK)
+        ui.text(f"to {game.target:,}", x + w - 18, y + 41, "hand", 16, FADED, "midright")
+        n = len(game.names)
+        for i, name in enumerate(game.names):
+            cy = y + 78 + 31 * i
+            ui.text(self.name(i), x + 18, cy, "handb" if i == self.ME else "hand", 18, INK)
+            if i == game.dealer:
+                ui.text("dealer", x + 178, cy + 2, "ui", 13, FADED, "midright")
+            ui.text(f"{game.totals[i]:,}", x + w - 18, cy, "handb", 19, RED if game.totals[i] < 0 else INK, "midright")
+            ui.line(x + 18, cy + 16, x + w - 18, cy + 16, PAPER_LINE)
+        top, col = y + 78 + 31 * n + 6, (w - 30) / n
+        ui.text("Rounds", x + 18, top + 4, "ui", 14, FADED)
+        rows = int((y + h - top - 24) // 23)
+        for k, scores in enumerate(game.rounds[-rows:]):
+            for i, (_, _, score) in enumerate(scores):
+                ui.text(f"{score:+d}", x + 15 + col * (i + 1) - 4, top + 28 + 23 * k, "hand", 15 if n > 4 else 16,
+                        RED if score < 0 else INK, "midright")
+
+    def hint(self):
+        """What I could do now."""
+        game = self.game
+        if game.phase == R.OVER:
+            return ""
+        if game.current != self.ME:
+            return f"{game.names[game.current]} is playing…"
+        if game.phase == R.DRAW and not game.deck:
+            return "The deck is empty: pick up a card that plays, or click the deck to go on without."
+        if game.phase == R.DRAW:
+            return ("You are floating: draw a card from the deck." if game.floating
+                    else "Your turn: draw from the deck, or pick up from the path.")
+        if game.must is not None:
+            return f"Make a run with the {label(game.must)} first."
+        if game.floating and game.fits(game.hand[0]):
+            return "It plays: put it on the table."
+        return "Lay down what you like, then discard one card."
+
+    def draw_controls(self, where, at, over):
+        ui, game = self.ui, self.game
+        if self.toast:
+            text = ui.fit(self.toast[0], "bold", 20, 760)
+            w = ui.width(text, "bold", 20) + 50
+            ui.box((492 - w / 2, 222, w, 46), BRASS, 23, (122, 84, 34), 2)
+            ui.text(text, 492, 244, "bold", 20, DARK, "center")
+        ui.text(self.hint(), 32, 634, "bold", 18, BRASS if self.mine else SOFT)
+        left = game.hands[self.ME]
+        if left:
+            ui.text(f"{sum(map(R.value, left))} in your hand", 948, 634, "ui", 16, SOFT, "midright")
+        for i, line in enumerate(self.news):
+            ui.text(ui.fit(line, "ui", 15, 282), 982, 634 + 24 * i, "ui", 15, SOFT, alpha=110 + 145 * (i + 1) // len(self.news))
+
+        if self.choice:
+            ui.text("Where should they go?", 1121, 516, "bold", 17, CREAM, "center")
+            for k, target in enumerate(self.choice[:4]):
+                r = (980 + 145 * (k % 2), 534 + 46 * (k // 2), 137, 40)
+                if ui.button(r, self.place_name(target), size=15, primary=True):
+                    self.lay(self.selected, target)
+                    return
+        else:
+            one = self.selected[0] if len(self.selected) == 1 else None
+            if ui.button((980, 502, 282, 50), "Lay down", bool(where), True, 20, (pygame.K_l, pygame.K_RETURN, pygame.K_KP_ENTER)):
+                if len(where) == 1:
+                    self.lay(self.selected, where[0])
+                else:
+                    self.choice = where
+                return
+            if ui.button((980, 562, 137, 48), "Discard", self.mine and one is not None and game.can_discard(one), size=18, key=(pygame.K_d,)):
+                self.discard(one)
+                return
+            if ui.button((1125, 562, 137, 48), "Rummy!", bool(game.path) and game.phase != R.OVER, size=18, key=(pygame.K_r,)):
+                self.call(self.ME)
+                return
+        for k, (name, what) in enumerate((("By rank" if self.by_suit else "By suit", "sort"), ("Rules", "scoring"), ("Menu", "menu"))):
+            if ui.button((980 + 96 * k, 742, 90, 42), name, size=16):
+                if what == "sort":
+                    self.by_suit = not self.by_suit
+                else:
+                    self.app.overlay = what
+                return
+        self.touch_cards(where, at, over)
+
+    @staticmethod
+    def card_range(run):
+        return f"{R.RANKS[R.rank(run.cards[0])]}–{R.RANKS[R.rank(run.cards[-1])]} {SUIT_NAMES[R.suit(run.cards[0])]}"
+
+    def place_name(self, target):
+        if target is None:
+            return "A new run"
+        run = self.game.runs[target]
+        return f"Kill the {kind_of(run.cards[0])}" if run.kind == "set" else f"On {self.card_range(run)}"
+
+    def touch_cards(self, where, at, over):
+        """Clicks on the cards themselves."""
+        ui, game = self.ui, self.game
+        if game.phase == R.OVER:
+            return
+        card = self.under_mouse([(c, x, y) for c, x, y in self.hand_spots()], BIG)
+        if card is not None:
+            if ui.clicked((0, 0, 1280, 800)):
+                self.sounds.play("pick")
+                self.choice = []
+                self.selected = [c for c in self.selected if c != card] if card in self.selected else [*self.selected, card]
+            return
+        drawing = self.mine and game.phase == R.DRAW
+        if drawing and (ui.clicked((*DECK, MID, MID * TALL)) or ui.take((pygame.K_SPACE,))):
+            self.draw_card()
+        elif at is not None and ui.clicked((PATH[0], PATH[1] - 14, PATH[2], MID * TALL + 14)):
+            top = at == len(game.path) - 1
+            if drawing and game.can_take(at):
+                self.take(at)
+            elif drawing and game.floating:
+                self.say("You are floating, so you draw from the deck.")
+            elif drawing:
+                self.say(f"You need a run with the {label(game.path[at])} to pick up from there.")
+            elif top:
+                self.call(self.ME)
+        elif over is not None and ui.click:
+            target = next((t for t in where if t is not None and over in game.runs[t].cards), None)
+            if target is not None:
+                ui.click = None
+                self.lay(self.selected, target)
+
+    # -- after a round --
+    def draw_result(self, dt):
+        ui, game = self.ui, self.game
+        ui.shade(120)
+        n, winners = len(game.names), game.winners
+        h = 236 + 44 * n
+        x, y = 330, (H - h) / 2
+        ui.box((x, y, 620, h), PAPER, 12)
+        title = (("You win!" if winners[0] == self.ME else f"{game.names[winners[0]]} wins!") if winners
+                 else f"Round {len(game.rounds)}")
+        ui.text(title, 640, y + 52, "display", 40, INK, "center")
+        for text, right in (("pot", 640), ("hand", 720), ("round", 812), ("total", 912)):
+            ui.text(text, right, y + 100, "ui", 16, FADED, "midright")
+        for i, k in enumerate(sorted(range(n), key=lambda k: -game.totals[k])):
+            pot, left, score = game.rounds[-1][k]
+            cy, font = y + 134 + 44 * i, "handb" if k in winners else "hand"
+            if k in winners:
+                ui.box((x + 24, cy - 20, 572, 42), (250, 218, 140), 8)
+            ui.text(self.name(k) + (" (out)" if k == game.out else ""), x + 40, cy, font, 21, INK)
+            for text, right, color in ((f"{pot}", 640, INK), (f"−{left}" if left else "0", 720, RED if left else INK),
+                                       (f"{score:+d}", 812, RED if score < 0 else INK), (f"{game.totals[k]:,}", 912, INK)):
+                ui.text(text, right, cy, font, 21, color, "midright")
+        if not winners and max(game.totals) >= game.target:
+            ui.text("A tie for the lead: another round decides.", 640, y + h - 92, "bold", 17, RED, "center")
+        if winners:
+            if ui.button((x + 30, y + h - 76, 180, 54), "Change setup", ink=True, size=18):
+                self.quit_game()
+            elif ui.button((x + 390, y + h - 76, 200, 54), "Play again", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                self.app.scene = RummyTable(self.app, game.names, game.target)
+        elif ui.button((x + 390, y + h - 76, 200, 54), "Next round", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
+            game.deal()
+            self.new_round()
+
+    def draw_help(self):
+        draw_help(self.app)
+
+    def quit_game(self):
+        self.app.overlay, self.app.scene = None, RummySetup(self.app)

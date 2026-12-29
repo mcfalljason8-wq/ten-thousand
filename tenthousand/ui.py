@@ -25,6 +25,10 @@ FONTS = {"display": ("palab.ttf", "palatinolinotype"), "ui": ("segoeui.ttf", "se
          "handb": ("segoeprb.ttf", "segoeprint")}
 
 
+class Playing:
+    """A screen with a game under way."""
+
+
 class UI:
     def __init__(self):
         self.mouse = (-1, -1)

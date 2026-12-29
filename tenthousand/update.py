@@ -33,7 +33,8 @@ def number(version):
 
 
 def newer(a, b):
-    a, b = number(a), number(b)
+    """Whether release a is newer than copy b. Test copies such as 1.9.0a count as 1.9.0, and are never releases."""
+    a, b = number(a), number(b.rstrip("abcdefghijklmnopqrstuvwxyz") if isinstance(b, str) else b)
     return bool(a and b and a > b)
 
 

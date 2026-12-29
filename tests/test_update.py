@@ -150,7 +150,7 @@ def test_no_answer_from_github_is_harmless(app, github, page):
 
 def test_what_counts_as_an_update():
     assert update.read_release(release())[0] == "9.0.0"
-    for bad in (release(tag="v" + update.VERSION), release(tag="v0.1.0"), release(tag="nightly"),
+    for bad in (release(tag="v" + update.VERSION), release(tag="v99.0.0a"), release(tag="v0.1.0"), release(tag="nightly"),
                 release("https://example.com/TenThousand.exe"), release(digest=None), release(digest="md5:1"),
                 release(size=0), release(size=10 ** 12), release(size="5"), release(name="Other.exe")):
         assert update.read_release(bad) is None
@@ -177,3 +177,9 @@ def test_version_order():
     assert update.newer("1.10.0", "1.9.9") and not update.newer("1.3.0", "1.3.0")
     for junk in (None, 5, "", "1.2", "1.2.3.4", "a.b.c", "1.2.3\n", "٣.1.1"):
         assert not update.newer(junk, "0.0.1") and not update.newer("9.9.9", junk)
+
+
+def test_copies_for_trying_things_out():
+    """1.9.0a comes after 1.9.0 and before whatever is released next."""
+    assert update.newer("1.9.1", "1.9.0a") and update.newer("1.10.0", "1.9.0f")
+    assert not update.newer("1.9.0", "1.9.0a") and not update.newer("1.9.1a", "1.9.0") and not update.newer("1.9.1", None)

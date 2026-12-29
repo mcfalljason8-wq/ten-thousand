@@ -19,8 +19,9 @@ from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, Records, beats
 from .rules import WINNING_SCORE, Rules, best, kind_value
+from .rummy_table import RummySetup
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
-                 SOFT, UI, H, W)
+                 SOFT, UI, H, Playing, W)
 
 TRAY = (30, 30, 830, 620)
 FELT = (52, 52, 786, 576)
@@ -63,6 +64,7 @@ class Settings:
         self.sound = True
         self.busts = "points"
         self.server = self.code = self.user = ""        # for playing online
+        self.rummy = {"target": 500, "computers": 2}
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -77,6 +79,8 @@ class Settings:
             self.sound = bool(data["sound"])
             if data.get("busts") in list(BUSTS):
                 self.busts = data["busts"]
+            for name, low, high in (("target", 50, 100_000), ("computers", 1, 5)):
+                self.rummy[name] = max(low, min(high, int(data.get("rummy", {}).get(name, self.rummy[name]))))
             online = data.get("online", {})
             self.server, self.code, self.user, self.token = (
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
@@ -88,7 +92,7 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts,
+                 "busts": self.busts, "rummy": self.rummy,
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token}},
                 indent=1), "utf-8")
         except OSError:
@@ -213,7 +217,7 @@ class Die:
         ui.screen.blit(img, img.get_rect(center=ui.pt(x, y - up)))
 
 
-class Table:
+class Table(Playing):
     """A game in progress."""
     def __init__(self, app, wire=None):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
@@ -1159,6 +1163,10 @@ class Setup:
         if release and ui.button((584, 722, 210, 50), f"Update to {release[0]}", size=18):
             self.focus = None
             self.app.overlay = "update"
+        if ui.button((806, 722, 164, 50), "Rummy", size=18):
+            cfg.save()
+            self.app.scene = RummySetup(self.app)
+            return
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
             self.app.scene = Table(self.app)
@@ -1444,7 +1452,7 @@ class App:
         asked = line.invites[-1]
         others = [n for n in asked["names"] if n != asked["by"]]
         lines = ["Also there: " + ", ".join(others)] if others else []
-        if isinstance(scene, Table) and scene.mode != "over":
+        if isinstance(scene, Playing) and scene.mode != "over":
             lines.append("Joining ends the game you are playing now.")
         elif scene.wire and scene.wire.room is not None:
             lines.append("Joining takes you out of the game you are in.")
@@ -1466,12 +1474,7 @@ class App:
         if kind in self._backdrops:
             return self._backdrops[kind]
         ui, real = self.ui, self.ui.screen
-        w, h = real.get_size()
-        k = max(w / self.wood.get_width(), h / self.wood.get_height())
-        art = pygame.transform.smoothscale(
-            self.wood, (math.ceil(self.wood.get_width() * k), math.ceil(self.wood.get_height() * k)))
-        page = pygame.Surface((w, h)).convert()
-        page.blit(art, (0, 0))
+        page = self.wood_page()
         ui.screen = page
         if kind == "table":
             self.tray(TRAY, FELT)
@@ -1484,6 +1487,15 @@ class App:
             self.tray((632, 162, 590, 540), (650, 180, 554, 504))
         ui.screen = real
         self._backdrops[kind] = page
+        return page
+
+    def wood_page(self):
+        w, h = self.ui.screen.get_size()
+        k = max(w / self.wood.get_width(), h / self.wood.get_height())
+        art = pygame.transform.smoothscale(
+            self.wood, (math.ceil(self.wood.get_width() * k), math.ceil(self.wood.get_height() * k)))
+        page = pygame.Surface((w, h)).convert()
+        page.blit(art, (0, 0))
         return page
 
     def soft_shadow(self, r, spread=16, drop=10, alpha=170):
@@ -1544,6 +1556,9 @@ class App:
         if self.overlay == "invite":
             self.draw_invite()
             return
+        if self.overlay == "scoring" and hasattr(self.scene, "draw_help"):
+            self.scene.draw_help()
+            return
         if self.overlay == "scoring":
             lines = scoring_lines(self.scene.rules)
             h = 150 + 38 * len(lines)
@@ -1563,6 +1578,9 @@ class App:
         scene, cfg, wire = self.scene, self.settings, self.scene.wire
         items = [("Resume", "resume"), ("Records", "records"), (f"Sound: {'on' if cfg.sound else 'off'}", "sound"),
                  (f"Busts on pad: {BUSTS[cfg.busts]}", "busts"), ("Window" if self.full else "Full screen", "full")]
+        dice = isinstance(scene, Table)
+        if not dice:                            # those two are about 10,000
+            items = [item for item in items if item[1] not in ("records", "busts")]
         if wire and wire.runs:
             items.append(("End game for everyone", "end"))
         items += [("Leave game" if wire else "End game, change setup", "leave"), ("Quit", "quit")]
@@ -1575,7 +1593,7 @@ class App:
             if ui.button((506, y + 86 + 64 * k, 268, 52), label, primary=first, ink=not first, size=18,
                          key=(pygame.K_ESCAPE,) + BANK_KEYS if first else None):
                 chosen = what
-        ui.text("Space rolls, Enter banks, A best pick", 640, y + h - 22, "ui", 15, FADED, "center")
+        ui.text("Space rolls, Enter banks, A best pick" if dice else "Space draws, L lays down, D discards, R calls a rummy", 640, y + h - 22, "ui", 15, FADED, "center")
         if chosen == "resume":
             self.overlay = None
         elif chosen == "records":
@@ -1759,12 +1777,12 @@ class App:
     def frame(self, dt):
         self.keep_in_touch()
         ui, scene = self.ui, self.scene
-        result = isinstance(scene, Table) and scene.mode == "over"
+        result = isinstance(scene, Playing) and scene.mode == "over"
         saved = ui.mouse, ui.click, ui.keys
         before = self.overlay           # a click that opens one is not also a click in it
         if self.overlay or result:      # the scene behind is only scenery
             ui.mouse, ui.click, ui.keys = (-1, -1), None, []
-        elif isinstance(scene, Table) and ui.take((pygame.K_ESCAPE,)):
+        elif isinstance(scene, Playing) and ui.take((pygame.K_ESCAPE,)):
             self.overlay = "menu"
         if not self.overlay or scene.wire:      # an online game cannot be paused
             scene.update(dt)
