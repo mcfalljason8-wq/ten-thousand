@@ -1,6 +1,6 @@
 # 10,000
 
-The dice game, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
+The dice game, and the card game Rummy, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
 
 **[Download TenThousand.exe](https://github.com/mcfalljason8-wq/ten-thousand/releases/latest/download/TenThousand.exe)**
 and double-click it. There is nothing to install. Put it in a folder of your own, such as Documents, so it can update
@@ -12,7 +12,9 @@ for a 64-bit phone with Android 10 or newer. Open it on the phone and allow the 
 can play each other.
 
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
-- **Keys:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
+- **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
+  anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
+- **Keys in 10,000:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
 - **Updates:** when it starts, the game asks GitHub whether there is a newer version, and offers it if so. Nothing is
   downloaded unless you click **Update now**. The download is checked against the SHA-256 GitHub lists for it.
 
@@ -41,13 +43,14 @@ here**, and make an account: a name, a password, the server's address and the fa
 that. The game then stays signed in on that device and does not keep the password.
 
 The lobby is always open. It shows who is online, which games there are, and a chat. **Invite** asks someone to play and
-starts a game for the two of you; **New game** starts one that anybody can join. You are online whenever the game is
+starts a game for the two of you; **New game** starts one that anybody can join. Either can be 10,000 or Rummy. You are online whenever the game is
 running, so an invitation also reaches you on the first screen or while you play alone, but not when the game is closed or
-a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice.
+a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice and
+deals the cards.
 
 If you lose the connection the game reconnects by itself. After 45 seconds away the computer plays for you until you are
 back. You can also go on with your seat on another device: signing in there takes over. The server and the games talk to
-each other as long as their `PROTOCOL` number is the same, whatever their version.
+each other as long as their `PROTOCOL` number is the same, whatever their version. Rummy needs 2.0.0 or newer on both sides.
 
 ### Running the server
 
@@ -83,7 +86,7 @@ turned away, and connection times.
 | `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |
 | `tenthousand/update.py` | Updating from GitHub releases |
 | `tenthousand/ai.py` | Computer player |
-| `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table (being tried out) |
+| `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py` | Screens |
 | `tenthousand/mobile.py`, `android/` | The Android version |
