@@ -98,6 +98,31 @@ def test_picking_up_from_the_path():
     assert game.take(0) and game.must is None and game.discard(c("9S")[0])
 
 
+def test_the_card_just_picked_up_is_not_discarded_again():
+    kd, nine = c("KD 9S")
+    game = table("4H 5H 6H 9S", "2S KS AS", path="KD")
+    game.take(0)
+    assert not game.can_discard(kd) and not game.discard(kd) and game.current == 0
+    assert game.lay(c("4H 5H 6H")) and not game.can_discard(kd) and game.discard(nine)
+    game.draw(), game.discard(c("2S")[0])
+    game.draw()
+    assert game.can_discard(kd), "on a later turn it may go"
+    # Laying down everything else would leave nothing to discard
+    game = table("4H 5H 6H", "2S KS", path="KD")
+    game.take(0)
+    assert game.strands(c("4H 5H 6H")) and game.targets(c("4H 5H 6H")) == [] and not game.lay(c("4H 5H 6H"))
+    assert game.discard(c("4H")[0])
+    # Unless that card is played itself
+    game = table("4H 5H", "2S KS", path="6H")
+    game.take(0)
+    assert game.lay(c("4H 5H 6H")) and not game.hands[0]
+    # Of several cards picked up, any but the first may be discarded
+    game = table("4H 5H 9S", "2S KS", path="6H KD")
+    game.take(0)
+    game.lay(c("4H 5H 6H"))
+    assert game.discard(kd)
+
+
 def test_going_out():
     game = table("4H 5H 6H 9S", "2S KS AS", runs=[(1, "8D 8C 8H")], deck="KD 3C")
     game.draw()

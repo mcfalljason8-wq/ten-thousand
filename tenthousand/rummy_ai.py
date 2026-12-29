@@ -76,7 +76,10 @@ def easy_draw(game):
     for i in range(len(game.path)):
         if game.can_take(i):
             top = i == len(game.path) - 1
-            score = judge(*layout(game, hand + game.path[i:], None if top else game.path[i]), danger)
+            points, left = layout(game, hand + game.path[i:], None if top else game.path[i])
+            if top and left == game.path[i:]:
+                continue                # it could not be discarded again
+            score = judge(points, left, danger)
             if score > best:
                 best, choice = score, i
     return choice
@@ -84,7 +87,7 @@ def easy_draw(game):
 
 def choose_play(game, rng=random, level=EASY):
     """(cards, target) to lay down next, or None to go on to the discard."""
-    found = plays(game, game.hand, game.must)
+    found = [(cards, target) for cards, target in plays(game, game.hand, game.must) if target in game.targets(cards)]
     if not found:
         return None
     best = found[0] if level is EASY or len(found) == 1 else Mind(game, level).play(found)
@@ -167,13 +170,15 @@ class Mind:
                 self.runs[target] = Run(run.kind, run.with_cards(cards))
         return points, hand
 
-    def rate(self, hand, path, must=None, first=None):
-        """What it comes to, one card being discarded in the end."""
+    def rate(self, hand, path, must=None, first=None, taken=None):
+        """What it comes to, one card being discarded in the end, but not the one just taken."""
         points, left = self.lay_out(hand, must, first)
+        if left == [taken]:
+            return points - 40                  # one run too many: nothing could be discarded
         if len(left) == 1:                      # going out leaves the others with what they hold
             return points + 4 + 3 * sum(len(self.game.hands[k]) for k in self.others) / len(self.others)
         keep, _ = self.prospects(left, path)
-        return points + sum(keep.values()) - min(keep.values(), default=0)
+        return points + sum(keep.values()) - min((v for c, v in keep.items() if c != taken), default=0)
 
     # -- the choices --
     def draw(self):
@@ -184,13 +189,14 @@ class Mind:
         for i in range(len(game.path)):
             if game.can_take(i):
                 top = game.deck and i == len(game.path) - 1
-                score = self.rate(hand + game.path[i:], game.path[:i], None if top else game.path[i])
+                score = self.rate(hand + game.path[i:], game.path[:i], None if top else game.path[i],
+                                  taken=game.path[i] if i == len(game.path) - 1 else None)
                 if score > best:
                     best, choice = score, i
         return choice
 
     def play(self, found):
-        return max(found[:12], key=lambda p: self.rate(self.game.hand, self.game.path, self.game.must, p))
+        return max(found[:12], key=lambda p: self.rate(self.game.hand, self.game.path, self.game.must, p, self.game.taken))
 
     def discard(self, hand):
         self.runs = self.game.runs

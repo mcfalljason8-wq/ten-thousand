@@ -12,7 +12,7 @@ TRAY, FELT = (20, 18, 945, 596), (36, 34, 913, 564)
 PAD = (980, 18, 282, 470)
 DECK, PATH = (52, 484), (146, 484, 790)             # the path: x, y, width
 MID, BIG, BACK = 70, 92, 26                         # widths of cards on the felt, in the hand, held by others
-HAND = (30, 656, 920)
+HAND = (30, 663, 920)
 RED_SUIT, BLACK_SUIT = (190, 34, 38), (30, 32, 40)
 PALE = (158, 196, 188)
 RULE = (44, 112, 106)
@@ -31,6 +31,7 @@ HELP = ("On your turn draw from the deck, or take the top card of the path.",
         "Lay down runs of 3 or more: a series in one suit, or 3 or 4 of a kind.",
         "Play off of any run on the table. The cards count for you.",
         "Then discard one card. Whoever discards their last card ends the round.",
+        "You cannot discard the top card you just picked up.",
         "No card left to discard? You float: next turn you draw from the deck,",
         "play that card if it plays, and otherwise discard it and end the round.",
         "Rummy on the board: a discard that plays on the table. Call it first,",
@@ -244,12 +245,12 @@ class RummySetup:
 
 
 def draw_help(app):
-    ui, h = app.ui, 150 + 34 * len(HELP)
+    ui, h = app.ui, 150 + 32 * len(HELP)
     y = (H - h) / 2
     ui.box((322, y, 636, h), PAPER, 10)
     ui.text("Rummy", 362, y + 44, "handb", 28, INK)
     for i, line in enumerate(HELP):
-        ui.text(line, 362, y + 92 + 34 * i, "ui", 18, INK)
+        ui.text(line, 362, y + 92 + 32 * i, "ui", 18, INK)
     if ui.button((750, y + h - 58, 168, 42), "Back", size=17, ink=True, key=(pygame.K_ESCAPE, pygame.K_RETURN)):
         app.overlay = None
 
@@ -450,7 +451,7 @@ class RummyTable(Playing):
         cards = self.sorted_hand()
         step = min(BIG + 6, (HAND[2] - BIG) / max(1, len(cards) - 1))
         x0 = HAND[0] + (HAND[2] - BIG - step * (len(cards) - 1)) / 2
-        return [(c, x0 + step * i, HAND[1] - (20 if c in self.selected else 0)) for i, c in enumerate(cards)]
+        return [(c, x0 + step * i, HAND[1] - (14 if c in self.selected else 0)) for i, c in enumerate(cards)]
 
     def place(self):
         """Give every card its goal. Returns them in the order they are painted."""
@@ -588,6 +589,10 @@ class RummyTable(Playing):
             return f"Make a run with the {label(game.must)} first."
         if game.floating and game.fits(game.hand[0]):
             return "It plays: put it on the table."
+        if game.taken in self.selected and len(self.selected) == 1 and not game.fits(game.taken):
+            return f"You just picked up the {label(game.taken)}, so discard another card."
+        if self.selected and game.strands(self.selected):
+            return f"That leaves only the {label(game.taken)}, and you cannot discard what you just picked up."
         return "Lay down what you like, then discard one card."
 
     def draw_controls(self, where, at, over):

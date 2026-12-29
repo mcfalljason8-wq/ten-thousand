@@ -134,6 +134,18 @@ def test_picking_up_with_the_mouse(app):
     assert c("9S")[0] in t.game.hand
 
 
+def test_not_discarding_what_was_just_picked_up(app):
+    t = start(app, "4H 5H 6H", "2S 3S", path="QD KD")
+    tick(app, dt=0, click=(T.PATH[0] + t.path_step() + 30, T.PATH[1] + 50))
+    click_hand(app, c("KD"))
+    tick(app, dt=0, keys=[pygame.K_d])
+    assert c("KD")[0] in t.game.hand and t.game.current == 0 and "discard another card" in t.hint()
+    click_hand(app, c("4H 5H 6H"))
+    t.selected = c("4H 5H 6H")
+    tick(app, dt=0, keys=[pygame.K_l])
+    assert not t.game.runs and "leaves only the K of diamonds" in t.hint()
+
+
 def test_calling_a_rummy(app):
     t = start(app, "KS QH", "7H 9S KC", "2D 4C", runs=[(1, "4H 5H 6H")])
     t.game.current = 1

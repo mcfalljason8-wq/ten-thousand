@@ -156,6 +156,7 @@ class Rummy:
             self.phase = DRAW
             self.floating = not self.hand       # plays without cards: draws one from the deck
             self.must = None                    # the card a run has to be made with
+            self.taken = None                   # the top card of the path, picked up: not to be discarded again
             if self.deck or self.can_play():
                 return
             self.current = (self.current + 1) % len(self.names)
@@ -199,6 +200,7 @@ class Rummy:
         self.hand.extend(cards)
         self.shown[self.current].extend(cards)
         self.must = cards[0] if len(cards) > 1 or not self.deck else None
+        self.taken = cards[0] if len(cards) == 1 else None
         self.phase = PLAY
         return cards
 
@@ -209,8 +211,14 @@ class Rummy:
             return []
         if self.must is not None and self.must not in cards:
             return []
+        if self.strands(cards):
+            return []
         found = [i for i, run in enumerate(self.runs) if run.with_cards(cards)]
         return found + [None] if new_run(cards) else found
+
+    def strands(self, cards):
+        """Laying these down would leave only the card just picked up, which may not be discarded."""
+        return self.taken is not None and set(self.hand) - set(cards) == {self.taken}
 
     def lay(self, cards, target=None):
         if target not in self.targets(cards):
@@ -243,7 +251,7 @@ class Rummy:
         return [i for i, run in enumerate(self.runs) if run.with_cards([card])]
 
     def can_discard(self, card):
-        if self.phase != PLAY or card not in self.hand or self.must is not None:
+        if self.phase != PLAY or card not in self.hand or self.must is not None or card == self.taken:
             return False
         return not (self.floating and self.fits(card))      # a floating player has to play it if it plays
 
