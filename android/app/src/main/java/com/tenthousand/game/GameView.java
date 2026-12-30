@@ -38,7 +38,7 @@ public class GameView extends View {
     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG), dark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF box = new RectF();
     private final Dice dice = new Dice();
-    private final Cards cards = new Cards(fonts);
+    private final Cards cards = new Cards(fonts, dice.skins);
     private final Bitmap[] shadows = new Bitmap[6];
     private final StringBuilder events = new StringBuilder();
     private Bitmap wood;

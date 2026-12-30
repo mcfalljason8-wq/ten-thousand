@@ -22,7 +22,7 @@ PROTOCOL = 2            # raise when the messages or the scoring change; players
 MAX_PLAYERS = 6
 GAMES = {"dice": "10,000", "rummy": "Rummy"}      # what this version plays; older ones only know dice
 CAN = ["throw"]         # what this version does beyond that: everyone throws their own die in the roll-off
-PICTURE = 400_000       # bytes at most for a picture on the dice
+PICTURE = 400_000       # bytes at most for a picture on dice or cards
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
 
 
@@ -45,16 +45,22 @@ def read_seat(p):
 
 
 def read_skin(value):
-    """The name of a picture on the dice, or "" for none."""
+    """The name of a picture on dice or cards, or "" for none."""
     return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9-]{1,20}", value) else ""
 
 
-def read_picture(data):
-    """What identifies this picture, or None if it is not one we can use: a square PNG of 32 to 512 pixels."""
+def picture_for(data):
+    """What a picture is for: "dice" if it is square, "cards" if it has about the shape of a card, 5 by 7.
+    None if we cannot use it. It has to be a PNG, 32 to 512 pixels wide."""
     w, h = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
-    if len(data) > PICTURE or data[:8] != b"\x89PNG\r\n\x1a\n" or w != h or not 32 <= w <= 512:
+    if len(data) > PICTURE or data[:8] != b"\x89PNG\r\n\x1a\n" or not 32 <= w <= 512:
         return None
-    return hashlib.sha256(data).hexdigest()[:16]
+    return "dice" if w == h else "cards" if 1.3 <= h / w <= 1.6 else None
+
+
+def read_picture(data):
+    """What identifies this picture, or None if it is not one we can use."""
+    return hashlib.sha256(data).hexdigest()[:16] if picture_for(data) else None
 
 
 def read_rules(data):
@@ -120,8 +126,8 @@ class Online:
     CHAT = 50
     INVITED, NOTED = 120, 12                    # seconds an invitation and a note are shown
 
-    def __init__(self, server, user, body, pips, token="", password="", code=None, skin=""):
-        self.look_of = body, pips, skin
+    def __init__(self, server, user, body, pips, token="", password="", code=None, skin="", back=""):
+        self.look_of = body, pips, skin, back
         self.name, self.token = user, token
         self.hello = {**self.about_us, "user": user}
         self.hello.update({"token": token} if token else {"password": password})
@@ -133,7 +139,7 @@ class Online:
         self.trouble = ""                       # why there is no connection right now
         self.tell("")
         self.games, self.can = {"dice"}, set()  # what the server knows, and what else it does
-        self.skins = None                       # news about pictures on dice: ({skin: (name, digest)}, ours)
+        self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, ours for cards)
         self.pictures = deque()                 # (skin, PNG) that have arrived
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
@@ -155,12 +161,13 @@ class Online:
 
     @property
     def about_us(self):
-        body, pips, skin = self.look_of
-        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "games": list(GAMES), "can": CAN}
+        body, pips, skin, back = self.look_of
+        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "back": back, "games": list(GAMES), "can": CAN}
 
     def forget_room(self):
         self.room, self.players, self.rules = None, [], Rules()
-        self.wearing, self.thrown = [], []      # per seat: the picture on their dice; [seat, die] in the roll-off
+        self.wearing, self.holding = [], []     # per seat: the picture on their dice, and on the back of their cards
+        self.thrown = []                        # [seat, die] in the roll-off
         self.game, self.view, self.step = "dice", None, 0     # view: the cards, in Rummy
         self.you = self.owner = -1
         self.game_no, self.log = 0, []
@@ -286,9 +293,10 @@ class Online:
             if kind == "changed":
                 self.changed = msg["ok"] is True
         elif kind == "skins":
-            skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) for s, (name, digest) in msg["skins"].items()}
+            skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) 
+                     for s, (name, digest) in {**msg["skins"], **msg.get("backs", {})}.items()}
             skins = {s: about for s, about in skins.items() if s and re.fullmatch("[0-9a-f]{16}", about[1])}
-            self.skins = skins, [s for s in map(read_skin, msg["wear"]) if s in skins]
+            self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold"))
         elif kind == "skin":
             self.pictures.append((read_skin(msg["id"]), base64.b64decode(msg["data"])))
         elif kind == "invite":
@@ -335,6 +343,7 @@ class Online:
             self.log, self.view, self.step = list(msg.get("log", [])), msg.get("view"), int(msg.get("n", 0))
             self.players, self.you, self.owner = players, you, owner
             self.wearing = [read_skin(p[5]) if len(p) > 5 else "" for p in msg["players"]]
+            self.holding = [read_skin(p[6]) if len(p) > 6 else "" for p in msg["players"]]
             self.thrown = [[int(seat), read_dice([face], 6, 1)[0]] for seat, face in msg.get("off", [])]
             self.game_no, self.room = int(msg["g"]), int(msg["room"])
         elif kind == "owner":
@@ -380,13 +389,13 @@ class Online:
         self.invites = [i for i in self.invites if i["room"] != room]
         self.say(t="decline", room=room)
 
-    def look(self, body, pips, skin=""):
-        """The dice we play with, if they changed."""
-        now = tuple(body), tuple(pips), skin
-        if now != (tuple(self.look_of[0]), tuple(self.look_of[1]), self.look_of[2]):
+    def look(self, body, pips, skin="", back=""):
+        """The dice and cards we play with, if they changed."""
+        now = tuple(body), tuple(pips), skin, back
+        if now != (tuple(self.look_of[0]), tuple(self.look_of[1]), *self.look_of[2:]):
             self.look_of = now
-            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin}
-            self.say(t="look", body=body, pips=pips, skin=skin)
+            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin, "back": back}
+            self.say(t="look", body=body, pips=pips, skin=skin, back=back)
 
     def leave(self):
         self.leaving = self.on

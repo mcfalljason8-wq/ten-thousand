@@ -69,8 +69,9 @@ class Settings:
         self.server = self.code = self.user = ""        # for playing online
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
         self.game = "dice"              # what we last played online
-        self.skins, self.wear = {}, []  # pictures for dice: {skin: (name, digest)}, and those we may use
-        self.skin = ""                  # the one on our own dice
+        self.skins = {}                 # pictures: {skin: (name, digest)}
+        self.wear, self.hold = [], []   # those we may use on our dice, and on the back of our cards
+        self.skin = self.back = ""      # and the ones we do use
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -97,7 +98,9 @@ class Settings:
             pictures = data.get("skins", {})
             self.skins = {net.read_skin(s): (str(name), str(digest)) for s, (name, digest) in pictures.get("all", {}).items()}
             self.wear = [s for s in pictures.get("wear", []) if s in self.skins]
+            self.hold = [s for s in pictures.get("hold", []) if s in self.skins]
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
+            self.back = pictures["back"] if pictures.get("back") in self.hold else ""
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -107,7 +110,8 @@ class Settings:
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy,
-                 "skins": {"all": self.skins, "wear": self.wear, "on": self.skin},
+                 "skins": {"all": self.skins, "wear": self.wear, "on": self.skin,
+                           "hold": self.hold, "back": self.back},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -131,6 +135,20 @@ class Settings:
     @property
     def skin_name(self):
         return self.skins[self.skin][0] if self.skin else "none"
+
+    def next_back(self):
+        """Another picture for the back of our cards, or none."""
+        choices = ["", *self.hold]
+        self.back = choices[(choices.index(self.back) + 1) % len(choices)]
+
+    @property
+    def back_name(self):
+        return self.skins[self.back][0] if self.back else "classic"
+
+    @property
+    def look(self):
+        """What others see of us: the colors of our dice, the picture on them and on our cards."""
+        return *self.me[2:], self.skin, self.back
 
     def set_rule(self, **change):
         self.rules = Rules(**{**asdict(self.rules), **change})
@@ -1606,8 +1624,8 @@ class App:
         self.hang_up()
         cfg = self.settings
         if password or cfg.token:
-            _, _, body, pips = cfg.me
-            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, cfg.skin)
+            body, pips, skin, back = cfg.look
+            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, skin, back)
 
     def hang_up(self):
         if self.line:

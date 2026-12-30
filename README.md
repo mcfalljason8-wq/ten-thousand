@@ -74,15 +74,17 @@ while it is running:
     .\TenThousandServer.exe reset "Name"       a new password for someone who forgot theirs
     .\TenThousandServer.exe remove "Name"      take an account away
 
-The server can also hand out pictures for the faces of dice, to everybody or to some. Put them in a folder `skins` beside
-the server, with a file `skins.json` that says who may use which. A picture is a square PNG of 32 to 512 pixels, best with
-a transparent background, and the pips are always drawn on top of it:
+The server can also hand out pictures for dice and for the back of cards, to everybody or to some. Put them in a folder `skins` beside
+the server, with a file `skins.json` that says who may use which. A picture is a PNG, 32 to 512 pixels
+wide. A square one is for dice, best with a transparent background; the pips are always drawn on top of it. One shaped like
+a card, 5 by 7, is for the back of cards:
 
     {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]},
-     "moon": {"name": "Moon", "picture": "moon.png", "for": "everybody"}}
+     "moon": {"name": "Moon", "picture": "moon.png", "for": "everybody"},
+     "waves": {"name": "Waves", "picture": "waves.png", "for": "everybody"}}
 
 Saving `skins.json` is enough for the server to read it again. Players choose a picture where they choose the colors of
-their dice, and everyone at the table sees it.
+their dice, or next to their name before a game of Rummy, and everyone at the table sees it.
 
 Too many wrong passwords or codes, from one address or for one name, are refused for ten minutes.
 

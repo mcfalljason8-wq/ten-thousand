@@ -421,3 +421,52 @@ def test_nonsense_from_the_server(spoil):
     spoil(view)
     with pytest.raises((ValueError, KeyError, TypeError, IndexError, AttributeError)):
         seen.take_in(view, 1)
+
+
+def test_pictures_on_cards(world, place, tmp_path, monkeypatch):
+    """Everyone sees the back someone may use, on that person's cards and on the deck when they deal."""
+    import json as J
+
+    from tenthousand import server as S
+    from tests.test_app import picture
+    folder = tmp_path / "skins"
+    folder.mkdir()
+    (folder / "die.png").write_bytes(picture())
+    (folder / "sun.png").write_bytes(picture(100, 140))
+    (folder / "skins.json").write_text(J.dumps({"die": {"name": "Die", "picture": "die.png", "for": ["Ann"]},
+                                                "sun": {"name": "Sun", "picture": "sun.png", "for": ["Ann"]}}))
+    place.server.skins = S.Skins(folder)
+    monkeypatch.setattr(A, "settings_path", lambda: tmp_path / "data" / "settings.json")
+    a, b = connect(world, place)
+    until(lambda: a.settings.back == "sun" and a.ui.skins.get("sun") and place.server.find("ann").back == "sun", a, b)
+    assert a.settings.skin == "die" and a.settings.wear == ["die"] and a.settings.hold == ["sun"]
+    assert not b.settings.hold and not b.settings.back
+    a.scene.wire.leave()
+    b.scene.wire.leave()
+    until(lambda: a.scene.where == b.scene.where == "hall" and not a.line.rooms, a, b)
+    a.settings.game = "rummy"
+    a.scene.new_game()
+    until(lambda: a.scene.where == "room" and [r["room"] for r in b.line.rooms] == [a.line.room], a, b)
+    b.scene.wire.join(a.line.room)
+    until(lambda: a.scene.where == "room" and len(a.scene.wire.players) == 2, a, b)
+    a.scene.wire.say(t="start")
+    until(lambda: all(isinstance(x.scene, T.RummyTable) for x in (a, b)), a, b)
+    ann, bo = a.scene.ME, b.scene.ME
+    until(lambda: b.ui.skins.get("sun"), a, b)
+    for app in (a, b):
+        t = app.scene
+        assert t.backs[ann] == "sun" and t.backs[bo] == ""
+        for dealer, back in ((ann, "sun"), (bo, "sun" if app is a else "")):
+            t.game.dealer = dealer
+            for s in t.sprites.values():
+                s.arrive()
+            t.place()
+            assert {t.sprites[c].back for c in t.game.deck} == {back}
+    assert {b.scene.sprites[c].back for c in b.scene.game.hands[ann]} == {"sun"}
+    assert {a.scene.sprites[c].back for c in a.scene.game.hands[bo]} == {""}
+    # Another choice is told to the server
+    a.settings.next_back()
+    a.line.look(*a.settings.look)
+    assert a.settings.back == "" and a.settings.back_name == "classic"
+    until(lambda: place.server.find("ann").back == "", a, b)
+    assert place.server.find("ann").skin == "die"

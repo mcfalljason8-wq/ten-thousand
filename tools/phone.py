@@ -104,7 +104,7 @@ class Platform:
                 screen.blit(img, img.get_rect(**{("midleft", "center", "midright")[int(a[5])]: at}))
             elif kind == "C":
                 x, y, w, share = map(float, a[:4])
-                img = self.cards.get(None if a[4] == "-1" else int(a[4]), max(8, w)).copy()
+                img = self.cards.get(None if a[4] == "-1" else int(a[4]), max(8, w), a[6]).copy()
                 img = pygame.transform.smoothscale(img, (max(1, round(img.get_width() * share)), img.get_height()))
                 img.set_alpha(110 if a[5] == "1" else 255)
                 screen.blit(img, img.get_rect(midtop=(round(x), round(y))))

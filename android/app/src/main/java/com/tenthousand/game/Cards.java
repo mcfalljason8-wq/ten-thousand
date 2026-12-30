@@ -1,11 +1,13 @@
 package com.tenthousand.game;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.util.LruCache;
 
@@ -29,22 +31,52 @@ final class Cards {
     private final Rect bounds = new Rect();
     private final LruCache<Integer, Bitmap> kept = new LruCache<>(170);
 
-    Cards(Map<String, Typeface> fonts) {
+    private final Map<String, Bitmap> pictures;
+    private final LruCache<String, Bitmap> backs = new LruCache<>(16);
+
+    Cards(Map<String, Typeface> fonts, Map<String, Bitmap> pictures) {
         this.fonts = fonts;
+        this.pictures = pictures;
     }
 
-    /** C, middle x, top y, full width, share of the width that shows while it turns over, card or -1 for the back, dim */
+    /** C, middle x, top y, full width, share of the width that shows while it turns over, card or -1 for the back, dim,
+     *  picture on the back */
     void draw(Canvas c, String[] a) {
         float x = Float.parseFloat(a[1]), y = Float.parseFloat(a[2]), w = Float.parseFloat(a[3]);
         float half = w * Float.parseFloat(a[4]) / 2;
         int card = Integer.parseInt(a[5]);
         int size = w <= 60 ? 60 : w <= 120 ? 120 : w <= 200 ? 200 : 320;
-        int key = size * 100 + card + 1;
-        Bitmap b = kept.get(key);
-        if (b == null) kept.put(key, b = paint(card, size));
+        Bitmap picture = a[7].isEmpty() ? null : pictures.get(a[7]), b;
+        if (picture == null) {
+            int key = size * 100 + card + 1;
+            b = kept.get(key);
+            if (b == null) kept.put(key, b = paint(card, size));
+        } else {
+            String key = a[7] + " " + size + " " + System.identityHashCode(picture);
+            b = backs.get(key);
+            if (b == null) backs.put(key, b = back(picture, size));
+        }
         box.set(x - half, y, x + half, y + w * TALL);
         art.setAlpha(a[6].equals("1") ? 110 : 255);
         c.drawBitmap(b, null, box, art);
+    }
+
+    /** A back with a picture that fills it. */
+    private Bitmap back(Bitmap picture, int w) {
+        float t = w * TALL, edge = Math.max(1, w * .014f);
+        int wide = Math.round(w - 2 * edge), high = Math.round(t - 2 * edge);
+        while (picture.getWidth() >= 2 * wide)      // by halves, so that small ones stay smooth
+            picture = Bitmap.createScaledBitmap(picture, picture.getWidth() / 2, picture.getHeight() / 2, true);
+        picture = Bitmap.createScaledBitmap(picture, wide, high, true);
+        Bitmap b = Bitmap.createBitmap(w, Math.round(t), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        plate(c, 0, 0, w, t, w * .09f, 0xff787064);
+        plate(c, edge, edge, w - edge, t - edge, w * .08f, 0xfffcfaf4);
+        Paint print = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        print.setShader(new BitmapShader(picture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+        c.translate(edge, edge);
+        c.drawRoundRect(0, 0, wide, high, w * .08f, w * .08f, print);
+        return b;
     }
 
     private Bitmap paint(int card, int w) {

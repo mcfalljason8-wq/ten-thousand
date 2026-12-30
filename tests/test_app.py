@@ -163,9 +163,10 @@ def test_shaking_after_hot_dice(app):
     assert t.mode == "rolling" and t.kept == 0 and t.game.turn_points == 1500 and all(d.throw for d in t.dice)
 
 
-def picture(size=64):
+def picture(size=64, high=None):
+    """A PNG; for cards if it is higher than wide."""
     import io
-    s = pygame.Surface((size, size), pygame.SRCALPHA)
+    s = pygame.Surface((size, high or size), pygame.SRCALPHA)
     pygame.draw.circle(s, (0, 160, 90), (size // 2, size // 2), size // 2)
     out = io.BytesIO()
     pygame.image.save(s, out, "x.png")
@@ -179,13 +180,14 @@ def test_pictures_on_dice(app):
     said = []
 
     class Line:
-        skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"]), A.net.deque(), []
+        skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], []), A.net.deque(), []
+        holding = []
         look = staticmethod(lambda *what: said.append(what))
         say = staticmethod(lambda **what: said.append(what))
     line = Line()
     for _ in range(3):
         app.ui.skins.keep_up(line)
-    assert said == [(*cfg.me[2:], "star"), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
+    assert said == [(*cfg.me[2:], "star", ""), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
     line.pictures.append(("star", data[:-1]))
     app.ui.skins.keep_up(line)
     assert app.ui.skins.get("star") is None, "not what was announced"
@@ -210,7 +212,7 @@ def test_pictures_on_dice(app):
     step(again, click=(444, 568))
     assert again.settings.skin == "", "the others have none to choose from"
     # Not allowed any more
-    line.skins = {}, []
+    line.skins = {}, [], []
     app.ui.skins.keep_up(line)
     assert cfg.skin == "" and app.ui.skins.get("star") is None
 

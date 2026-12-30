@@ -197,14 +197,20 @@ def press(*wanted):
 
 
 def picture_for(place, name):
-    """Lets someone wear a picture on their dice: an arrow up, red at its left and blue at its right."""
+    """Lets someone wear a picture on their dice: an arrow up, red at its left and blue at its right.
+    The same one is on the back of their cards."""
     folder, pg = Path("pc-data/for-dice"), A.pygame
     folder.mkdir(parents=True, exist_ok=True)
     s = pg.Surface((128, 128), pg.SRCALPHA)
     pg.draw.polygon(s, (220, 40, 40), [(64, 0), (0, 64), (32, 64), (32, 128), (64, 128)])
     pg.draw.polygon(s, (40, 80, 230), [(64, 0), (128, 64), (96, 64), (96, 128), (64, 128)])
     pg.image.save(s, str(folder / "arrow.png"))
-    (folder / "skins.json").write_text(json.dumps({"arrow": {"name": "Arrow", "picture": "arrow.png", "for": [name]}}))
+    card = pg.Surface((250, 350))
+    card.fill((240, 200, 60))
+    card.blit(s, (61, 111))
+    pg.image.save(card, str(folder / "arrow-cards.png"))
+    (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png", "for": [name]}
+                                                   for skin in ("arrow", "arrow-cards")}))
     place.server.skins = S.Skins(folder)
 
 
@@ -408,6 +414,9 @@ def main():
     wait(lambda seen: "PC" in seen, "the PC in it")
     tap("Start game")
     wait(lambda seen: isinstance(pc.scene, T.RummyTable), "Rummy on the PC")
+    rest(1)
+    assert re.search("\tarrow-cards$", adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), "no picture on the cards"
+    shot("rummy-backs")
     match = place.room.match
     play_rummy(150, lambda: match.step > 45)
     shot("rummy-against-pc")

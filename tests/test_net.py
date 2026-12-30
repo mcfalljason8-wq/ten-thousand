@@ -275,6 +275,7 @@ def test_pictures_for_some(world, place, tmp_path, monkeypatch):
     folder = tmp_path / "skins"
     folder.mkdir()
     (folder / "star.png").write_bytes(picture())
+    (folder / "wide.png").write_bytes(picture(100, 64))
     (folder / "skins.json").write_text(J.dumps({"star": {"name": "Star", "picture": "star.png", "for": ["ANN"]}}))
     place.server.skins = S.Skins(folder)
     monkeypatch.setattr(A, "settings_path", lambda: tmp_path / "data" / "settings.json")
@@ -295,7 +296,8 @@ def test_pictures_for_some(world, place, tmp_path, monkeypatch):
     until(lambda: place.server.find("bo").body == (1, 2, 3), a, b)
     assert place.server.find("bo").skin == ""
     # A broken file changes nothing; a good one counts at once
-    for text in ("{", '{"star": {"picture": "none.png", "for": "everybody"}}', '{"star": {"picture": "star.png", "for": "Bo"}}'):
+    for text in ("{", '{"star": {"picture": "none.png", "for": "everybody"}}', '{"star": {"picture": "star.png", "for": "Bo"}}',
+                 '{"star": {"picture": "wide.png", "for": "everybody"}}'):
         (folder / "skins.json").write_text(text)
         place.server.skins.look()
         assert place.server.skins.allowed("ann") == ["star"] and not place.server.skins.allowed("bo")

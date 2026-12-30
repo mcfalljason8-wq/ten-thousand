@@ -29,7 +29,7 @@ from websockets.exceptions import ConnectionClosed
 from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, read_color, read_dice, read_picture, read_rules, read_skin
+from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, picture_for, read_color, read_dice, read_picture, read_rules, read_skin
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
 
@@ -59,10 +59,11 @@ def clean(text, limit):
 # ---- pictures on the dice -----------------------------------------------------------------
 class Skins:
     """What is in the folder "skins" beside the server. skins.json there says who may use what:
-    {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody"."""
+    {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody".
+    A square picture is for dice, one shaped like a card is for the back of cards."""
     def __init__(self, folder=None):
         self.path = folder and folder / "skins.json"
-        self.all, self.seen = {}, None          # skin -> (name, digest, PNG, accounts or None for everybody)
+        self.all, self.seen = {}, None          # skin -> (name, digest, PNG, what for, accounts or None for everybody)
         self.look()
 
     def look(self):
@@ -79,8 +80,8 @@ class Skins:
                 data = (self.path.parent / about["picture"]).read_bytes()
                 digest, who = read_picture(data), about["for"]
                 if read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list):
-                    raise ValueError(f"{skin!r} needs a square PNG of 32 to 512 pixels, and a list of names")
-                found[skin] = (str(about.get("name", skin))[:20], digest, data,
+                    raise ValueError(f"{skin!r} needs a PNG 32 to 512 pixels wide, square or shaped like a card, and a list of names")
+                found[skin] = (str(about.get("name", skin))[:20], digest, data, picture_for(data),
                                None if who == "everybody" else {key_of(str(name)) for name in who})
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             log.error("skins.json is not usable, so nothing changed: %s", e)
@@ -88,16 +89,18 @@ class Skins:
         self.all = found
         return True
 
-    def allowed(self, key):
-        return [skin for skin, (_, _, _, who) in self.all.items() if who is None or key in who]
+    def allowed(self, key, use="dice"):
+        return [skin for skin, (_, _, _, what, who) in self.all.items() if what == use and (who is None or key in who)]
 
-    def pick(self, key, value):
-        """What this account asked to wear, or "" if it may not."""
-        return value if isinstance(value, str) and value in self.allowed(key) else ""
+    def dress(self, person):
+        """They get the pictures they asked for, if they may have them."""
+        person.skin, person.back = (wish if wish in self.allowed(person.key, use) else ""
+                                    for wish, use in zip(person.wish, ("dice", "cards")))
 
     def tell(self, person):
-        person.skin = self.pick(person.key, person.wish)
-        person.send(t="skins", wear=self.allowed(person.key), skins={s: [name, digest] for s, (name, digest, _, _) in self.all.items()})
+        self.dress(person)
+        dice, cards = ({s: about[:2] for s, about in self.all.items() if about[3] == use} for use in ("dice", "cards"))
+        person.send(t="skins", skins=dice, wear=self.allowed(person.key), backs=cards, hold=self.allowed(person.key, "cards"))
 
 
 # ---- people ----------------------------------------------------------------------------
@@ -108,7 +111,8 @@ class Person:
         self.key = key                          # their account; gets their seat back
         self.device, self.address = device, address
         self.games, self.can = {"dice"}, set()  # what their version can play, and what else it does
-        self.wish = self.skin = ""              # the picture they want on their dice, and what they get
+        self.wish = "", ""                      # the pictures they want on their dice and cards
+        self.skin = self.back = ""              # and what they get
         self.here = True                        # False while their phone is in a pocket
         self.room = None
         self.invites = {}                       # room -> who asked them
@@ -140,14 +144,14 @@ class Person:
 class Seat:
     def __init__(self, name, body, pips, person=None):
         self.name, self.body, self.pips = name, body, pips
-        self.skin = person.skin if person else ""
+        self.skin, self.back = (person.skin, person.back) if person else ("", "")
         self.person = person
         self.key = person.key if person else None       # None: a computer player
         self.cpu = person is None                       # who is playing it right now
         self.left = None                                # when their connection was lost
 
     def line(self):
-        return [self.name, self.cpu, self.body, self.pips, self.person is not None, self.skin]
+        return [self.name, self.cpu, self.body, self.pips, self.person is not None, self.skin, self.back]
 
 
 # ---- a room ------------------------------------------------------------------------------
@@ -476,8 +480,8 @@ class Server:
             self.decline(person, msg.get("room"))
         elif kind == "look":
             person.body, person.pips = read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)
-            person.wish = read_skin(msg.get("skin"))
-            person.skin = self.skins.pick(person.key, person.wish)
+            person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
+            self.skins.dress(person)
         elif kind == "skin":
             if msg.get("id") in list(self.skins.all):
                 person.send(t="skin", id=msg["id"], data=base64.b64encode(self.skins.all[msg["id"]][2]).decode())
@@ -588,7 +592,7 @@ class Server:
             person.games |= {str(g) for g in msg["games"][:20]} & set(ROOMS)
         if isinstance(msg.get("can"), list):
             person.can = {str(c) for c in msg["can"][:20]}
-        person.wish = read_skin(msg.get("skin"))
+        person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
         self.people.add(person)
         person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw"], name=name, token=token)
         self.skins.tell(person)

@@ -102,11 +102,12 @@ class Screen(UI):
         self.put("D", float(x), float(y), float(side * self.s), *(f"{v:.4f}" for row in r for v in row),
                  self.ink(body), self.ink(pips), int(dim), self.skins.get(skin) or "")
 
-    def card(self, x, y, w, card, share=1.0, dim=False):
-        """A playing card with its top left corner at x, y; card None is the back. share: how much of
-        its width shows while it turns over."""
+    def card(self, x, y, w, card, share=1.0, dim=False, back=""):
+        """A playing card with its top left corner at x, y; card None is the back, with the picture called
+        back if there is one. share: how much of its width shows while it turns over."""
         x, y = self.pt(x + w / 2, y)
-        self.put("C", float(x), float(y), float(w * self.s), f"{share:.3f}", -1 if card is None else card, int(dim))
+        self.put("C", float(x), float(y), float(w * self.s), f"{share:.3f}", -1 if card is None else card, int(dim),
+                 card is None and self.skins.get(back) or "")
 
     def shadow(self, x, y, side, soft):
         x, y = self.pt(x, y)
@@ -787,7 +788,10 @@ class RummySetup(RummyOptions, rummy_table.RummySetup):
         for i, name in enumerate(players):
             y = 230 + pitch * (i + .5)
             ui.text(name, 50, y, "handb", 30, INK)
-            ui.text("you, and you deal first" if i == 0 else "computer", 670, y, "ui", 25, FADED, "midright")
+            if i == 0 and app.settings.hold:
+                self.draw_back(632, y - 27, 38, (330, y - 28, 290, 56), 25)
+            else:
+                ui.text("you, and you deal first" if i == 0 else "computer", 670, y, "ui", 25, FADED, "midright")
             ui.line(44, y + pitch / 2 - 2, 676, y + pitch / 2 - 2, PAPER_LINE, 2)
         self.draw_options(page + 22)
         if ui.button((20, ui.H - 122, 150, 96), "Back", key=BACK, size=30):
@@ -800,6 +804,9 @@ class RummySetup(RummyOptions, rummy_table.RummySetup):
         elif ui.button((400, ui.H - 122, 300, 96), "Start game", True, True, 36):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
+
+    def show_back(self, x, y, w, back):
+        self.ui.card(x, y, w, None, back=back)
 
     def draw_help(self):
         draw_help(self.app)
@@ -869,7 +876,7 @@ class RummyTable(rummy_table.RummyTable):
         s, ui = self.sprites[card], self.ui
         if glow:
             ui.box((s.x - 5, s.y - 5, s.w + 10, s.w * rummy_table.TALL + 10), glow, 12)
-        ui.card(s.x, s.y, s.w, self.face_of(card, s), 1.0 if s.face in (0, 1) else max(.03, abs(2 * s.face - 1)))
+        ui.card(s.x, s.y, s.w, self.face_of(card, s), 1.0 if s.face in (0, 1) else max(.03, abs(2 * s.face - 1)), back=s.back)
 
     def pointed(self):
         """Where in the path I am about to pick up, if I may: what I pointed at, or else the top card."""
@@ -1117,7 +1124,7 @@ class RummyTable(rummy_table.RummyTable):
                     ui.box((r[0] - 5, r[1] - 5, 110, 150), BRASS, 12)
                 face = max(0, self.turned) if picked else 0
                 ui.card(r[0], r[1], 100, card if face > .5 else None, 1.0 if face in (0, 1) else max(.03, abs(2 * face - 1)),
-                        p in duel.picks and not picked)
+                        p in duel.picks and not picked, self.backs[p])
                 if p == self.ME and mine and ui.clicked(r):
                     self.pick(i)
                     mine = False

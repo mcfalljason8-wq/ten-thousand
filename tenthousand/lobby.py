@@ -34,7 +34,7 @@ class Lobby(RummyOptions):
         if cfg.token and not app.line and not note:
             app.go_online()
         if app.line:
-            app.line.look(self.me[2], self.me[3], cfg.skin)
+            app.line.look(*cfg.look)
 
     @property
     def wire(self):

@@ -94,17 +94,18 @@ class Art:
     def __init__(self, ui):
         self.ui, self.kept = ui, {}
 
-    def get(self, card, width):
-        """card None is the back. width in pixels."""
+    def get(self, card, width, back=""):
+        """card None is the back, with the picture called back if we have it. width in pixels."""
         width = max(8, width // 2 * 2)
-        key = card, width
+        picture = self.ui.skins.get(back) if card is None and back else None
+        key = card, width, picture
         if key not in self.kept:
             if len(self.kept) > 700:
                 self.kept.clear()
-            self.kept[key] = self.make(card, width)
+            self.kept[key] = self.make(card, width, picture)
         return self.kept[key]
 
-    def make(self, card, w):
+    def make(self, card, w, picture=None):
         k = 3 if w < 130 else 2                 # painted larger, then shrunk: smooth edges
         W, T = w * k, round(w * TALL) * k
         s = pygame.Surface((W, T), pygame.SRCALPHA)
@@ -113,7 +114,13 @@ class Art:
         pygame.draw.rect(s, (120, 112, 100), s.get_rect(), border_radius=round(W * .09))
         inner = s.get_rect().inflate(-2 * edge, -2 * edge)
         pygame.draw.rect(s, (252, 250, 244), inner, border_radius=round(W * .08))
-        if card is None:
+        if picture:
+            sheet = pygame.transform.smoothscale(picture.convert_alpha(), inner.size)
+            shape = pygame.Surface(inner.size, pygame.SRCALPHA)
+            pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=round(W * .08))
+            sheet.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            s.blit(sheet, inner)
+        elif card is None:
             panel = s.get_rect().inflate(-W * .13, -W * .13)
             pygame.draw.rect(s, (142, 40, 44), panel, border_radius=round(W * .05))
             step = W * .13
@@ -164,6 +171,7 @@ class Sprite:
         self.x, self.y, self.w, self.face, self.delay = x, y, w, 0.0, 0.0
         self.card = None                # what is on its face, when that is not the card itself
         self.goal = x, y, w, 0
+        self.back = ""                  # the picture on its back
 
     def update(self, dt):
         if self.delay > 0:
@@ -234,7 +242,7 @@ class RummyOptions:
 
 
 class RummySetup(RummyOptions):
-    wire = None
+    wire = art = None
 
     def __init__(self, app):
         self.app, self.ui, self.focus = app, app.ui, None
@@ -258,7 +266,10 @@ class RummySetup(RummyOptions):
         for i, name in enumerate(players):
             y = 268 + 58 * i
             ui.text(name, 92, y, "handb", 22, INK)
-            ui.text("you" if i == 0 else "computer", 470, y, "ui", 17, FADED, "midright")
+            if i == 0 and app.settings.hold:
+                self.draw_back(532, y - 25, 36, (340, y - 21, 180, 42), 16)
+            else:
+                ui.text("you" if i == 0 else "computer", 470, y, "ui", 17, FADED, "midright")
             ui.line(92, y + 27, 568, y + 27, PAPER_LINE)
             if i == len(players) - 1 > 1 and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
                 cfg["computers"] -= 1
@@ -277,6 +288,17 @@ class RummySetup(RummyOptions):
         elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
+
+    def draw_back(self, x, y, w, button, size):
+        """The back of my cards at x, y, and a button to choose another."""
+        cfg = self.app.settings
+        if self.ui.button(button, f"Cards: {cfg.back_name}", size=size, ink=True):
+            cfg.next_back()
+        self.show_back(x, y, w, cfg.back)
+
+    def show_back(self, x, y, w, back):
+        self.art = self.art or Art(self.ui)
+        self.ui.screen.blit(self.art.get(None, self.ui.px(w), back), self.ui.pt(x, y))
 
     def draw_help(self):
         draw_help(self.app)
@@ -600,6 +622,14 @@ class RummyTable(Playing):
         elif self.game.current != self.ME and not self.wire:
             self.think()
 
+    @property
+    def backs(self):
+        """player -> the picture on the back of their cards."""
+        backs = list(self.wire.holding) if self.wire else [""] * len(self.game.names)
+        backs += [""] * (len(self.game.names) - len(backs))
+        backs[self.ME] = backs[self.ME] or self.app.settings.back
+        return backs
+
     # -- where everything goes --
     def sorted_hand(self):
         def by(card):
@@ -653,21 +683,25 @@ class RummyTable(Playing):
 
     def place(self):
         """Give every card its goal. Returns them in the order they are painted."""
-        game, order = self.game, []
+        game, order, backs = self.game, [], self.backs
+        pack = backs[game.dealer] or backs[self.ME]     # whoever deals brings the cards
 
-        def put(card, x, y, w, face):
-            self.sprites[card].goal = x, y, w, face
+        def put(card, x, y, w, face, back=pack):
+            s = self.sprites[card]
+            s.goal = x, y, w, face
+            if s.face > .5 or not s.moving:             # never while its back is seen on the way
+                s.back = back
             order.append(card)
         for card in game.deck:
             put(card, *self.DECK, self.MID, 0)
         for p, r in self.regions().items():
             for spot in self.pot_layout(p, r):
-                put(*spot, int(self.done.get(spot[0], 0) < DOWN))
+                put(*spot, int(self.done.get(spot[0], 0) < DOWN), backs[p])
             if p != self.ME:
                 hand, (w, most, room) = sorted(game.hands[p]), self.HELD
                 step = min(most, room / max(1, len(hand)))
                 for i, card in enumerate(hand):
-                    put(card, r[0] + r[2] - 14 - w - step * (len(hand) - 1 - i), r[1] - 1, w, int(game.phase == R.OVER))
+                    put(card, r[0] + r[2] - 14 - w - step * (len(hand) - 1 - i), r[1] - 1, w, int(game.phase == R.OVER), backs[p])
         for i, x, y in self.path_spots():
             put(game.path[i], x, y - (12 if self.lifted is not None and i >= self.lifted else 0), self.MID, 1)
         for card, x, y in self.hand_spots():
@@ -711,7 +745,7 @@ class RummyTable(Playing):
     def paint_card(self, card, glow=None):
         s, ui = self.sprites[card], self.ui
         w = ui.px(s.w)
-        img = self.art.get(self.face_of(card, s), w)
+        img = self.art.get(self.face_of(card, s), w, s.back)
         x, y = ui.pt(s.x, s.y)
         if s.face not in (0, 1):                # turning over
             thin = max(2, round(img.get_width() * abs(2 * s.face - 1)))
@@ -965,7 +999,7 @@ class RummyTable(Playing):
                 if picked or choose and ui.over(r):
                     ui.box((r[0] - 4, r[1] - 4, r[2] + 8, r[3] + 8), BRASS, 8)
                 face = max(0, self.turned) if picked else 0
-                img = self.art.get(card if face > .5 else None, ui.px(80))
+                img = self.art.get(card if face > .5 else None, ui.px(80), self.backs[p])
                 px, py = ui.pt(r[0], r[1])
                 if 0 < face < 1:
                     thin = max(2, round(img.get_width() * abs(2 * face - 1)))
