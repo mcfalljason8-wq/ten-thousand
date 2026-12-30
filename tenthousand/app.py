@@ -1602,6 +1602,7 @@ class App:
         self.felt = pygame.image.load(str(ASSETS / "felt.png")).convert()
         self._backdrops = {}
         self.overlay = None
+        self.series = None              # the connection whose pro series popped up already
         self.running = True
         self.scene = Home(self)
         self.go_online()

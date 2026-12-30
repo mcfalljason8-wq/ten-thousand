@@ -242,8 +242,9 @@ class Online:
                              open_timeout=12, ping_interval=10, ping_timeout=12, close_timeout=1,
                              max_size=1_000_000) as ws:
                     ws.send(json.dumps(self.hello))
-                    self.writer = threading.Thread(target=self._write, args=(ws, out), daemon=True)
-                    self.writer.start()
+                    writer = threading.Thread(target=self._write, args=(ws, out), daemon=True)
+                    writer.start()
+                    self.writer = writer        # only now: close() may be waiting to join it
                     self.out = out
                     if self.closed.is_set():
                         out.put(None)
@@ -408,9 +409,10 @@ class Online:
         return {**{k: int(msg[k]) for k in ("chips", "table", "daily", "high", "hands", "won", "pot")},
                 "beat": [str(level) for level in msg["beat"]], "month": read_text(msg["month"], 7), "ranking": ranking(msg["ranking"]),
                 "past": [(read_text(month, 7), read_name(n), int(chips)) for month, n, chips in msg["past"][-12:]],
+                "peaks": [(read_name(n), int(chips)) for n, chips in msg.get("peaks", [])[-12:]],
                 "news": news and {"month": read_text(news["month"], 7), "ranking": [
-                    (read_name(n), int(high), read_color((look or [0])[0], IVORY), read_color((look or [0, 0])[1], PIP),
-                     *(map(read_skin, look[2:4]) if look else ("", ""))) for n, high, _, look, _ in news["ranking"][:6]]}}
+                    (read_name(n), int(chips), read_color((look or [0])[0], IVORY), read_color((look or [0, 0])[1], PIP),
+                     *(map(read_skin, look[2:4]) if look else ("", ""))) for n, _, chips, look, _ in news["ranking"][:6]]}}
 
     def take(self, msg):
         """Take in what a message from the stream says about the room."""

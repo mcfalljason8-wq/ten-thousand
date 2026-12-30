@@ -2,7 +2,8 @@
 
 Everyone gets some chips on each day they come, more for the first win of the day against each kind of computer
 at a casual table, and plays with them at the pro tables. On the first of the month the results are written
-down, whoever had the most chips at any time in it is its champion, and everyone begins again.
+down, whoever has the most chips then is its champion, and everyone begins again. The most anyone had at any
+time in it is kept as well, but only to look at.
 
 It is all in purses.json beside the server."""
 import json
@@ -23,10 +24,12 @@ class Purses:
         self.path, self.today, self.daily = path and Path(path), today, daily
         self.month = f"{today():%Y-%m}"
         self.people = {}        # key -> {name, look, chips, at, day, beat, high, hands, won, pot, told}
-        self.past = []          # oldest first: {month, ranking: [[name, highest, at the end, look, hands]]}
+        self.past = []          # oldest first: {month, ranking: [[name, highest, at the end, look, hands]], peak: [name, chips]}
         if self.path and self.path.exists():
             data = json.loads(self.path.read_text("utf-8"))
             self.month, self.past = str(data["month"]), list(data["past"])
+            for past in self.past:              # 2.5.0b had them by the highest
+                past["ranking"].sort(key=lambda row: (-row[2], -row[1], row[0]))
             for key, who in data["people"].items():
                 self.people[key] = {**self.new(str(who["name"])), **who}
                 who = self.people[key]          # the server went down with them at a table
@@ -61,10 +64,11 @@ class Purses:
 
     def new_month(self):
         """Write down how it ended, and begin again. Everyone has to be up from the tables."""
-        played = sorted((w for w in self.people.values() if w["hands"]), key=lambda w: (-w["high"], -w["chips"], w["name"]))
+        played = self.standing()
         if played:
-            self.past = [*self.past, {"month": self.month, "ranking": [[w["name"], w["high"], w["chips"], w["look"], w["hands"]] for w in played[:20]]}][-KEPT:]
-            log.info("%s won the month %s with %s chips", played[0]["name"], self.month, played[0]["high"])
+            self.past = [*self.past, {"month": self.month, "ranking": [[w["name"], w["high"], w["chips"], w["look"], w["hands"]] for w in played[:20]],
+                                      "peak": self.peak([[w["name"], w["high"]] for w in played])}][-KEPT:]
+            log.info("%s won the month %s with %s chips", played[0]["name"], self.month, played[0]["chips"])
         for key, who in self.people.items():
             self.people[key] = {**self.new(who["name"]), "look": who["look"], "told": who["told"]}
         self.month = f"{self.today():%Y-%m}"
@@ -90,6 +94,15 @@ class Purses:
     @staticmethod
     def worth(who):
         return who["chips"] + sum(who["at"].values())
+
+    def standing(self):
+        """Everyone who played this month, the most chips first."""
+        return sorted((w for w in self.people.values() if w["hands"]), key=lambda w: (-self.worth(w), -w["high"], w["name"]))
+
+    @staticmethod
+    def peak(rows):
+        """[name, chips] of who had the most at any time."""
+        return list(max(rows, key=lambda row: row[1])[:2])
 
     def add(self, who, chips):
         who["chips"] += chips
@@ -147,8 +160,8 @@ class Purses:
 
     def about(self, key):
         who = self.people[key]
-        ranking = sorted((w for w in self.people.values() if w["hands"]), key=lambda w: (-w["high"], w["name"]))
         return {"chips": who["chips"], "table": sum(who["at"].values()), "daily": self.daily, "beat": who["beat"], "high": who["high"],
                 "month": self.month, "hands": who["hands"], "won": who["won"], "pot": who["pot"],
-                "ranking": [[w["name"], w["high"], self.worth(w)] for w in ranking[:8]],
-                "past": [[p["month"], *p["ranking"][0][:2]] for p in self.past[-12:]], "news": self.news(key)}
+                "ranking": [[w["name"], w["high"], self.worth(w)] for w in self.standing()[:8]],
+                "past": [[p["month"], p["ranking"][0][0], p["ranking"][0][2]] for p in self.past[-12:]],
+                "peaks": [p.get("peak") or self.peak(p["ranking"]) for p in self.past[-12:]], "news": self.news(key)}

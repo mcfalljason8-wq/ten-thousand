@@ -153,7 +153,7 @@ class HoldemOptions:
             wire = self.app.line
             words = ("The server has to be updated before there are pro tables." if wire and wire.on else
                      "Sign in under Play online. You get chips every day, buy in at the tables with them, "
-                     "and whoever has had the most by the end of the month is its champion.")
+                     "and whoever has the most at the end of the month is its champion.")
             for k, text in enumerate(ui.wrap(words, "ui", 18, 500)):
                 ui.text(text, 680, 320 + 27 * k, "ui", 18, PALE)
             return
@@ -222,11 +222,16 @@ class HoldemSetup(HoldemOptions, RummySetup):
 
     def update(self, dt):
         self.dt = dt
-        news = self.line and self.line.purse["news"]
-        if self.stage or not news or not news["ranking"] or self.app.overlay:
+        line = self.line
+        if self.stage or not line or self.app.overlay:
             return
-        entries = [Entry(name, "", "dice" if skin and not back else "cards", skin if skin and not back else back, (body, pips), f"{high:,} chips")
-                   for name, high, body, pips, skin, back in news["ranking"]]
+        news = line.purse["news"]
+        if not news or not news["ranking"]:
+            if self.app.series is not line and (line.purse["ranking"] or line.purse["past"]):
+                self.app.series, self.app.overlay = line, "months"      # once after signing in
+            return
+        entries = [Entry(name, "", "dice" if skin and not back else "cards", skin if skin and not back else back, (body, pips), f"{chips:,} chips")
+                   for name, chips, body, pips, skin, back in news["ranking"]]
         self.stage = Podium(self.app, ranked(entries, [row[1] for row in news["ranking"]]),
                             f"{news['ranking'][0][0]} wins {month_name(news['month'])}!", not self.app.SHOW)
 
@@ -236,7 +241,7 @@ class HoldemSetup(HoldemOptions, RummySetup):
             return
         ui, show, line = self.ui, self.stage, self.app.line
         month = line.purse["news"]["month"] if line and line.purse and line.purse["news"] else ""
-        show.draw(self.dt, f"The most chips of anyone in {month_name(month, True)}. Everyone starts again." if month else "")
+        show.draw(self.dt, f"The most chips at the end of {month_name(month, True)}. Everyone starts again." if month else "")
         if not show.done:
             if self.app.any_press():
                 show.skip()
@@ -244,10 +249,10 @@ class HoldemSetup(HoldemOptions, RummySetup):
             if month:
                 line.say(t="cheered", month=month)
                 line.purse["news"] = None
-            self.stage = None
+            self.stage, self.app.series = None, None    # how it stands now comes right after it
 
     def draw_more(self):
-        if self.line and self.ui.button((706, 722, 150, 50), "This month", size=18):
+        if self.line and self.ui.button((706, 722, 150, 50), "Pro series", size=18):
             self.app.overlay = "months"
 
     def draw_months(self):
@@ -258,29 +263,32 @@ class HoldemSetup(HoldemOptions, RummySetup):
             return
         ui.box((190, 90, 900, 620), PAPER, 10)
         ui.box((190, 90, 900, 12), (150, 48, 40), 3)
-        ui.text(f"Pro tables, {month_name(purse['month'], True)}", 226, 142, "handb", 28, INK)
-        for text, x in (("highest", 540), ("now", 640)):
+        ui.text(f"Pro series, {month_name(purse['month'], True)}", 226, 142, "handb", 28, INK)
+        for text, x in (("chips now", 520), ("highest", 640)):
             ui.text(text, x, 186, "ui", 16, FADED, "midright")
         for i, (name, high, now) in enumerate(purse["ranking"]):
             y = 218 + 40 * i
             ui.text(f"{i + 1}.", 226, y, "hand", 18, FADED)
             ui.text(name, 262, y, "handb", 20, INK)
-            ui.text(f"{high:,}", 540, y, "handb", 20, INK, "midright")
-            ui.text(f"{now:,}", 640, y, "hand", 18, FADED, "midright")
+            ui.text(f"{now:,}", 520, y, "handb", 20, INK, "midright")
+            ui.text(f"{high:,}", 640, y, "hand", 18, FADED, "midright")
             ui.line(226, y + 20, 640, y + 20, PAPER_LINE)
         if not purse["ranking"]:
             ui.text("Nobody has played a hand yet.", 226, 222, "hand", 18, FADED)
         ui.text("Champions", 700, 186, "handb", 20, INK)
-        for i, (month, name, high) in enumerate(reversed(purse["past"][-10:])):
-            y = 222 + 38 * i
+        peaks = purse["peaks"] or [None] * len(purse["past"])
+        for i, ((month, name, chips), peak) in enumerate(list(zip(purse["past"], peaks))[:-7:-1]):
+            y = 218 + 56 * i
             ui.text(month_name(month, True), 700, y, "ui", 17, FADED)
             ui.text(ui.fit(name, "handb", 18, 110), 850, y, "handb", 18, INK)
-            ui.text(f"{high:,}", 1054, y, "handb", 18, INK, "midright")
+            ui.text(f"{chips:,}", 1054, y, "handb", 18, INK, "midright")
+            if peak:
+                ui.text(ui.fit(f"highest at any time: {peak[0]}, {peak[1]:,}", "ui", 14, 354), 700, y + 22, "ui", 14, FADED)
         if not purse["past"]:
             ui.text("The first one is crowned on the 1st.", 700, 222, "hand", 17, FADED)
         ui.line(226, 560, 1054, 560, PAPER_LINE, 2)
         ui.text(f"You: {purse['hands']:,} hands played, {purse['won']:,} won, {purse['pot']:,} chips in the best of them", 226, 590, "ui", 18, INK)
-        ui.text("What counts is the most chips anyone had at the end of a hand, purse and table together.", 226, 620, "ui", 16, FADED)
+        ui.text("Whoever has the most chips when the month ends is its champion, purse and table together.", 226, 620, "ui", 16, FADED)
         if ui.button((894, 644, 160, 46), "Back", primary=True, key=(pygame.K_ESCAPE, pygame.K_RETURN)):
             self.app.overlay = None
 

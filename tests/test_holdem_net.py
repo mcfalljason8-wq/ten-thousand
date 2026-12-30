@@ -367,7 +367,8 @@ def same(app, room):
 
 
 def test_a_whole_game_with_someone_watching(world, place, quick):
-    (a, b), c = apps, _ = table_of(world, place, ("Ann", "Bo"), computers=2, chips=500, rise=5, level="medium")
+    # One computer: two of them can go on for long after the people are out
+    (a, b), c = apps, _ = table_of(world, place, ("Ann", "Bo"), computers=1, chips=500, rise=5, level="medium")
     c.settings.game = "holdem"
     enter(c, place, "Cy")
     until(lambda: c.scene.where == "hall" and c.line.rooms, *apps, c)
@@ -442,7 +443,7 @@ def test_the_champion_is_announced_once(world, place, quick):
     a = world()
     enter(a, place, "Ann")
     until(lambda: a.line.purse, a)
-    place.server.purses.past = [{"month": "2026-11", "ranking": [["Mia", 9000, 9000, [[1, 2, 3], [4, 5, 6], "", ""], 5], ["Ann", 4000, 10, None, 5]]}]
+    place.server.purses.past = [{"month": "2026-11", "ranking": [["Mia", 9000, 8000, [[1, 2, 3], [4, 5, 6], "", ""], 5], ["Ann", 9500, 10, None, 5]]}]
     place.server.purses.people["ann"]["told"] = "2026-10"
     a.line.say(t="purse")
     until(lambda: a.line.purse["news"], a)
@@ -452,10 +453,34 @@ def test_the_champion_is_announced_once(world, place, quick):
     tick(a, keys=[pygame.K_RETURN])
     assert a.scene.stage is None
     until(lambda: place.server.purses.people["ann"]["told"] == "2026-11", a)
+    tick(a), tick(a)
+    assert a.overlay == "months", "how it stands comes after the champion"
+    assert a.line.purse["past"] == [("2026-11", "Mia", 8000)] and a.line.purse["peaks"] == [("Ann", 9500)]
+    tick(a, keys=[pygame.K_RETURN])
+    assert a.overlay is None
     a.go_home()
     a.go_holdem()
     tick(a), tick(a)
-    assert a.scene.stage is None
+    assert a.scene.stage is None and a.overlay is None, "once is enough"
+
+
+def test_the_pro_series_shows_itself_once_after_signing_in(world, place):
+    a = world()
+    enter(a, place, "Ann")
+    until(lambda: a.line.purse, a)
+    a.go_holdem()
+    tick(a), tick(a)
+    assert a.overlay is None, "nobody has played yet"
+    place.server.purses.people["ann"]["hands"] = 1
+    a.line.say(t="purse")
+    until(lambda: a.line.purse["ranking"], a)
+    tick(a), tick(a)
+    assert a.overlay == "months"
+    tick(a, keys=[pygame.K_ESCAPE])
+    a.go_home()
+    a.go_holdem()
+    tick(a), tick(a)
+    assert a.overlay is None
 
 
 def test_a_sound_when_someone_comes_online_and_unread_lines(world, place):
@@ -467,7 +492,7 @@ def test_a_sound_when_someone_comes_online_and_unread_lines(world, place):
     a.scene.start(a.scene.players)
     a.intro = None
     enter(b, place, "Bo")
-    until(lambda: a.line.people, a, b)
+    until(lambda: a.line.people and b.line.on, a, b)
     tick(a)
     assert played.count("hello") == 1 and a.notice[0] == "Bo is online"
     b.line.talk("Mum, are you there?")
