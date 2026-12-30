@@ -103,7 +103,7 @@ def test_picking_up_from_the_path():
     assert not game.can_discard(c("9S")[0]), "first a run with the card one started with"
     assert game.targets(c("9S")) == [] and game.lay(c("4H 5H 6H"))
     assert sorted(game.hand) == sorted(c("9S JC KD 7C"))
-    assert game.discard(c("KD")[0]) and game.path == c("QD KD") and game.current == 1
+    assert not game.can_discard(c("KD")[0]) and game.discard(c("9S")[0]) and game.path == c("QD 9S") and game.current == 1
     # With cards that are picked up along with it, and off of a run on the table
     assert table("4H 9S", "2S", path="6H 5H KD").can_take(0)
     assert table("9S KS", "2S", path="7H KD", runs=[(1, "4H 5H 6H")]).can_take(0)
@@ -131,11 +131,41 @@ def test_the_card_just_picked_up_is_not_discarded_again():
     game = table("4H 5H", "2S KS", path="6H")
     game.take(0)
     assert game.lay(c("4H 5H 6H")) and not game.hands[0]
-    # Of several cards picked up, any but the first may be discarded
-    game = table("4H 5H 9S", "2S KS", path="6H KD")
+    # Of several cards picked up, all have to be kept or played
+    game = table("4H 5H 9S", "2S KS", path="6H JC KD")
     game.take(0)
     game.lay(c("4H 5H 6H"))
-    assert game.discard(kd)
+    assert not game.discard(kd) and not game.discard(c("JC")[0]) and game.discard(nine)
+    # So nobody picks up what would leave them without a discard, unless the rest plays as well
+    assert not table("4H 5H", "2S KS", path="6H KD").can_take(0)
+    game = table("4H 5H", "2S KS", path="6H KD", runs=[(1, "KS KC KH")])
+    assert game.take(0) and game.lay(c("4H 5H 6H")) and not game.can_discard(kd)
+    assert AI.choose_play(game, random.Random(1), AI.MEDIUM) == ((kd,), 0) and game.lay([kd], 0) and not game.hands[0]
+
+
+@pytest.mark.parametrize("level", list(AI.LEVELS.values()), ids=list(AI.LEVELS))
+def test_computers_never_discard_what_they_picked_up(level):
+    """Nor do they ever get stuck because of that."""
+    dug = 0
+    for seed in range(14):
+        rng = random.Random(seed)
+        game = R.Rummy(["A", "B", "C"][:2 + seed % 2], 500, rng)
+        for _ in range(300):
+            if game.phase == R.OVER:
+                break
+            who, at = game.current, AI.choose_draw(game, level)
+            got = [] if at is None else game.take(at)
+            assert at is None or got
+            dug += len(got) > 1
+            if at is None:
+                game.draw()
+            while game.current == who and game.phase == R.PLAY and (play := AI.choose_play(game, rng, level)):
+                assert game.lay(*play)
+            if game.current == who and game.phase == R.PLAY and game.hand:
+                card = AI.choose_discard(game, level)
+                assert card not in got and game.discard(card)
+        assert game.phase == R.OVER
+    assert dug > 5
 
 
 def test_going_out():
@@ -273,10 +303,12 @@ def test_everyone_sees_what_is_picked_up():
     game.take(1)
     assert game.shown == [c("6H JC KD 7C"), []]
     game.lay(c("4H 5H 6H"))
-    game.discard(c("KD")[0])
-    assert game.shown == [c("JC 7C"), []]
+    game.discard(c("9S")[0])
+    assert game.shown == [c("JC KD 7C"), []]
     game.draw()
     assert game.shown[1] == [], "what comes from the deck stays hidden"
+    game.discard(c("2S")[0]), game.draw(), game.discard(c("KD")[0])
+    assert game.shown == [c("JC 7C"), []]
 
 
 def test_hard_holds_the_ace_that_may_still_play():

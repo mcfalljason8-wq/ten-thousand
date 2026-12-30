@@ -171,7 +171,7 @@ def test_not_discarding_what_was_just_picked_up(app):
     click_hand(app, c("4H 5H 6H"))
     t.selected = c("4H 5H 6H")
     tick(app, dt=0, keys=[pygame.K_l])
-    assert not t.game.runs and "leaves only the K of diamonds" in t.hint()
+    assert not t.game.runs and "leaves only what you just picked up" in t.hint()
 
 
 def test_calling_a_rummy(app):

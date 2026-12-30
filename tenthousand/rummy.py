@@ -156,7 +156,7 @@ class Rummy:
             self.phase = DRAW
             self.floating = not self.hand       # plays without cards: draws one from the deck
             self.must = None                    # the card a run has to be made with
-            self.taken = None                   # the top card of the path, picked up: not to be discarded again
+            self.taken = ()                     # what was picked up from the path: to be kept or played, not discarded
             if self.deck or self.can_play():
                 return
             self.current = (self.current + 1) % len(self.names)
@@ -188,8 +188,10 @@ class Rummy:
         while there is a deck; any other has to be played."""
         if self.phase != DRAW or self.floating or not 0 <= i < len(self.path):
             return False
-        free = self.deck and i == len(self.path) - 1
-        return bool(free or plays_with(self.path[i], self.hand + self.path[i + 1:], self.runs))
+        if self.deck and i == len(self.path) - 1:
+            return True
+        hand, picked = self.hand + self.path[i:], self.path[i:]
+        return any(self.goes_on(cards, target, hand, picked) for cards, target in plays_with(self.path[i], hand, self.runs))
 
     def take(self, i):
         if not self.can_take(i):
@@ -200,25 +202,38 @@ class Rummy:
         self.hand.extend(cards)
         self.shown[self.current].extend(cards)
         self.must = cards[0] if len(cards) > 1 or not self.deck else None
-        self.taken = cards[0] if len(cards) == 1 else None
+        self.taken = tuple(cards)
         self.phase = PLAY
         return cards
 
     # -- laying down --
     def targets(self, cards):
         """Where these cards could go together: numbers of runs, and None for a new run."""
+        return [target for target in self.fitting(cards) if self.goes_on(cards, target, self.hand, self.taken)]
+
+    def strands(self, cards):
+        """They would go somewhere, but leave only cards just picked up, which may not be discarded."""
+        return bool(self.fitting(cards)) and not self.targets(cards)
+
+    def goes_on(self, cards, target, hand, picked, runs=None):
+        """Whether the turn can still end once these are laid down: with a card to discard that was not
+        picked up in it, or with nothing left at all."""
+        hand, runs = [c for c in hand if c not in cards], list(self.runs if runs is None else runs)
+        if not hand or not set(hand) <= set(picked):
+            return True
+        if target is None:
+            runs.append(new_run(cards))
+        else:
+            runs[target] = Run(runs[target].kind, runs[target].with_cards(cards))
+        return any(self.goes_on(more, to, hand, picked, runs) for c in hand for more, to in plays_with(c, hand, runs))
+
+    def fitting(self, cards):
         if self.phase != PLAY or not cards or not set(cards) <= set(self.hand) or len(set(cards)) != len(cards):
             return []
         if self.must is not None and self.must not in cards:
             return []
-        if self.strands(cards):
-            return []
         found = [i for i, run in enumerate(self.runs) if run.with_cards(cards)]
         return found + [None] if new_run(cards) else found
-
-    def strands(self, cards):
-        """Laying these down would leave only the card just picked up, which may not be discarded."""
-        return self.taken is not None and set(self.hand) - set(cards) == {self.taken}
 
     def lay(self, cards, target=None):
         if target not in self.targets(cards):
@@ -262,7 +277,7 @@ class Rummy:
         return [i for i, run in enumerate(self.runs) if run.with_cards([card])]
 
     def can_discard(self, card):
-        if self.phase != PLAY or card not in self.hand or self.must is not None or card == self.taken:
+        if self.phase != PLAY or card not in self.hand or self.must is not None or card in self.taken:
             return False
         return not (self.floating and self.fits(card))      # a floating player has to play it if it plays
 

@@ -165,7 +165,8 @@ class RummyMatch:
         seen = {"hands": [h if over or k == seat else len(h) for k, h in enumerate(game.hands)],
                 "deck": len(game.deck), "path": game.path,
                 "runs": [[run.kind, run.cards, [run.owner[c] for c in run.cards]] for run in game.runs],
-                "dealer": game.dealer, "now": game.current, "phase": game.phase, "must": game.must, "taken": game.taken,
+                "dealer": game.dealer, "now": game.current, "phase": game.phase, "must": game.must,
+                "taken": game.taken[0] if len(game.taken) == 1 else None, "picked": list(game.taken),      # older ones know the first
                 "rummy": game.rummy_by, "out": game.out, "totals": game.totals, "champion": game.champion,
                 "floating": game.floating, "duel": None}
         if everything or over:
@@ -254,7 +255,8 @@ class Seen(R.Rummy):
         self.phase = view["phase"]
         if self.phase not in (R.DRAW, R.PLAY, R.OVER):
             raise ValueError("bad phase")
-        self.must, self.taken = (number(view[k], 52, True) for k in ("must", "taken"))
+        self.must, taken = (number(view[k], 52, True) for k in ("must", "taken"))
+        self.taken = tuple(card_list(view["picked"]) if "picked" in view else [] if taken is None else [taken])
         self.rummy_by, self.out, self.champion = (number(view[k], n, True) for k in ("rummy", "out", "champion"))
         self.totals = [int(t) for t in view["totals"]]
         if "rounds" in view:
