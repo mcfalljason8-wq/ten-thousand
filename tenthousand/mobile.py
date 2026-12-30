@@ -615,7 +615,7 @@ class Setup(A.Setup):
             app.show_records()
         elif ui.button((20, ui.H - 122, 680, 104), "Start game", True, True, 40):
             cfg.save()
-            app.scene = Table(app)
+            app.go_table()
 
     def draw_players(self, ui, cfg):
         remove = None

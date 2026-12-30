@@ -61,6 +61,20 @@ def test_a_press_ends_it_and_does_nothing_else(app):
     assert app.intro, "again before the next game"
 
 
+def test_the_buttons_that_start_a_game(app, touch):
+    app.go_setup()
+    step(app, keys=[pygame.K_RETURN])
+    assert isinstance(app.scene, A.Table) and app.intro
+    for go in (touch.phone.go_setup, touch.phone.go_rummy):
+        go()
+        touch.tap("Start game")
+        assert touch.phone.intro
+        touch.go(3)
+        assert touch.phone.intro, "the tap on the button does not end it"
+        touch.go(1, "back")
+        assert not touch.phone.intro and "leave" not in touch.platform.log
+
+
 @pytest.mark.parametrize("game", ["dice", "rummy"])
 @pytest.mark.parametrize("n", [2, 3, 4, 5, 6])
 def test_on_a_phone_all_of_it_fits(touch, game, n):

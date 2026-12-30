@@ -284,9 +284,9 @@ def main():
     shot("rules")
     tap("Players")
     tap("Start game")
-    for k in range(4):
+    drawn("^G\t", "the introduction")
+    for k in range(3):
         shot(f"versus{k}")
-        rest(1)
     tap("Roll your die")
     for k in range(3):
         shot(f"rolling{k}")

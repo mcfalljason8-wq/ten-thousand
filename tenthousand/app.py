@@ -1372,7 +1372,7 @@ class Setup:
             self.app.show_records()
         if ui.button((982, 716, 240, 60), "Start game", True, True, 23, ENTER_KEYS):
             cfg.save()
-            self.app.scene = Table(self.app)
+            self.app.go_table()
 
     def draw_players(self, ui, cfg):
         ui.text("Players", 92, 212, "handb", 28, INK)
