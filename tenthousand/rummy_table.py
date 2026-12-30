@@ -624,11 +624,13 @@ class RummyTable(Playing):
 
     @property
     def backs(self):
-        """player -> the picture on the back of their cards."""
+        """player -> the picture on the back of their cards. Whoever deals brings the deck, or else it
+        is mine, and those without a picture of their own play with the cards of that deck."""
         backs = list(self.wire.holding) if self.wire else [""] * len(self.game.names)
         backs += [""] * (len(self.game.names) - len(backs))
         backs[self.ME] = backs[self.ME] or self.app.settings.back
-        return backs
+        pack = backs[self.game.dealer] or backs[self.ME]
+        return [back or pack for back in backs]
 
     # -- where everything goes --
     def sorted_hand(self):
@@ -684,7 +686,7 @@ class RummyTable(Playing):
     def place(self):
         """Give every card its goal. Returns them in the order they are painted."""
         game, order, backs = self.game, [], self.backs
-        pack = backs[game.dealer] or backs[self.ME]     # whoever deals brings the cards
+        pack = backs[game.dealer]
 
         def put(card, x, y, w, face, back=pack):
             s = self.sprites[card]

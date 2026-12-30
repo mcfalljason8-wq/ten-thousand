@@ -460,18 +460,33 @@ def test_pictures_on_cards(world, place, tmp_path, monkeypatch):
         assert {app.scene.sprites[c].back for h in app.scene.game.hands for c in h} == {"sun"}
     for app in (a, b):
         t = app.scene
-        assert t.backs[ann] == "sun" and t.backs[bo] == ""
         for dealer, back in ((ann, "sun"), (bo, "sun" if app is a else "")):
             t.game.dealer = dealer
             for s in t.sprites.values():
                 s.arrive()
             t.place()
             assert {t.sprites[c].back for c in t.game.deck} == {back}
+            assert t.backs[ann] == "sun" and t.backs[bo] == back, "without one, the same as the deck"
     assert {b.scene.sprites[c].back for c in b.scene.game.hands[ann]} == {"sun"}
-    assert {a.scene.sprites[c].back for c in a.scene.game.hands[bo]} == {""}
+    assert {a.scene.sprites[c].back for c in a.scene.game.hands[bo]} == {"sun"}
     # Another choice is told to the server
     a.settings.next_back()
     a.line.look(*a.settings.look)
     assert a.settings.back == "" and a.settings.back_name == "classic"
     until(lambda: place.server.find("ann").back == "", a, b)
     assert place.server.find("ann").skin == "die"
+
+
+def test_computers_play_with_my_cards(world):
+    app = world()
+    app.settings.back = "sun"
+    t = app.scene = T.RummyTable(app, ["Ann", "Ruby", "Jack"], 100, random.Random(1))
+    t.game.put(c("5S 5C 5D"), None, 2)            # something of Jack's that is finished
+    t.done.update(dict.fromkeys(c("5S 5C 5D"), 9))
+    for t.game.dealer in range(3):
+        t.place()
+        for s in t.sprites.values():
+            s.arrive()
+        t.place()
+        assert t.backs == ["sun"] * 3
+        assert {s.back for s in t.sprites.values()} == {"sun"}
