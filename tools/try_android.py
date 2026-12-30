@@ -156,7 +156,11 @@ def play_rummy(seconds, stop=lambda: False):
         k += 1
         if "Next round" in live or "Play again" in live:
             shot("rummy-result")
-            tap("Next round" if "Next round" in live else "Play again", 3)
+            now = screen()[1]               # it may be gone by now, from the tap before
+            for label in ("Next round", "Play again"):
+                if label in now:
+                    adb("shell", "input", "tap", *(str(round(v)) for v in now[label][:2]))
+            rest(.8)
         elif "Draw" in live or "Play on" in live:
             adb("shell", "input", "tap", *(str(round(v)) for v in seen["Draw" if "Draw" in live else "Play on"][:2]))
             rest(.4)
