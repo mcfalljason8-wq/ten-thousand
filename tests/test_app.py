@@ -367,6 +367,7 @@ def test_records_for_wins_busts_and_beaten_ones(app):
     a.total, b.total, a.history = 10_400, 9_000, [None] * 12
     t.finish()
     assert [app.records.value(k) for k in ("win", "margin", "close", "quick")] == [10_400, 1_400, 1_400, 12]
+    assert app.records.value("level") is None, "only people were playing"
     step(app)
     y = (800 - (230 + 92 + 30)) / 2 + 352 - 55
     step(app, click=(625, y))                   # Records button on the result
@@ -383,12 +384,38 @@ def test_computers_do_not_set_records(app):
     assert app.records.best == {}
 
 
+@pytest.mark.parametrize("level,value", [("easy", 1), ("medium", 2), ("hard", 3)])
+def test_the_hardest_computer_beaten(app, level, value):
+    app.settings.players = [A.seat("Ann"), A.seat("Computer", True)]
+    app.settings.rules = Rules(level=level)
+
+    def play(mine, theirs):
+        t = app.scene = A.Table(app)
+        me, cpu = t.game.players
+        me.total, cpu.total = mine, theirs
+        me.history = cpu.history = [None] * 9
+        t.finish()
+    play(9_000, 10_100)
+    assert app.records.value("level") is None, "lost"
+    play(10_200, 10_100)
+    best = app.records.best["level"]
+    assert (best["value"], best["name"]) == (value, "Ann") and A.shown("level", value) == level.title()
+    app.settings.rules = Rules(level="easy")
+    play(10_300, 10_100)
+    assert app.records.value("level") == value, "an easier one changes nothing"
+
+
 def test_clearing_records_takes_two_clicks(app):
     app.records.offer("win", 10_000, "A")
+    app.records.offer("r_win", 500, "A")
     step(app, click=(660, 747))
     assert app.overlay == "records"
     step(app, click=(390, 680))
     assert app.records.best
+    step(app, click=(390, 680))
+    assert list(A.Records(app.records.path).best) == ["r_win"], "each game has its own"
+    step(app, click=(930, 122))                 # the page of Rummy
+    step(app, click=(390, 680))
     step(app, click=(390, 680))
     assert A.Records(app.records.path).best == {}
 

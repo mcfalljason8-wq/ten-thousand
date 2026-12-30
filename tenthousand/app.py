@@ -18,7 +18,7 @@ from .game import BUST, CHOOSE, OVER, Game, Player
 from .home import Home
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
-from .records import KINDS, Records, beats
+from .records import KINDS, LEVELS as RANKS, PAGES, Records, beats, shown
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .rummy_table import RummySetup, RummyTable
@@ -310,6 +310,7 @@ class Table(Playing):
         players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
         self.paints = [(p[2], p[3], skin) for p, skin in zip(setup.players, setup.wearing)]
         self.needed = None              # face wanted while chasing a straight
+        self.bots = any(p.cpu for p in players)     # someone to beat who is not a person
         self.before = {k: app.records.value(k) for k in KINDS}
         self.broken = set()             # records set during this game
         self.toast = None
@@ -370,7 +371,7 @@ class Table(Playing):
             self.broken.add(kind)
             old = self.before[kind]
             if old is not None and beats(kind, value, old):     # stay quiet while the book is new
-                self.toast = [f"New record!  {KINDS[kind][0]}: {value:,}", 0.0]
+                self.toast = [f"New record!  {KINDS[kind][0]}: {shown(kind, value)}", 0.0]
 
     @property
     def rules(self):
@@ -887,6 +888,8 @@ class Table(Playing):
             self.record("margin", margin, winner, f"{winner.total:,} to {second.total:,}")
             self.record("close", margin, winner, f"{winner.total:,} to {second.total:,}")
             self.record("quick", len(winner.history), winner, f"with {winner.total:,}")
+            if self.bots and (not self.wire or self.wire.owns(self.game.players.index(winner))):
+                self.record("level", RANKS.index(self.rules.level) + 1, winner, f"{winner.total:,} to {second.total:,}")
         colors = (BRASS, CREAM, (196, 78, 62), (62, 142, 134), (120, 134, 190))
         self.confetti = [[random.uniform(0, W), random.uniform(-700, 0), random.uniform(110, 230),
                           random.uniform(0, 6), random.choice(colors)] for _ in range(150)]
@@ -1821,8 +1824,8 @@ class App:
         items = [("Resume", "resume"), ("Records", "records"), (f"Sound: {'on' if cfg.sound else 'off'}", "sound"),
                  (f"Busts on pad: {BUSTS[cfg.busts]}", "busts"), ("Window" if self.full else "Full screen", "full")]
         dice = isinstance(scene, Table)
-        if not dice:                            # those two are about 10,000
-            items = [item for item in items if item[1] not in ("records", "busts")]
+        if not dice:                            # that is about 10,000
+            items = [item for item in items if item[1] != "busts"]
         if wire and wire.runs:
             items.append(("End game for everyone", "end"))
         items += [("Leave game" if wire else "End game, change setup", "leave"), ("Quit", "quit")]
@@ -1949,35 +1952,47 @@ class App:
 
     def show_records(self, back=None):
         self.overlay, self.back, self.sure = "records", back, False
+        self.book = "rummy" if isinstance(self.scene, (RummyTable, RummySetup)) else "dice"
+
+    book = "dice"                       # whose records are shown
+
+    def turn_page(self, r, size):
+        """Buttons for the records of each game, side by side from r."""
+        x, y, w, h = r
+        for k, (game, (title, _)) in enumerate(PAGES.items()):
+            on = self.book == game
+            if self.ui.button((x + (w + 10) * k, y, w, h), title, primary=on, ink=not on, size=size) and not on:
+                self.book, self.sure = game, False
 
     def draw_records(self):
         ui, book = self.ui, self.records
         ui.box((250, 74, 780, 652), PAPER, 10)
         ui.box((250, 74, 780, 12), (150, 48, 40), 3)
         ui.text("Records", 286, 124, "handb", 30, INK)
-        ui.text("set by people, not computer players", 994, 128, "hand", 15, FADED, "midright")
-        for i, (kind, (title, _)) in enumerate(KINDS.items()):
-            y = 180 + 52 * i
-            ui.line(286, y + 26, 994, y + 26, (218, 209, 186))
+        self.turn_page((734, 102, 125, 42), 18)
+        kinds = PAGES[self.book][1]
+        for i, (kind, (title, _)) in enumerate(kinds.items()):
+            y = 180 + 47 * i
+            ui.line(286, y + 24, 994, y + 24, (218, 209, 186))
             ui.text(title, 286, y, "bold", 19, INK)
             best = book.best.get(kind)
             if not best:
                 ui.text("not set yet", 706, y, "hand", 16, FADED)
                 continue
-            value = f"{best['value']:,}" + (" turns" if kind == "quick" else "")
-            ui.text(value, 670, y, "handb", 23, INK, "midright")
-            ui.text(ui.fit(best["name"], "handb", 18, 190), 706, y - 11, "handb", 18, INK)
+            ui.text(shown(kind, best["value"]), 670, y, "handb", 23, INK, "midright")
+            ui.text(ui.fit(best["name"], "handb", 18, 190), 706, y - 10, "handb", 18, INK)
             try:
                 day = date.fromisoformat(best["date"])
                 when = f"{day:%b} {day.day}, {day.year}"
             except ValueError:
                 when = best["date"]
-            ui.text(when, 994, y - 9, "ui", 14, FADED, "midright")
-            ui.text(ui.fit(best["detail"], "ui", 14, 288), 706, y + 13, "ui", 14, FADED)
+            ui.text(when, 994, y - 8, "ui", 14, FADED, "midright")
+            ui.text(ui.fit(best["detail"], "ui", 14, 288), 706, y + 12, "ui", 14, FADED)
+        ui.text("set by people, not computer players", 665, 682, "hand", 15, FADED, "center")
         if ui.button((286, 658, 210, 46), "Click again to clear" if self.sure else "Clear records",
-                     bool(book.best), size=17, ink=True):
+                     any(k in book.best for k in kinds), size=17, ink=True):
             if self.sure:
-                book.clear()
+                book.clear(kinds)
             self.sure = not self.sure
         if ui.button((834, 658, 160, 46), "Back", primary=True, key=(pygame.K_ESCAPE,) + ENTER_KEYS):
             self.overlay = self.back

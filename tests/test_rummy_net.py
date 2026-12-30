@@ -490,3 +490,41 @@ def test_computers_play_with_my_cards(world):
         t.place()
         assert t.backs == ["sun"] * 3
         assert {s.back for s in t.sprites.values()} == {"sun"}
+
+
+def test_who_beat_the_computer_online(world, place):
+    """That counts for the winner, on their own device."""
+    a, b = connect(world, place, rules=A.Rules(level="hard"), computers=1)
+    a.scene.wire.say(t="start")
+    until(lambda: all(isinstance(x.scene, A.Table) for x in (a, b)), a, b)
+    for app in (a, b):
+        app.records.clear(A.KINDS)
+        for p, total in zip(app.scene.game.players, (10_500, 9_000, 10_100)):
+            p.total, p.history = total, [None] * 9
+        app.scene.finish()
+        assert app.records.value("win") == 10_500
+    assert a.records.value("level") == 3 and b.records.value("level") is None
+
+
+def test_records_of_rummy_online(world, place):
+    a, b = connect(world, place)
+    a.scene.wire.leave()
+    b.scene.wire.leave()
+    until(lambda: a.scene.where == b.scene.where == "hall" and not a.line.rooms, a, b)
+    a.settings.game, a.settings.rummy["level"] = "rummy", "medium"
+    a.scene.new_game()
+    until(lambda: a.scene.where == "room" and [r["room"] for r in b.line.rooms] == [a.line.room], a, b)
+    b.scene.wire.join(a.line.room)
+    until(lambda: len(a.scene.wire.players) == 2, a, b)
+    a.scene.add_computer()
+    until(lambda: len(a.scene.wire.players) == 3, a, b)
+    a.scene.wire.say(t="start")
+    until(lambda: all(isinstance(x.scene, T.RummyTable) for x in (a, b)), a, b)
+    for app in (a, b):
+        app.records.clear(A.KINDS)
+        t = app.scene
+        assert t.people == [0, 1] and t.bots
+        t.game.phase, t.game.totals, t.game.rounds = R.OVER, [510, 300, 90], [[(60, 0, 60), (40, 5, 35), (0, 95, -95)]]
+        t.score()
+        assert app.records.value("r_win") == 510 and app.records.value("r_left") == 5, "not the computer's 95"
+    assert a.records.value("r_level") == 2 and b.records.value("r_level") is None

@@ -303,3 +303,46 @@ def test_menu_rules_and_settings(app):
     assert app.overlay is None
     t.quit_game()
     assert isinstance(app.scene, T.RummySetup)
+
+
+def test_records_of_rummy(app):
+    def play(mine, theirs, level="hard", rounds=((40, 0, 40), (10, 25, -15))):
+        t = app.scene = T.RummyTable(app, ["Ann", "Ruby"], 100, random.Random(1), level)
+        t.game.totals, t.game.rounds = [mine, theirs], [list(rounds)] * 3
+        t.game.phase, t.game.out, t.wait = R.OVER, 0, 0
+        t.update(.05)
+        assert t.mode == "over"
+        tick(app)
+        return t
+    book = app.records
+    play(60, 20)
+    assert {k: b["value"] for k, b in book.best.items()} == {"r_round": 40}, "the game goes on, and Ruby is a computer"
+    play(20, 110)
+    assert "r_win" not in book.best and "r_level" not in book.best
+    t = play(120, 30, "medium", ((20, 45, -25), (60, 0, 60)))
+    assert {k: b["value"] for k, b in book.best.items()} == {
+        "r_round": 40, "r_left": 45, "r_win": 120, "r_margin": 90, "r_close": 90, "r_quick": 3, "r_level": 2}
+    assert t.broken == 6 and t.praise == "6 new records this round" and book.best["r_level"]["name"] == "Ann"
+    play(105, 100)
+    assert book.value("r_level") == 3 and book.value("r_close") == 5 and book.value("r_win") == 120
+    play(105, 100, "easy")
+    assert book.value("r_level") == 3
+    # A tie, settled in sudden death
+    book.clear(book.best)
+    t = play(110, 110)
+    assert "r_win" not in book.best and not t.game.winners
+    t.sudden_next([1])
+    assert "r_win" not in book.best
+    t.sudden_next([0])
+    assert book.value("r_close") == 0 and "r_margin" not in book.best and book.value("r_level") == 3
+    # Picking up a lot of cards, from the menu and the setup to the page of Rummy
+    t.report("take", 1, c("5H 6H 9S"))
+    t.report("take", 0, c("5H 6H"))
+    t.report("take", 0, c("5H"))
+    assert book.value("r_take") == 2
+    app.scene = T.RummySetup(app)
+    tick(app)
+    tick(app, click=(629, 747))
+    assert app.overlay == "records" and app.book == "rummy"
+    tick(app, keys=[pygame.K_ESCAPE])
+    assert app.overlay is None

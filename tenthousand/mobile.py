@@ -20,7 +20,7 @@ from . import home, rummy_ai, rummy_table
 from .app import BUSTS, SWATCHES, contrast, scoring_lines
 from .lobby import STATES, Lobby
 from .net import GAMES, MAX_PLAYERS, in_the_open
-from .records import KINDS, Records
+from .records import PAGES, Records, shown
 from .rules import WINNING_SCORE
 from .skins import Skins
 from .ui import (BRASS, BRASS_HOT, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, UI)
@@ -776,6 +776,8 @@ class RummySetup(RummyOptions, rummy_table.RummySetup):
         ui.text("Rummy", 34, 74, "display", 84)
         if ui.button((560, 36, 140, 72), "Rules", size=28):
             app.overlay = "scoring"
+        if ui.button((396, 36, 154, 72), "Records", size=28):
+            app.show_records()
         players = self.players
         pitch = min(64, (ui.H - 956) / 6)
         page = 134 + 100 + 6 * pitch
@@ -1084,7 +1086,7 @@ class RummyTable(rummy_table.RummyTable):
                                                   (f"{score:+d}", RED if score < 0 else INK), (f"{game.totals[k]:,}", INK)), columns):
                 ui.text(text, right, cy, font, 30, color, "midright")
         note = (f"{self.name(game.champion)} won the tie in sudden death." if game.champion is not None else
-                f"A tie for the lead: {'sudden death' if game.sudden else 'another round'} decides." if game.tied else "")
+                f"A tie for the lead: {'sudden death' if game.sudden else 'another round'} decides." if game.tied else self.praise)
         ui.text(ui.fit(note, "bold", 27, 640), W / 2, y + h - 196, "bold", 27, RED, "center")
         what, act = self.next_step()
         if ui.button((40, y + h - 124, 230, 96), self.leave_label, ink=True, size=29, key=BACK):
@@ -1508,8 +1510,8 @@ class Phone(A.App):
         wire = scene.wire
         items = [("Resume", "resume"), ("Scoring", "scoring"), ("Records", "records"),
                  (f"Sound: {'on' if cfg.sound else 'off'}", "sound"), (f"Busts on pad: {BUSTS[cfg.busts]}", "busts")]
-        if isinstance(scene, RummyTable):       # those two are about 10,000
-            items = [("Rules", "scoring") if item[1] == "scoring" else item for item in items if item[1] not in ("records", "busts")]
+        if isinstance(scene, RummyTable):       # that is about 10,000
+            items = [("Rules", "scoring") if item[1] == "scoring" else item for item in items if item[1] != "busts"]
         if wire and wire.runs:
             items.append(("End game for everyone", "end"))
         items.append(("Leave game" if wire else "End game, change setup", "leave"))
@@ -1570,30 +1572,31 @@ class Phone(A.App):
 
     def draw_records(self):
         ui, book = self.ui, self.records
-        pitch = min(130, (ui.H - 260) / len(KINDS))
-        h = 240 + pitch * len(KINDS)
+        kinds = PAGES[self.book][1]
+        pitch = min(116, (ui.H - 340) / len(kinds))
+        h = 320 + pitch * len(kinds)
         y = (ui.H - h) / 2
         ui.paper((20, y, 680, h))
         ui.text("Records", 50, y + 62, "handb", 44, INK)
         ui.text("set by people only", 670, y + 66, "hand", 25, FADED, "midright")
-        for i, (kind, (title, _)) in enumerate(KINDS.items()):
-            cy = y + 108 + pitch * (i + .5)
+        self.turn_page((50, y + 104, 305, 68), 29)
+        for i, (kind, (title, _)) in enumerate(kinds.items()):
+            cy = y + 188 + pitch * (i + .5)
             ui.line(50, cy + pitch / 2 - 2, 670, cy + pitch / 2 - 2, (218, 209, 186), 2)
             ui.text(title, 50, cy - 20, "bold", 29, INK)
             best = book.best.get(kind)
             if not best:
                 ui.text("not set yet", 50, cy + 20, "hand", 24, FADED)
                 continue
-            value = f"{best['value']:,}" + (" turns" if kind == "quick" else "")
-            ui.text(value, 670, cy - 18, "handb", 36, INK, "midright")
+            ui.text(shown(kind, best["value"]), 670, cy - 18, "handb", 36, INK, "midright")
             when = best["date"]
             ui.text(when, 670, cy + 22, "ui", 23, FADED, "midright")
             ui.text(ui.fit(f"{best['name']}: {best['detail']}" if best["detail"] else best["name"], "hand", 24, 470),
                     50, cy + 20, "hand", 24, INK)
         if ui.button((50, y + h - 112, 300, 84), "Tap again to clear" if self.sure else "Clear records",
-                     bool(book.best), ink=True):
+                     any(k in book.best for k in kinds), ink=True):
             if self.sure:
-                book.clear()
+                book.clear(kinds)
             self.sure = not self.sure
         if ui.button((370, y + h - 112, 300, 84), "Back", primary=True, size=32, key=BACK):
             self.overlay = self.back

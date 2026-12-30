@@ -4,15 +4,35 @@ import os
 from datetime import date
 
 # key -> (title, True when a lower number is better)
-KINDS = {"roll": ("Highest single roll", False),
-         "turn": ("Highest combined roll", False),
-         "win": ("Highest win", False),
-         "margin": ("Biggest winning margin", False),
-         "close": ("Closest win", True),
-         "quick": ("Quickest win", True),
-         "hot": ("Most hot dice in a turn", False),
-         "bust": ("Biggest bust", False),
-         "free": ("Highest free roll", False)}
+DICE = {"level": ("Hardest computer beaten", False),
+        "roll": ("Highest single roll", False),
+        "turn": ("Highest combined roll", False),
+        "win": ("Highest win", False),
+        "margin": ("Biggest winning margin", False),
+        "close": ("Closest win", True),
+        "quick": ("Quickest win", True),
+        "hot": ("Most hot dice in a turn", False),
+        "bust": ("Biggest bust", False),
+        "free": ("Highest free roll", False)}
+RUMMY = {"r_level": ("Hardest computer beaten", False),
+         "r_win": ("Highest win", False),
+         "r_margin": ("Biggest winning margin", False),
+         "r_close": ("Closest win", True),
+         "r_quick": ("Quickest win", True),
+         "r_round": ("Best round", False),
+         "r_left": ("Most points left in a hand", False),
+         "r_take": ("Most cards picked up at once", False)}
+KINDS = {**DICE, **RUMMY}
+PAGES = {"dice": ("10,000", DICE), "rummy": ("Rummy", RUMMY)}
+LEVELS = "easy", "medium", "hard"       # their records are 1, 2 and 3
+
+
+def shown(kind, value):
+    """A record in words."""
+    if kind in ("level", "r_level"):
+        return LEVELS[max(1, min(3, value)) - 1].title()
+    unit = {"quick": "turn", "r_quick": "round", "r_take": "card"}.get(kind)
+    return f"{value:,}" + (f" {unit}{'' if value == 1 else 's'}" if unit else "")
 
 
 def beats(kind, value, old):
@@ -48,8 +68,9 @@ class Records:
         self.save()
         return True
 
-    def clear(self):
-        self.best = {}
+    def clear(self, kinds):
+        """Forget these; the other game keeps its own."""
+        self.best = {k: best for k, best in self.best.items() if k not in kinds}
         self.save()
 
     def save(self):

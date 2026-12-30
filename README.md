@@ -96,7 +96,7 @@ turned away, and connection times.
 |---|---|
 | `tenthousand/rules.py` | Scoring and house rules |
 | `tenthousand/game.py` | Turns, busting, banking, final round |
-| `tenthousand/records.py` | All-time records |
+| `tenthousand/records.py` | All-time records of both games |
 | `tenthousand/net.py`, `lobby.py` | Playing online: the connection and its screens |
 | `tenthousand/server.py`, `match.py` | The server, and a game as the server sees it |
 | `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |

@@ -285,6 +285,8 @@ class RummySetup(RummyOptions):
             app.go_lobby()
         elif ui.button((422, 722, 130, 50), "Rules", size=18):
             app.overlay = "scoring"
+        elif ui.button((564, 722, 130, 50), "Records", size=18):
+            app.show_records()
         elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
@@ -333,6 +335,7 @@ class RummyTable(Playing):
         self.level = ai.LEVELS[level]
         self.art = Art(self.ui)
         self.by_suit = True             # how my hand is sorted
+        self.people, self.bots = [self.ME], len(names) > 1
         self.new_round()
 
     @classmethod
@@ -342,6 +345,8 @@ class RummyTable(Playing):
         t.app, t.ui, t.sounds, t.wire, t.ME = app, app.ui, app.sounds, wire, wire.you
         pygame.key.set_repeat()
         t.rng, t.level, t.by_suit, t.art = random.Random(), ai.LEVELS[wire.rules.level], True, Art(t.ui)
+        t.people = [i for i, p in enumerate(wire.players) if not p[1]]
+        t.bots = len(t.people) < len(wire.players)
         t.game = Seen([p[0] for p in wire.players], wire.rules, wire.you)
         t.game.take_in(wire.view, fresh=True)
         t.new_round()
@@ -357,6 +362,7 @@ class RummyTable(Playing):
                 t.turned = 1 if t.duel.done else -.7
             elif t.game.phase == R.OVER:
                 t.mode = "over"
+                t.score()
         return t
 
     def new_round(self):
@@ -365,6 +371,7 @@ class RummyTable(Playing):
         self.done = {}                  # card of a finished run -> seconds since that was so
         self.choice = []                # where the selected cards could go, while asking
         self.news = []                  # what happened, newest last
+        self.broken = 0
         self.toast = None
         self.callers = []               # [seconds left, computer] about to call a rummy
         game = self.game
@@ -463,6 +470,8 @@ class RummyTable(Playing):
             self.tell(f"{name} {'play on' if me else 'plays on'} without drawing." if empty else f"{name} drew from the deck.")
         elif do == "take":
             self.callers = []
+            if len(cards) > 1:
+                self.record("r_take", len(cards), who, f"from the {label(cards[0])} on")
             self.sounds.play("pick")
             self.tell(f"{name} took the {label(cards[0])}{more}")
         elif do == "lay":
@@ -568,6 +577,7 @@ class RummyTable(Playing):
         if do in ("sudden", "again", "pick", "won"):
             if do == "won":
                 self.mode = "over"
+                self.score_win()
                 return
             self.duel = game.duel
             if do != "pick":
@@ -579,6 +589,42 @@ class RummyTable(Playing):
             return
         cards = event["cards"] if do in ("take", "lay") else [event["card"]] if do in ("discard", "call") else []
         self.report(do, who, cards, event.get("empty") is True, event.get("new") is True, event.get("killed") is True)
+
+    # -- records --
+    broken = 0                          # records set in this round
+
+    def record(self, kind, value, player, detail):
+        """Only people set records."""
+        if player in self.people and self.app.records.offer(kind, value, self.game.names[player], detail):
+            self.broken += 1
+
+    def score(self):
+        """A round is over: what goes into the record book."""
+        game = self.game
+        if not game.rounds:
+            return
+        for p, (pot, left, points) in enumerate(game.rounds[-1]):
+            if points > 0:
+                self.record("r_round", points, p, f"{pot} laid down, {left} left" if left else f"{pot} laid down")
+            if left:
+                self.record("r_left", left, p, f"round {len(game.rounds)}")
+        self.score_win()
+
+    def score_win(self):
+        game = self.game
+        if not game.winners:
+            return
+        p = game.winners[0]
+        total = game.totals[p]
+        second = max(t for k, t in enumerate(game.totals) if k != p)
+        rest, goal = f"{total:,} to {second:,}", f"playing to {game.target:,}"
+        self.record("r_win", total, p, goal)
+        if total > second:
+            self.record("r_margin", total - second, p, rest)
+        self.record("r_close", total - second, p, rest + (", sudden death" if game.champion is not None else ""))
+        self.record("r_quick", len(game.rounds), p, goal)
+        if self.bots and p == self.ME:
+            self.record("r_level", list(ai.LEVELS.values()).index(self.level) + 1, p, rest)
 
     def think(self):
         """The next step of a computer player."""
@@ -618,6 +664,7 @@ class RummyTable(Playing):
             return
         if self.game.phase == R.OVER:
             self.mode = "over"
+            self.score()
             self.sounds.play("win" if self.ME in self.game.winners else "bank")
         elif self.game.current != self.ME and not self.wire:
             self.think()
@@ -1025,6 +1072,7 @@ class RummyTable(Playing):
     def sudden_next(self, best):
         if len(best) == 1:
             self.game.champion, self.mode = best[0], "over"
+            self.score_win()
         else:
             self.duel.again()
             self.new_cards()
@@ -1057,6 +1105,8 @@ class RummyTable(Playing):
             ui.text(f"{self.name(game.champion)} won the tie in sudden death.", 640, y + h - 98, "bold", 17, RED, "center")
         elif game.tied:
             ui.text(f"A tie for the lead: {'sudden death' if game.sudden else 'another round'} decides.", 640, y + h - 92, "bold", 17, RED, "center")
+        elif self.broken:
+            ui.text(self.praise, 640, y + h - 95, "handb", 18, RED, "center")
         left, right, enter = (x + 30, y + h - 76, 180, 54), (x + 390, y + h - 76, 200, 54), (pygame.K_RETURN, pygame.K_SPACE)
         what, act = self.next_step()
         if ui.button(left, self.leave_label, ink=True, size=18):
@@ -1065,6 +1115,10 @@ class RummyTable(Playing):
             ui.text(f"Waiting for {self.wire.runner}…", x + 590, y + h - 48, "bold", 18, FADED, "midright")
         elif ui.button(right, what, primary=True, key=enter):
             act()
+
+    @property
+    def praise(self):
+        return f"{self.broken} new record{'s' if self.broken > 1 else ''} this round" if self.broken else ""
 
     def next_step(self):
         """(label, what it does) of the button under the result of a round."""

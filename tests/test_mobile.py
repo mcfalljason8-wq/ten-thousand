@@ -351,6 +351,9 @@ def test_every_screen_stays_on_the_page(touch):
             p.total, p.history, p.lost = 9950, [500, None, 9950] * 12, {1: 12_000}
         for phone.overlay in (None, "pad", "menu", "records", "scoring"):
             check()
+        phone.overlay, phone.book = "records", "rummy"
+        check()
+        phone.book = "dice"
         phone.overlay = None
         phone.scene.finish()
         touch.go(3)
