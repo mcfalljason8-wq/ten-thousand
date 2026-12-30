@@ -207,7 +207,7 @@ def picture_for(place, name):
     pg.image.save(s, str(folder / "arrow.png"))
     card = pg.Surface((250, 350))
     card.fill((240, 200, 60))
-    card.blit(s, (61, 111))
+    card.blit(s, (61, 4))
     pg.image.save(card, str(folder / "arrow-cards.png"))
     (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png", "for": [name]}
                                                    for skin in ("arrow", "arrow-cards")}))

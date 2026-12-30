@@ -171,7 +171,7 @@ class Sprite:
         self.x, self.y, self.w, self.face, self.delay = x, y, w, 0.0, 0.0
         self.card = None                # what is on its face, when that is not the card itself
         self.goal = x, y, w, 0
-        self.back = ""                  # the picture on its back
+        self.back = None                # the picture on its back; None until it is first placed
 
     def update(self, dt):
         if self.delay > 0:
@@ -561,7 +561,7 @@ class RummyTable(Playing):
         for card, before in was.items():
             old, sprite = self.sprites.get(before) or Sprite(*self.DECK, self.MID), Sprite(0, 0, 0)
             sprite.x, sprite.y, sprite.w, sprite.face = old.x, old.y, old.w, old.face
-            sprite.card = before if before < 52 else None
+            sprite.card, sprite.back = before if before < 52 else None, old.back
             self.sprites[card] = sprite
         for card in (*game.deck, *(c for h in game.hands for c in h)):
             self.sprites.setdefault(card, Sprite(*self.DECK, self.MID))
@@ -689,6 +689,8 @@ class RummyTable(Playing):
         def put(card, x, y, w, face, back=pack):
             s = self.sprites[card]
             s.goal = x, y, w, face
+            if s.back is None:                          # it comes from the deck
+                s.back = pack
             if s.face > .5 or not s.moving:             # never while its back is seen on the way
                 s.back = back
             order.append(card)

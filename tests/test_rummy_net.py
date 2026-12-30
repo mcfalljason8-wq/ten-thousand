@@ -453,6 +453,11 @@ def test_pictures_on_cards(world, place, tmp_path, monkeypatch):
     until(lambda: all(isinstance(x.scene, T.RummyTable) for x in (a, b)), a, b)
     ann, bo = a.scene.ME, b.scene.ME
     until(lambda: b.ui.skins.get("sun"), a, b)
+    assert a.scene.game.dealer == ann
+    for app in (a, b):                          # the cards being dealt come from Ann's deck
+        app.scene.new_round()
+        app.scene.place()
+        assert {app.scene.sprites[c].back for h in app.scene.game.hands for c in h} == {"sun"}
     for app in (a, b):
         t = app.scene
         assert t.backs[ann] == "sun" and t.backs[bo] == ""
