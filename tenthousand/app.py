@@ -467,10 +467,16 @@ class Table(Playing):
         if not self.behind and sum(m["t"] == "act" for m in wire.stream) > 6:
             self.behind = True
             wire.say(t="again")
+        if any(m["t"] == "lobby" for m in wire.stream):     # the game has ended: no need to show the rest of it
+            while wire.stream[0]["t"] != "lobby":
+                wire.stream.popleft()
+            wire.take(wire.stream.popleft())
+            self.app.go_lobby()
+            return
         while wire.stream and self.hold <= 0:
             msg = wire.stream[0]
             kind = msg["t"]
-            if not self.idle and (kind in ("act", "lobby", "off") or kind == "start" and "log" not in msg):
+            if not self.idle and (kind in ("act", "off") or kind == "start" and "log" not in msg):
                 return
             if kind == "act":
                 move, dice = msg["do"], net.read_dice(msg["dice"])
@@ -493,9 +499,6 @@ class Table(Playing):
             wire.take(msg)
             if kind == "start":
                 self.app.go_table(wire)
-                return
-            if kind == "lobby":
-                self.app.go_lobby()
                 return
             if kind == "redo":
                 self.asked = False

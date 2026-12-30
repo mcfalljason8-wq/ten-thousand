@@ -473,6 +473,19 @@ def test_leaving_and_going_back(world, place):
     assert not any(p.cpu for t in tables for p in t.game.players)
 
 
+def test_the_end_does_not_wait_for_a_slow_device(world, place):
+    a, b = connect(world, place)
+    begin([a, b])
+    throw_all([a, b])
+    until(lambda: all(x.scene.mode in ("ready", "choose") for x in (a, b)), a, b)
+    slow = b.scene
+    slow.mode, slow.timer, slow.after = "busy", 1000, lambda: None      # still showing something
+    b.line.stream.append({"t": "act", "n": 99, "do": "roll", "dice": [], "rolls": [1]})
+    a.scene.end_for_all()
+    until(lambda: all(isinstance(x.scene, Lobby) and x.scene.where == "room" for x in (a, b)), a, b)
+    assert len(b.line.players) == 2 and not b.line.stream
+
+
 def test_far_behind_skips_ahead(world, place):
     """A phone that slept for a while does not replay everything it missed, move by move."""
     apps = connect(world, place, ("Ann", "Bo", "Cy"))
