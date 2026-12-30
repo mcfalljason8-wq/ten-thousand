@@ -97,7 +97,7 @@ def _hard_plan(game):
     return worth, stop, keep
 
 
-SAFE = 300                              # what easy is happy with
+SAFE = 150                              # what easy is happy with
 
 
 def _easy_plan(game):
