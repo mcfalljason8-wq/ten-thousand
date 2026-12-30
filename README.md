@@ -13,6 +13,7 @@ can play each other.
 
 - **Computer players:** easy banks early, medium takes a chance now and then, and hard plays the odds and gambles when
   it pays.
+- **A show around every game:** the players are introduced before it, and the best three step onto a podium after it.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
