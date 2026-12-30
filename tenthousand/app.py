@@ -1025,7 +1025,7 @@ class Table(Playing):
             else:
                 hint = "Roll on, or bank it"
         elif player.cpu and self.mode in ("ready", "choose", "rolling"):
-            hint = "Computer is playing"
+            hint = f"{game.rules.level.title()} computer is playing"
         elif not self.human and self.mode in ("ready", "choose"):
             away = self.wire and not self.wire.players[self.seat][4]
             hint = f"{player.name} is away" if away else f"Waiting for {player.name}"
@@ -1494,15 +1494,20 @@ class Setup:
 
     def draw_rules(self, ui, cfg):
         rules = cfg.rules
-        ui.text("House rules", 680, 214, "display", 28)
-        ui.text("On" if rules.house else "Off", 1112, 214, "bold", 18, BRASS if rules.house else SOFT, "midright")
-        house = ui.toggle(1126, 214, rules.house)
+        ui.text("Computers", 680, 214, "display", 28)
+        for k, level in enumerate(ai.STYLES):
+            if ui.button((866 + 109 * k, 193, 101, 42), level.title(), primary=rules.level == level, size=18):
+                cfg.set_rule(level=level)
+        ui.text(ai.STYLES[rules.level], 680, 254, "ui", 17, (158, 196, 188))
+        ui.text("House rules", 680, 300, "display", 26)
+        ui.text("On" if rules.house else "Off", 1112, 300, "bold", 18, BRASS if rules.house else SOFT, "midright")
+        house = ui.toggle(1126, 300, rules.house)
         if house != rules.house:
             cfg.set_rule(house=house)
-        ui.line(680, 246, 1180, 246, (44, 112, 106), 2)
+        ui.line(680, 328, 1180, 328, (44, 112, 106), 2)
         alpha = 255 if rules.house else 95
         for k, (name, label, detail) in enumerate(self.ROWS):
-            y = 280 + k * 54
+            y = 354 + k * 44
             on = getattr(rules, name)
             ui.text(label, 680, y, "bold", 19, CREAM, alpha=alpha)
             if name != "opening":

@@ -11,6 +11,8 @@ choose **More info > Run anyway**.
 for a 64-bit phone with Android 10 or newer. Open it on the phone and allow the install when Android asks. Phones and PCs
 can play each other.
 
+- **Computer players:** easy banks early, medium takes a chance now and then, and hard plays the odds and gambles when
+  it pays.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
@@ -97,7 +99,7 @@ turned away, and connection times.
 | `tenthousand/server.py`, `match.py` | The server, and a game as the server sees it |
 | `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |
 | `tenthousand/update.py` | Updating from GitHub releases |
-| `tenthousand/ai.py` | Computer player |
+| `tenthousand/ai.py` | Computer players of 10,000 (easy, medium, hard) |
 | `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py`, `home.py` | Screens; the home screen with every game on it |

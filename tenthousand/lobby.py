@@ -3,7 +3,7 @@ import time
 
 import pygame
 
-from . import dice3d, net
+from . import ai, dice3d, net
 from .rummy_table import RummyOptions, about, draw_help, rules_of
 from .ui import BRASS, CREAM, FADED, INK, PAPER_LINE, SOFT
 
@@ -238,11 +238,20 @@ class Lobby(RummyOptions):
                 size -= 1
             ui.text(ui.fit(self.message, "bold", size, room), right, 746, "bold", size, BRASS, "midright")
 
+    def draw_levels(self, x, y, w, h, gap, size):
+        """How well the computers play, in 10,000."""
+        cfg = self.app.settings
+        for k, level in enumerate(ai.STYLES):
+            if self.ui.button((x + (w + gap) * k, y, w, h), level.title(), primary=cfg.rules.level == level, size=size):
+                cfg.set_rule(level=level)
+
     @property
     def about(self):
         """The rules of the game in this room, in a few words."""
         wire = self.wire
-        return about(wire.rules) if wire.game == "rummy" else "with house rules" if wire.rules.house else "with the usual rules"
+        if wire.game == "rummy":
+            return about(wire.rules)
+        return ("with house rules" if wire.rules.house else "with the usual rules") + f", {wire.rules.level} computers"
 
     def draw_new(self):
         ui, cfg = self.ui, self.app.settings
@@ -261,6 +270,10 @@ class Lobby(RummyOptions):
             ui.line(680, 246, 1180, 246, RULE, 2)
             ui.text("On, as you set them under 10,000." if cfg.rules.house else "Off. You can turn them on under 10,000, on the home screen.",
                     680, 280, "ui", 18, PALE)
+            ui.text("Computer players", 680, 350, "display", 26)
+            ui.line(680, 376, 1180, 376, RULE, 2)
+            self.draw_levels(680, 394, 158, 46, 11, 18)
+            ui.text(ai.STYLES[cfg.rules.level], 680, 466, "ui", 17, PALE)
         if ui.button((982, 716, 240, 60), "Invite and open" if self.guest else "Open game", self.wire.on and self.typed is None, True, 21):
             self.new_game()
         elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):

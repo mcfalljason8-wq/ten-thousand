@@ -534,3 +534,12 @@ def test_settings_and_starting_it(tmp_path):
 def test_server_needs_no_screen():
     code = "import sys; sys.modules['pygame'] = None; import tenthousand.server"
     assert subprocess.run([sys.executable, "-c", code], cwd=S.Path(S.__file__).parent.parent).returncode == 0
+
+
+def test_the_level_of_the_computers():
+    for sent, level in (({"level": "hard"}, "hard"), ({"level": "easy", "house": True}, "easy"), ({}, "medium"),
+                        ({"level": "HARD"}, "medium"), ({"level": ["hard"]}, "medium"), ({"level": True}, "medium")):
+        rules = S.read_rules(sent)
+        assert rules.level == level and rules.house == sent.get("house", False)
+        assert S.asdict(rules)["level"] == level
+        assert Match(["Ann", "Computer"], rules).game.rules.level == level

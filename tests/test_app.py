@@ -36,14 +36,16 @@ def test_setup_edits_and_remembers(app):
     step(app, keys=[pygame.K_b], typed="Bob")
     assert isinstance(app.scene, A.Setup), "typing a b must not start the game"
     step(app, click=(180, 396))         # add player
-    step(app, click=(1150, 214))        # house rules on
-    step(app, click=(1150, 280))        # full house off
-    step(app, click=(1085, 604))        # opening score up
+    step(app, click=(1150, 300))        # house rules on
+    step(app, click=(1150, 354))        # full house off
+    step(app, click=(1085, 618))        # opening score up
+    step(app, click=(1130, 214))        # hard computers
     step(app, keys=[pygame.K_RETURN])
     assert isinstance(app.scene, A.Table)
     again = A.Settings()
     assert again.players == [A.seat("Bob"), A.seat("Computer", True), A.seat("Player 3")]
     assert again.rules == Rules(house=True, full_house=False, opening_score=550)
+    assert again.rules.level == "hard"
 
 
 @pytest.mark.parametrize("house,seats", [(False, 2), (True, 6)])

@@ -1,10 +1,11 @@
 """Scoring rules for 10,000. No graphics in here."""
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import product
 
 WINNING_SCORE = 10_000
+LEVELS = ("easy", "medium", "hard")
 FACE_NAMES = ("", "1s", "2s", "3s", "4s", "5s", "6s")
 KIND_NAMES = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six"}
 
@@ -20,6 +21,8 @@ class Rules:
     chase_straight: bool = True    # one die off a straight: may re-roll it, miss = bust
     opening: bool = True           # minimum first score to get on the board
     opening_score: int = 500
+    # How the computers play. Makes no difference to what dice are worth, so not to what is cached either.
+    level: str = field(default="medium", compare=False)
 
     def on(self, name):
         return self.house and getattr(self, name)

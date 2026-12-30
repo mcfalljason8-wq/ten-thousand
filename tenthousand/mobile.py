@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pygame
 
-from . import VERSION, dice3d, update
+from . import VERSION, ai, dice3d, update
 from . import app as A
 from . import rummy as R
 from . import home, rummy_ai, rummy_table
@@ -364,7 +364,7 @@ class Upright:
             else:
                 hint = "Roll on, or bank it"
         elif player.cpu:
-            hint = "Computer is playing"
+            hint = f"{game.rules.level.title()} computer is playing"
         elif not self.human:
             away = self.wire and not self.wire.players[self.seat][4]
             hint = f"{player.name} is away" if away else f"Waiting for {player.name}"
@@ -601,7 +601,7 @@ class Setup(A.Setup):
             ui.paper((20, 276, 680, bottom - 276))
         else:
             ui.tray((20, 276, 680, bottom - 276))
-        for k, (tab, label) in enumerate((("players", "Players"), ("rules", "House rules"))):
+        for k, (tab, label) in enumerate((("players", "Players"), ("rules", "Computers & rules"))):
             if ui.button((20 + 344 * k, 186, 336, 76), label, primary=self.tab == tab, size=30) and tab != self.tab:
                 self.tab = tab
                 return
@@ -649,15 +649,21 @@ class Setup(A.Setup):
 
     def draw_rules(self, ui, cfg):
         rules = cfg.rules
-        ui.text("Use house rules", 52, 336, "display", 40)
-        house = ui.toggle(568, 336, rules.house)
+        ui.text("Computers", 52, 332, "display", 40)
+        for k, level in enumerate(ai.STYLES):
+            if ui.button((260 + 138 * k, 296, 130, 72), level.title(), primary=rules.level == level, size=27):
+                cfg.set_rule(level=level)
+        ui.text(ai.STYLES[rules.level], 52, 394, "ui", 25, PALE)
+        ui.line(52, 422, 668, 422, (44, 112, 106), 3)
+        ui.text("Use house rules", 52, 462, "display", 40)
+        house = ui.toggle(568, 462, rules.house)
         if house != rules.house:
             cfg.set_rule(house=house)
-        ui.line(52, 380, 668, 380, (44, 112, 106), 3)
+        ui.line(52, 500, 668, 500, (44, 112, 106), 3)
         alpha = 255 if rules.house else 95
-        pitch = min(96, (ui.H - 246 - 396) / 7)
+        pitch = min(96, (ui.H - 246 - 512) / 7)
         for k, (name, label, detail) in enumerate(self.ROWS):
-            y, on = 388 + pitch * (k + .5), getattr(rules, name)
+            y, on = 504 + pitch * (k + .5), getattr(rules, name)
             ui.text(label, 52, y - 16, "bold", 28, CREAM, alpha=alpha)
             ui.text(detail, 52, y + 18, "ui", 24, PALE, alpha=alpha)
             if name == "opening":
@@ -1233,10 +1239,14 @@ class OnlineLobby(RummyOptions, Lobby):
         if cfg.game == "rummy":
             self.draw_options(494)
         else:
-            ui.tray((20, 494, 680, 190))
+            ui.tray((20, 494, 680, 408))
             ui.text("House rules", 50, 552, "display", 40)
             ui.text("On, as you set them under 10,000." if cfg.rules.house else "Off. You can turn them on under 10,000.",
                     50, 612, "ui", 28, PALE)
+            ui.line(50, 660, 670, 660, (44, 112, 106), 3)
+            ui.text("Computer players", 50, 706, "display", 40)
+            self.draw_levels(44, 746, 204, 72, 10, 29)
+            ui.text(ai.STYLES[cfg.rules.level], 50, 852, "ui", 25, PALE)
         if ui.button((20, ui.H - 122, 300, 96), "Back", key=BACK, size=32):
             self.view, self.guest = "", None
         elif ui.button((336, ui.H - 122, 364, 96), "Invite and open" if self.guest else "Open game", self.wire.on, True, 36):

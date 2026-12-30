@@ -15,7 +15,7 @@ import time
 from collections import deque
 from dataclasses import asdict, fields
 
-from .rules import Rules
+from .rules import LEVELS, Rules
 from .rummy_match import read_rules as read_rummy
 
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
@@ -60,7 +60,9 @@ def read_picture(data):
 def read_rules(data):
     values = {}
     for f in fields(Rules):
-        if f.name in data:
+        if f.name == "level":           # older versions do not send one
+            values["level"] = data["level"] if data.get("level") in list(LEVELS) else "medium"
+        elif f.name in data:
             v = data[f.name]
             values[f.name] = (max(50, min(2000, int(v))) if f.name == "opening_score" else bool(v))
     return Rules(**values)

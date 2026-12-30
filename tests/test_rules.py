@@ -1,10 +1,11 @@
 import random
+from dataclasses import replace
 
 import pytest
 
 from tenthousand import ai
 from tenthousand.game import BUST, CHOOSE, OVER, READY, Game, Player
-from tenthousand.rules import Rules, best, score
+from tenthousand.rules import LEVELS, Rules, best, score
 
 STD = Rules()
 HOUSE = Rules(house=True)
@@ -170,8 +171,30 @@ def test_computer_chases_only_when_it_pays():
     assert not ai.wants_straight(g)     # 500 for the small straight is better
 
 
+def test_a_higher_level_dares_more():
+    def banks(level, dice, points):
+        g = game(dice, replace(STD, level=level))
+        g.player.total, g.turn_points = 3000, points
+        g.roll()
+        return ai.decide(g)[1]
+    spots = [(dice, points) for dice in ("122346", "152346", "112346", "222346", "552346")
+             for points in range(0, 1000, 50)]
+    stops = [sum(banks(level, *spot) for spot in spots) for level in LEVELS]
+    assert stops[0] > stops[1] > stops[2] > 0
+
+
+def test_hard_goes_for_the_win_in_the_final_round():
+    g = game("122346", replace(STD, level="hard"))
+    g.players[1].total, g.final_by = 10_400, 1
+    g.player.total = 9000
+    g.roll()
+    assert not ai.decide(g)[1]          # 100 points would only lose politely
+
+
+@pytest.mark.parametrize("level", LEVELS)
 @pytest.mark.parametrize("rules", [STD, HOUSE])
-def test_computer_players_finish_games(rules):
+def test_computer_players_finish_games(rules, level):
+    rules = replace(rules, level=level)
     for seed in range(40):
         g = Game([Player("A", True), Player("B", True), Player("C", True)], rules,
                  random.Random(seed))

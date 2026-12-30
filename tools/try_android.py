@@ -262,7 +262,7 @@ def main():
     shot("setup")
     type_in("Player 1", "Zoe", "typing")
     wait(lambda seen: "Zoe" in seen, "the new name")
-    tap("House rules")
+    tap("Computers & rules")
     shot("rules")
     tap("Players")
     tap("Start game")

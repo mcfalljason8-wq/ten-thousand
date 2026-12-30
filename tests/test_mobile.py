@@ -286,7 +286,9 @@ def test_setup_by_touch(touch):
     assert phone.settings.players[0][0] == "Bob the very"
     touch.tap("Add player")
     assert len(phone.settings.players) == 3
-    touch.tap("House rules")
+    touch.tap("Computers & rules")
+    touch.tap("Hard")
+    assert phone.settings.rules.level == "hard"
     touch.go()
     x, y = touch.labels()["Use house rules"]
     x = phone.ui.pt(618, 0)[0]
