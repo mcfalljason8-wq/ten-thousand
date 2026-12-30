@@ -47,6 +47,7 @@ class Place:
 @pytest.fixture
 def place(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "PACE", dict.fromkeys(S.PACE, .02))
+    monkeypatch.setattr(S, "TALK", (100_000, 15))       # whole games in seconds: nobody really plays that fast
     made = Place(accounts=tmp_path / "accounts.json")
     yield made
     made.close()
