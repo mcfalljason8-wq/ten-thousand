@@ -119,6 +119,11 @@ def poker():
     save("knock", mix(.32, [(0, rap), (.13, rap * .85)]), .55)
 
 
+def hello():
+    """Someone is at the door."""
+    save("hello", mix(1.9, [(0, bell(988, 1.2, 3.2)), (.34, bell(784, 1.5, 2.6)), (.68, bell(1175, 1.2, 3.4) * .5)]), 0.75)
+
+
 def sounds():
     for i in range(6):
         save(f"clack{i}", clack(rng.uniform(0.82, 1.2), rng.uniform(.5, .9)))
@@ -137,6 +142,7 @@ def sounds():
     save("final", mix(2.2, [(0, bell(392, 2.0, 2.2)), (.38, bell(392, 1.8, 2.2))]), 0.6)
     show()
     poker()
+    hello()
     win = [(0, 523), (.15, 659), (.3, 784), (.45, 1046), (.75, 784), (.9, 1046), (.9, 1318), (.9, 1568)]
     save("win", mix(2.6, [(at, bell(f, 1.7, 3)) for at, f in win]), 0.6)
 
@@ -193,6 +199,6 @@ if __name__ == "__main__":
     pygame.init()
     pygame.display.set_mode((64, 64))
     OUT.mkdir(exist_ok=True)
-    steps = {"sounds": sounds, "textures": textures, "icon": icon, "poker": poker}
+    steps = {"sounds": sounds, "textures": textures, "icon": icon, "poker": poker, "hello": hello}
     for step in sys.argv[1:] or steps:      # e.g. "make_assets.py icon" for just one
         steps[step]()

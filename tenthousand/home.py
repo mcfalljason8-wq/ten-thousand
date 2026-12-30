@@ -48,6 +48,9 @@ class Home:
             return "Play with others, on PCs and phones."
         if not line.on:
             return "No connection right now. Still trying…" if line.trouble or line.been_on else "Connecting…"
+        if line.hall_unread:
+            name, text = line.hall_chat[-1]
+            return f"{line.hall_unread} new in the lobby. {name}: {text}"
         names = [p["name"] for p in line.people]
         return "Online now: " + ", ".join(names) if names else "Nobody else is online right now."
 
@@ -86,7 +89,7 @@ class Home:
                 return
         ui.text("Play online", 92, 636, "handb", 26, INK)
         ui.text(ui.fit(self.status, "ui", 18, 780), 92, 670, "ui", 18, FADED)
-        if ui.button((962, 624, 226, 56), "Play online", True, True, 21, (pygame.K_o,)):
+        if ui.button((962, 624, 226, 56), f"Play online ({app.line.hall_unread})" if app.line and app.line.hall_unread else "Play online", True, True, 21, (pygame.K_o,)):
             cfg.save()
             app.go_lobby()
             return

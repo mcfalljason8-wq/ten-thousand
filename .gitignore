@@ -17,3 +17,5 @@ pc-data/
 # Server
 server.json
 server.log*
+accounts.json
+purses.json

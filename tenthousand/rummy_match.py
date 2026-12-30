@@ -217,18 +217,19 @@ class Seen(R.Rummy):
         if len(hands) != n:
             raise ValueError("bad hands")
         hands = [number(h, 53) if type(h) is int else card_list(h) for h in hands]
-        if type(hands[self.me]) is int:
+        mine = [] if self.me is None else hands[self.me]       # me None: we only watch
+        if type(mine) is int:
             raise ValueError("no hand")
         if fresh:
             self.deck = [self.token() for _ in range(count)]
             self.hands = [[self.token() for _ in range(h)] if type(h) is int else h for h in hands]
         else:
-            before = {*self.path, *self.hands[self.me], *(c for run in self.runs for c in run.cards)}
+            before = {*self.path, *(self.hands[self.me] if self.me is not None else ()), *(c for run in self.runs for c in run.cards)}
             drawn = [self.deck.pop() for _ in range(len(self.deck) - count)]
-            now = {*path, *hands[self.me], *(c for run in runs for c in run.cards)}
+            now = {*path, *mine, *(c for run in runs for c in run.cards)}
             theirs = self.hands[who] if who is not None and who != self.me else []
             for card in sorted(now - before):               # turned up: from the deck, or from the hand of who played it
-                source = drawn if card in hands[self.me] else theirs
+                source = drawn if card in mine else theirs
                 if source:
                     was[card] = source.pop()
             gone = [c for c in self.path if c not in now]   # picked up by someone else
@@ -240,14 +241,14 @@ class Seen(R.Rummy):
                     was.update({c: old.pop() for c in h if c not in self.hands[k] and old})
                     self.hands[k] = h
                 else:
-                    mine = self.hands[k]
-                    while len(mine) < h:
+                    held = self.hands[k]
+                    while len(held) < h:
                         if gone:
-                            mine.append(self.token())
-                            was[mine[-1]] = gone.pop()
+                            held.append(self.token())
+                            was[held[-1]] = gone.pop()
                         else:
-                            mine.append(drawn.pop() if drawn else self.token())
-                    del mine[h:]
+                            held.append(drawn.pop() if drawn else self.token())
+                    del held[h:]
             while len(self.deck) < count:
                 self.deck.append(self.token())
         self.path, self.runs = path, runs

@@ -632,7 +632,7 @@ def test_coming_in_at_any_moment(world, house):
     seats = [["A", False, *A.seat("")[2:], True], ["B", False, *A.seat("")[2:], True], ["C", True, *A.seat("")[2:], True]]
 
     class Wire:
-        players, you, owner, game_no, log, on, room, unread, ended = seats, 0, 0, 1, [], True, 1, 0, None
+        players, you, owner, game_no, log, on, room, unread, ended, watching = seats, 0, 0, 1, [], True, 1, 0, None, False
         owns = runs = staticmethod(lambda *_: True)
         close = staticmethod(lambda: None)
         wearing, thrown, can = ["", "", ""], [], {"throw"}

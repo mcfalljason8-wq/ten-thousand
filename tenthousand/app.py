@@ -22,7 +22,8 @@ from .records import KINDS, LEVELS as RANKS, PAGES, Records, beats, shown
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .holdem import CHIPS, RISES
-from .holdem_table import HoldemSetup
+from .holdem_match import BUYS, STAKES
+from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .show import Entry, Podium, Versus, ranked
 from .skins import Skins
@@ -71,12 +72,14 @@ class Settings:
         self.busts = "points"
         self.server = self.code = self.user = ""        # for playing online
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
-        self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy"}
+        self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy",
+                       "tier": "casual", "buy": 500, "small": 5, "big": 10, "stake": 0, "limit": False}
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
         self.large = {}                 # those we also have large: {skin: digest}
         self.wear, self.hold = [], []   # those we may use on our dice, and on the back of our cards
         self.skin = self.back = ""      # and the ones we do use
+        self.face = ""                  # the one next to our name, or "" for the one on our dice
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -97,11 +100,14 @@ class Settings:
                 self.rummy["level"] = data["rummy"]["level"]
             self.rummy["sudden"] = data.get("rummy", {}).get("sudden") is True
             poker = data.get("holdem", {})
-            for name, choices in (("chips", CHIPS), ("rise", RISES), ("computers", range(1, 6)), ("level", list(LEVELS)), ("ante", (False, True))):
+            for name, choices in (("chips", CHIPS), ("rise", RISES), ("computers", range(1, 6)), ("level", list(LEVELS)), ("ante", (False, True)),
+                                  ("tier", ("casual", "pro")), ("buy", BUYS), ("small", STAKES[1:]), ("big", STAKES[2:]),
+                                  ("stake", STAKES), ("limit", (False, True))):
                 if poker.get(name) in choices:
                     self.holdem[name] = type(self.holdem[name])(poker[name])
             online = data.get("online", {})
-            self.game = "rummy" if online.get("game") == "rummy" else "dice"
+            fit_stakes(self.holdem)
+            self.game = online["game"] if online.get("game") in list(net.GAMES) else "dice"
             self.server, self.code, self.user, self.token = (
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
             pictures = data.get("skins", {})
@@ -111,6 +117,7 @@ class Settings:
             self.hold = [s for s in pictures.get("hold", []) if s in self.skins]
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
             self.back = pictures["back"] if pictures.get("back") in self.hold else ""
+            self.face = pictures["face"] if pictures.get("face") in self.wear else ""
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -121,7 +128,7 @@ class Settings:
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem,
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
-                           "hold": self.hold, "back": self.back},
+                           "hold": self.hold, "back": self.back, "face": self.face},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -155,10 +162,19 @@ class Settings:
     def back_name(self):
         return self.skins[self.back][0] if self.back else "classic"
 
+    def next_face(self):
+        """Another picture next to our name: one of those for our dice, or whatever is on them."""
+        choices = ["", *self.wear]
+        self.face = choices[(choices.index(self.face) + 1) % len(choices)]
+
+    @property
+    def face_name(self):
+        return self.skins[self.face][0] if self.face else "as my dice"
+
     @property
     def look(self):
-        """What others see of us: the colors of our dice, the picture on them and on our cards."""
-        return *self.me[2:], self.skin, self.back
+        """What others see of us: the colors of our dice, the picture on them, on our cards and next to our name."""
+        return *self.me[2:], self.skin, self.back, self.face
 
     def set_rule(self, **change):
         self.rules = Rules(**{**asdict(self.rules), **change})
@@ -373,7 +389,7 @@ class Table(Playing):
 
     def record(self, kind, value, player, detail=""):
         """Offer a result to the record book. Only people set records."""
-        if player.cpu:
+        if player.cpu or self.wire and self.wire.watching:
             return
         if self.game.rules.house:
             detail += ", house rules" if detail else "house rules"
@@ -512,7 +528,7 @@ class Table(Playing):
                 return
             if kind == "redo":
                 self.asked = False
-            elif kind != "owner":
+            elif kind not in ("owner", "watchers"):
                 self.someone_moved(kind, msg)
 
     def someone_moved(self, kind, msg):
@@ -1168,11 +1184,11 @@ class Table(Playing):
 
     def pad_buttons(self):
         ui = self.ui
-        names = ["scoring", "chat", "menu"] if self.wire else ["scoring", "menu"]
+        names = ["scoring", "chat", "menu"] if self.app.talks else ["scoring", "menu"]
         w = (372 - 12 * len(names)) / len(names)
         for k, name in enumerate(names):
-            new = name == "chat" and self.wire.unread
-            if ui.button((890 + (w + 12) * k, 718, w, 44), f"Chat ({new})" if new else name.title(),
+            new = name == "chat" and self.app.line.news
+            if ui.button((890 + (w + 12) * k, 718, w, 44), self.app.chat_label if name == "chat" else name.title(),
                          primary=bool(new), size=17):
                 self.app.overlay, self.kick = name, None
 
@@ -1604,9 +1620,12 @@ class App:
     def go_setup(self):
         self.overlay, self.scene = None, Setup(self)
 
+    TABLES = {"rummy": RummyTable, "holdem": HoldemTable}       # those that come from the server as a view of the cards
+    PLAYS = tuple(net.GAMES)            # what this device can play online
+
     def go_table(self, wire=None):
         self.overlay = None
-        self.scene = RummyTable.online(self, wire) if wire and wire.game == "rummy" else Table(self, wire)
+        self.scene = (self.TABLES[wire.game].online(self, wire) if wire and wire.game in self.TABLES else Table(self, wire))
         self.introduce()
 
     # -- the show before a game (show.py) --
@@ -1662,7 +1681,27 @@ class App:
     def online_label(self):
         """Says how many others are there."""
         n = len(self.line.people) if self.line and self.line.on else 0
+        if n and self.line.hall_unread:
+            return f"Chat: {self.line.hall_unread} new"
         return f"Play online ({n})" if n else "Play online"
+
+    # -- talking, from every screen --
+    in_hall = False                     # the chat on screen is that of the lobby
+
+    @property
+    def talks(self):
+        """Whether there is anyone to talk to: in the room, or in the lobby while playing alone."""
+        return bool(self.scene.wire or self.line and self.line.on)
+
+    @property
+    def chat_label(self):
+        new = self.line.news if self.line else 0
+        return f"Chat ({new})" if new else "Chat"
+
+    @property
+    def halls(self):
+        """Whether we can talk to the lobby from here."""
+        return not self.scene.wire or "hall" in self.scene.wire.can
 
     def go_online(self, password="", code=None):
         """With a password to sign in, with the code as well to make an account, and
@@ -1670,8 +1709,8 @@ class App:
         self.hang_up()
         cfg = self.settings
         if password or cfg.token:
-            body, pips, skin, back = cfg.look
-            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, skin, back)
+            body, pips, skin, back, face = cfg.look
+            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, skin, back, face, self.PLAYS)
 
     def hang_up(self):
         if self.line:
@@ -1704,6 +1743,53 @@ class App:
             self.remember()
             if self.line.ended:
                 self.hang_up()
+        if self.line:
+            self.hear_news(self.line)
+
+    # -- what happens elsewhere --
+    notice = None                       # [text, seconds left] at the top of any screen
+    noted = None                        # the last note of the server we have seen
+
+    def hear_news(self, line):
+        """Someone came online, or said something in the lobby: worth knowing on every screen."""
+        while line.arrived:
+            name = line.arrived.popleft()
+            self.notice = [f"{name} is online", 6.0]
+            self.sounds.play("hello")
+            self.nudge()
+        reading = isinstance(self.scene, Lobby) and self.scene.where == "hall" or self.overlay == "chat" and self.in_hall
+        while line.hall_heard:
+            name, text = line.hall_heard.popleft()
+            if not reading:
+                self.notice = [f"{name} in the lobby: {text}", 6.0]
+                self.sounds.play("pick")
+                self.nudge()
+        if line._note is not self.noted:
+            self.noted = line._note
+            if line.note and not isinstance(self.scene, Lobby):     # that one shows it by itself
+                self.notice = [line.note, 6.0]
+
+    def draw_notice(self, dt):
+        if not self.notice:
+            return
+        text, left = self.notice
+        self.notice[1] = left - dt
+        if left <= dt:
+            self.notice = None
+        self.show_notice(text, int(255 * min(1, left / .4)))
+
+    def show_notice(self, text, alpha):
+        ui = self.ui
+        text = ui.fit(text, "bold", 19, 360 if self.big_show else 900)
+        w = ui.width(text, "bold", 19) + 52
+        y = 730 if self.big_show else 8         # not over a title
+        ui.box((W / 2 - w / 2, y, w, 42), PAPER, 21, (150, 48, 40), 2, alpha)
+        ui.text(text, W / 2, y + 20, "bold", 19, INK, "center", alpha)
+
+    @property
+    def big_show(self):
+        """The players are being introduced, or someone has won."""
+        return bool(self.intro or getattr(self.scene, "stage", None) or getattr(self.scene, "podium", None))
 
     def remember(self):
         """Stay signed in from now on."""
@@ -1716,7 +1802,7 @@ class App:
         """Show an invitation, except in the middle of a game with others."""
         line, scene = self.line, self.scene
         if (line and line.on and line.invites and not self.overlay
-                and not (isinstance(scene, Playing) and scene.wire and scene.mode != "over")):
+                and not (isinstance(scene, Playing) and scene.wire and scene.mode != "over" and not scene.wire.watching)):
             self.overlay, self.shown = "invite", time.monotonic()
             self.sounds.play("final")
             self.nudge()
@@ -1740,7 +1826,7 @@ class App:
         elif scene.wire and scene.wire.room is not None:
             lines.append("Joining takes you out of the game you are in.")
         # Not at once: it may have appeared under a finger or the mouse.
-        what = " Rummy" if asked["game"] == "rummy" else ""
+        what = f" {net.GAMES.get(asked['game'], '')}" if asked["game"] != "dice" else ""
         return f"{asked['by']} invites you to play{what}", lines, line.on and time.monotonic() - self.shown > .6
 
     def answer_invite(self, yes):
@@ -1844,6 +1930,9 @@ class App:
         if self.overlay == "invite":
             self.draw_invite()
             return
+        if self.overlay == "months":
+            self.scene.draw_months()
+            return
         if self.overlay == "scoring" and getattr(self.scene, "draw_help", None):
             self.scene.draw_help()
             return
@@ -1871,7 +1960,7 @@ class App:
             items = [item for item in items if item[1] != "busts"]
         if wire and wire.runs:
             items.append(("End game for everyone", "end"))
-        items += [("Leave game" if wire else "End game, change setup", "leave"), ("Quit", "quit")]
+        items += [("Stop watching" if wire and wire.watching else "Leave game" if wire else "End game, change setup", "leave"), ("Quit", "quit")]
         h = 128 + 64 * len(items)
         y, chosen = (H - h) / 2, None
         ui.box((470, y, 340, h), PAPER, 10)
@@ -1903,41 +1992,71 @@ class App:
             self.running = False
 
     def draw_chat(self):
-        """Who is here and what they say, over the score pad."""
+        """Who is here and what they say, over the score pad: in this game, or in the lobby."""
         ui, scene, wire = self.ui, self.scene, self.scene.wire
+        line = wire or self.line
         x, y, w, h = PAD
-        wire.unread = 0
+        if not line:
+            self.overlay = None
+            return
         ui.box((x, y, w, h + 60), PAPER, 10)
-        ui.text("In this room", x + 24, y + 38, "handb", 24, INK)
-        top = y + 78
-        for i, (name, cpu, body, pips, here) in enumerate(wire.players):
-            cy = top + 38 * i
-            img = dice3d.still(dice3d.FACE_UP[5], ui.px(20), body=body, pips=pips)
-            ui.screen.blit(img, img.get_rect(center=ui.pt(x + 38, cy)))
-            ui.text(name, x + 62, cy - 2, "handb", 18, INK)
-            sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
-            what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"
-            ui.text(what, x + w - 24, cy, "ui", 16, FADED, "midright")
-            if may and ui.button((x + w - (104 if sure else 62), cy - 17, 84 if sure else 42, 34),
-                                 "Remove?" if sure else "×", size=16 if sure else 20, ink=True):
-                if sure:
-                    wire.say(t="kick", seat=i)
-                scene.kick = None if sure else i
-        top += 38 * len(wire.players) - 10
+        if not wire:
+            self.in_hall = True
+        elif not self.halls:
+            self.in_hall = False
+        if wire and self.halls:
+            for k, (label, hall, new) in enumerate((("This game", False, line.unread), ("Lobby", True, line.hall_unread))):
+                on = self.in_hall == hall
+                if ui.button((x + 20 + 163 * k, y + 16, 157, 42), f"{label} ({new})" if new and not on else label, primary=on, ink=not on, size=17):
+                    self.in_hall = hall
+        else:
+            ui.text("In this room" if wire else "In the lobby", x + 24, y + 38, "handb", 24, INK)
+        line.read(self.in_hall)
+        top = y + 82
+        if self.in_hall:
+            names = [p["name"] for p in line.people]
+            text = "Online: " + ", ".join(names) if names else "Nobody else is online right now."
+            for k, row in enumerate(ui.wrap(text, "ui", 17, w - 48)[:3]):
+                ui.text(row, x + 24, top + 24 * k, "ui", 17, FADED)
+            top += 24 * min(3, len(ui.wrap(text, "ui", 17, w - 48))) - 2
+        else:
+            top = self.draw_players(top)
         ui.line(x + 24, top, x + w - 24, top, PAPER_LINE, 2)
-        bottom = y + h - 62
-        if wire.chat:
-            ui.chat(wire.chat, x + 24, bottom, w - 48, bottom - top - 8, 18, INK, FADED)
+        bottom, lines = y + h - 62, line.hall_chat if self.in_hall else line.chat
+        if lines:
+            ui.chat(lines, x + 24, bottom, w - 48, bottom - top - 8, 18, INK, FADED, line.looks)
         else:
             ui.text("Nobody has said anything yet.", x + 24, top + 30, "ui", 17, FADED)
         scene.draft = ui.typing(getattr(scene, "draft", ""), 200)
         ui.field((x + 20, bottom + 10, w - 120, 46), scene.draft, True, "Say something")
         if (ui.button((x + w - 92, bottom + 11, 72, 44), "Send", bool(scene.draft.strip()), True, 17)
                 or ui.take(ENTER_KEYS) and scene.draft.strip()):
-            wire.talk(scene.draft)
+            line.talk(scene.draft, self.in_hall)
             scene.draft = ""
         if ui.button((x + 20, bottom + 66, w - 40, 44), "Back to game", ink=True, size=17, key=(pygame.K_ESCAPE,)):
             self.overlay = None
+
+    def draw_players(self, top):
+        """Everyone in this game, and who is watching. Returns where that ends."""
+        ui, scene, wire = self.ui, self.scene, self.scene.wire
+        x, _, w, _ = PAD
+        for i, (name, cpu, body, pips, here) in enumerate(wire.players):
+            cy = top + 38 * i
+            ui.face(x + 38, cy, 30, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, wire.wearing[i])))
+            ui.text(name, x + 62, cy - 2, "handb", 18, INK)
+            sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
+            what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"
+            ui.text(what, x + w - (112 if sure else 70) if may else x + w - 24, cy, "ui", 16, FADED, "midright")
+            if may and ui.button((x + w - (104 if sure else 62), cy - 17, 84 if sure else 42, 34),
+                                 "Remove?" if sure else "×", size=16 if sure else 20, ink=True):
+                if sure:
+                    wire.say(t="kick", seat=i)
+                scene.kick = None if sure else i
+        top += 38 * len(wire.players)
+        if wire.watchers:
+            ui.text(ui.fit("Watching: " + ", ".join(wire.watchers), "ui", 16, w - 48), x + 24, top - 4, "ui", 16, FADED)
+            top += 24
+        return top - 10
 
     def draw_invite(self):
         ui, asked = self.ui, self.invite_text()
@@ -2079,6 +2198,7 @@ class App:
         ui, scene = self.ui, self.scene
         if self.intro:
             self.draw_intro(dt)
+            self.draw_notice(dt)
             return
         result = isinstance(scene, Playing) and scene.mode in ("over", "sudden")
         saved = ui.mouse, ui.click, ui.keys
@@ -2110,6 +2230,7 @@ class App:
             self.scene.focus = None
             self.overlay = "update"
         self.offer_invite()
+        self.draw_notice(dt)
 
     def run(self):
         clock = pygame.time.Clock()

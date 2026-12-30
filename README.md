@@ -1,6 +1,6 @@
 # 10,000
 
-The dice game, and the card game Rummy, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
+The dice game, and the card games Rummy and Texas Hold 'Em, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
 
 **[Download TenThousand.exe](https://github.com/mcfalljason8-wq/ten-thousand/releases/latest/download/TenThousand.exe)**
 and double-click it. There is nothing to install. Put it in a folder of your own, such as Documents, so it can update
@@ -17,6 +17,11 @@ can play each other.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
+- **Texas Hold 'Em:** on the PC. Casual, where the last one with chips wins, or pro, online: buy in from a purse that lasts
+  for a month, with your own blinds, ante and pot limit, and leave with your chips at any time. Everyone gets chips every
+  day, and more for the first casual win of the day against easy, medium and hard computers. On the 1st the champion of
+  the month is announced and everyone starts again. The server keeps this in `purses.json`.
+- **Looking on:** on the PC, **Watch** in the lobby shows any game that is under way, without anybody's cards.
 - **Shaking the dice:** on a phone, shake it. On a PC, hold the mouse button on the felt, shake, and let go. The buttons
   still work as well.
 - **Keys in 10,000:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.
@@ -48,7 +53,7 @@ here**, and make an account: a name, a password, the server's address and the fa
 that. The game then stays signed in on that device and does not keep the password.
 
 The lobby is always open. It shows who is online, which games there are, and a chat. **Invite** asks someone to play and
-starts a game for the two of you; **New game** starts one that anybody can join. Either can be 10,000 or Rummy. You are online whenever the game is
+starts a game for the two of you; **New game** starts one that anybody can join. Either can be 10,000, Rummy or, on the PC, Texas Hold 'Em. You are online whenever the game is
 running, so an invitation also reaches you on the home screen or while you play alone, but not when the game is closed or
 a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice and
 deals the cards.
@@ -74,6 +79,7 @@ while it is running:
     .\TenThousandServer.exe people             who has an account
     .\TenThousandServer.exe reset "Name"       a new password for someone who forgot theirs
     .\TenThousandServer.exe remove "Name"      take an account away
+    .\TenThousandServer.exe chips 1000         how many chips everyone gets a day for the pro poker tables
 
 The server can also hand out pictures for dice and for the back of cards, to everybody or to some. Put them in a folder `skins` beside
 the server, with a file `skins.json` that says who may use which. A picture is a PNG, 32 to 512 pixels

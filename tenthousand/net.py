@@ -15,14 +15,16 @@ import time
 from collections import deque
 from dataclasses import asdict, fields
 
+from .holdem_match import read_rules as read_holdem
 from .rules import LEVELS, Rules
 from .rummy_match import read_rules as read_rummy
 
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
-GAMES = {"dice": "10,000", "rummy": "Rummy"}      # what this version plays; older ones only know dice
+GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em"}      # older versions only know the first ones
 CAN = ["throw", "show"]     # what this version does beyond that: everyone throws their own die in the roll-off,
                             # and the players are introduced before a game
+AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
 LARGE = 700_000         # and for the large one of it, which is shown before and after a game
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
@@ -105,6 +107,11 @@ def read_rules(data):
     return Rules(**values)
 
 
+def read_any(game, data):
+    """The rules of whatever game."""
+    return {"rummy": read_rummy, "holdem": read_holdem}.get(game, read_rules)(data)
+
+
 def read_dice(value, top=5, low=0):
     if not isinstance(value, list) or len(value) > 6:
         raise ValueError("bad dice")
@@ -157,8 +164,8 @@ class Online:
     CHAT = 50
     INVITED, NOTED = 120, 12                    # seconds an invitation and a note are shown
 
-    def __init__(self, server, user, body, pips, token="", password="", code=None, skin="", back=""):
-        self.look_of = body, pips, skin, back
+    def __init__(self, server, user, body, pips, token="", password="", code=None, skin="", back="", face="", plays=tuple(GAMES)):
+        self.look_of, self.plays = (body, pips, skin, back, face), plays
         self.name, self.token = user, token
         self.hello = {**self.about_us, "user": user}
         self.hello.update({"token": token} if token else {"password": password})
@@ -175,6 +182,12 @@ class Online:
         self.pictures = deque()                 # (skin, picture, whether it is the large one) that have arrived
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
+        self.looks = {}                         # name -> (body, pips, picture): what stands next to it
+        self.purse = None                       # our chips for the pro tables, as the server tells it (purses.py)
+        self.arrived = deque(maxlen=5)          # who has just come online
+        self.met = None                         # name -> when they were last seen online; None before we know anyone
+        self.hall_unread, self.hall_heard = 0, deque(maxlen=5)
+        self.watching = False                   # we only look on in this room
         self.asked = {}                         # who we invited -> when
         self.invites = []                       # {"room", "by", "names", "at"}
         self.changed = None                     # whether a new password was taken
@@ -193,8 +206,9 @@ class Online:
 
     @property
     def about_us(self):
-        body, pips, skin, back = self.look_of
-        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "back": back, "games": list(GAMES), "can": CAN}
+        body, pips, skin, back, face = self.look_of
+        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "back": back, "face": face,
+                "games": list(self.plays), "can": CAN}
 
     def forget_room(self):
         self.room, self.players, self.rules = None, [], Rules()
@@ -202,6 +216,7 @@ class Online:
         self.thrown = []                        # [seat, die] in the roll-off
         self.game, self.view, self.step = "dice", None, 0     # view: the cards, in Rummy
         self.you = self.owner = -1
+        self.watching, self.watchers = False, []
         self.game_no, self.log = 0, []
         for kept in (self.stream, self.sels, self.chat, self.heard):
             kept.clear()
@@ -283,6 +298,7 @@ class Online:
                 self._hear(msg)
             except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
                 self.end("The server sent something this version does not understand.")
+        self.keep_met()
         now = time.monotonic()
         self.invites = [i for i in self.invites if now - i["at"] < self.INVITED]
 
@@ -299,27 +315,37 @@ class Online:
                 self.token = str(msg["token"])[:100]
             self.hello = {**self.about_us, "user": self.name, "token": self.token}
             self.can = {str(c) for c in msg.get("can", [])}
-            self.games = {str(g) for g in msg.get("games", ["dice"])} & set(GAMES)
+            self.games = {str(g) for g in msg.get("games", ["dice"])} & set(self.plays)
             if self.room is not None:           # back after a drop
-                self.say(t="join", room=self.room)
+                self.say(t="watch" if self.watching else "join", room=self.room)
         elif kind == "no":
             self.signed_out = msg.get("again") is True
             self.end(read_text(msg["why"], 200))
         elif kind == "hall":
             self.rooms = [{"room": int(r["room"]), "game": str(r.get("game", "dice")), "names": [read_name(n) for n in r["names"][:MAX_PLAYERS]],
-                           "playing": bool(r["playing"]), "open": bool(r["open"]), "mine": bool(r["mine"])}
+                           "playing": bool(r["playing"]), "open": bool(r["open"]), "mine": bool(r["mine"]),
+                           "watch": r.get("watch") is True, "pro": r.get("pro") is True}
                           for r in msg["rooms"][:100]]
             self.rooms.sort(key=lambda r: (not r["mine"], not r["open"], r["room"]))
             self.people = [{"name": read_name(n), "state": read_text(state, 20), "body": read_color(body, IVORY),
                             "pips": read_color(pips, PIP)} for n, state, body, pips in msg["people"][:200]]
             self.people = [p for p in self.people if p["name"] != self.name]
+            self.looks = {read_name(n): (read_color(look[0], IVORY), read_color(look[1], PIP), read_skin(look[2]))
+                          for n, look in list(msg.get("looks", {}).items())[:600]}
+            self.meet({p["name"] for p in self.people})
             still = {r["room"] for r in self.rooms if r["open"]}
             self.invites = [i for i in self.invites if i["room"] in still]
         elif kind == "said":
             self.hall_chat.clear()
             self.hall_chat.extend((read_name(n), read_text(text, 200)) for n, text in msg["lines"])
         elif kind == "says":
-            self.hall_chat.append((read_name(msg["line"][0]), read_text(msg["line"][1], 200)))
+            line = read_name(msg["line"][0]), read_text(msg["line"][1], 200)
+            self.hall_chat.append(line)
+            if line[0] != self.name:
+                self.hall_unread += 1
+                self.hall_heard.append(line)
+        elif kind == "purse":
+            self.purse = self.read_purse(msg)
         elif kind in ("note", "changed"):
             self.tell(read_text(msg["why"], 200))
             if kind == "changed":
@@ -350,15 +376,41 @@ class Online:
         elif kind == "chat":
             line = read_name(msg["line"][0]), read_text(msg["line"][1], 200)
             self.chat.append(line)
-            if not (0 <= self.you < len(self.players) and line[0] == self.players[self.you][0]):
+            if line[0] != self.name:
                 self.heard.append(line)
                 self.unread += 1
         elif kind == "sel":
             self.sels.append(msg)
-        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy"):
+        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy", "holdem", "watchers"):
             if kind == "start" and ("log" in msg or "view" in msg):        # holds everything that was still waiting
                 self.stream.clear()
             self.stream.append(msg)
+
+    def meet(self, names):
+        """Notice who has just come online. Whoever only lost their connection for a moment does not count."""
+        now = time.monotonic()
+        if self.met is not None:
+            for name in sorted(names):
+                if now - self.met.get(name, float("-inf")) > AGAIN:
+                    self.arrived.append(name)
+        self.met = {**(self.met or {}), **dict.fromkeys(names, now)}
+
+    def keep_met(self):
+        """Those who are here now are still here."""
+        if self.on and self.met is not None:
+            self.met.update(dict.fromkeys((p["name"] for p in self.people), time.monotonic()))
+
+    @staticmethod
+    def read_purse(msg):
+        def ranking(rows):
+            return [(read_name(row[0]), *map(int, row[1:3])) for row in rows[:20]]
+        news = msg.get("news")
+        return {**{k: int(msg[k]) for k in ("chips", "table", "daily", "high", "hands", "won", "pot")},
+                "beat": [str(level) for level in msg["beat"]], "month": read_text(msg["month"], 7), "ranking": ranking(msg["ranking"]),
+                "past": [(read_text(month, 7), read_name(n), int(chips)) for month, n, chips in msg["past"][-12:]],
+                "news": news and {"month": read_text(news["month"], 7), "ranking": [
+                    (read_name(n), int(high), read_color((look or [0])[0], IVORY), read_color((look or [0, 0])[1], PIP),
+                     *(map(read_skin, look[2:4]) if look else ("", ""))) for n, high, _, look, _ in news["ranking"][:6]]}}
 
     def take(self, msg):
         """Take in what a message from the stream says about the room."""
@@ -366,20 +418,23 @@ class Online:
         if kind in ("lobby", "start"):
             players = [[*read_seat(p), bool(p[4])] for p in msg["players"]]
             you, owner = msg["you"], msg["owner"]
-            if not (len(players) <= MAX_PLAYERS and type(you) is int and 0 <= you < len(players)):
+            if not (len(players) <= MAX_PLAYERS and type(you) is int and -(kind == "start") <= you < len(players)):
                 raise ValueError("bad table")
             if kind == "start" and len(players) < 2 or type(owner) is not int:
                 raise ValueError("bad table")
             self.game = msg.get("game", "dice")
-            if self.game not in GAMES:
+            if self.game not in self.plays:
                 raise ValueError("unknown game")
-            self.rules = (read_rummy if self.game == "rummy" else read_rules)(msg["rules"])
+            self.rules, self.watching = read_any(self.game, msg["rules"]), you < 0
+            self.watchers = [read_name(n) for n in msg.get("watchers", [])[:50]]
             self.log, self.view, self.step = list(msg.get("log", [])), msg.get("view"), int(msg.get("n", 0))
             self.players, self.you, self.owner = players, you, owner
             self.wearing = [read_skin(p[5]) if len(p) > 5 else "" for p in msg["players"]]
             self.holding = [read_skin(p[6]) if len(p) > 6 else "" for p in msg["players"]]
             self.thrown = [[int(seat), read_dice([face], 6, 1)[0]] for seat, face in msg.get("off", [])]
             self.game_no, self.room = int(msg["g"]), int(msg["room"])
+        elif kind == "watchers":
+            self.watchers = [read_name(n) for n in msg["names"][:50]]
         elif kind == "owner":
             self.owner = msg["owner"]
         elif kind in ("cpu", "back", "away"):
@@ -394,7 +449,7 @@ class Online:
     @property
     def runs(self):
         """Whether this player runs the room."""
-        return self.room is not None and self.you == self.owner
+        return self.room is not None and self.you == self.owner and not self.watching
 
     @property
     def runner(self):
@@ -405,9 +460,13 @@ class Online:
     def owns(self, seat):
         return seat == self.you
 
-    def create(self, rules, game="dice"):
+    def create(self, rules, game="dice", **more):
         self.tell("")
-        self.say(t="create", game=game, rules=asdict(rules))
+        self.say(t="create", game=game, rules=asdict(rules), **more)
+
+    def watch(self, room):
+        self.tell("")
+        self.say(t="watch", room=room)
 
     def join(self, room):
         self.tell("")
@@ -423,13 +482,13 @@ class Online:
         self.invites = [i for i in self.invites if i["room"] != room]
         self.say(t="decline", room=room)
 
-    def look(self, body, pips, skin="", back=""):
-        """The dice and cards we play with, if they changed."""
-        now = tuple(body), tuple(pips), skin, back
+    def look(self, body, pips, skin="", back="", face=""):
+        """The dice and cards we play with, and what stands next to our name, if they changed."""
+        now = tuple(body), tuple(pips), skin, back, face
         if now != (tuple(self.look_of[0]), tuple(self.look_of[1]), *self.look_of[2:]):
             self.look_of = now
-            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin, "back": back}
-            self.say(t="look", body=body, pips=pips, skin=skin, back=back)
+            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin, "back": back, "face": face}
+            self.say(t="look", body=body, pips=pips, skin=skin, back=back, face=face)
 
     def leave(self):
         self.leaving = self.on
@@ -437,15 +496,30 @@ class Online:
         self.tell("")
         self.forget_room()
 
-    def talk(self, text):
+    def talk(self, text, hall=False):
+        """hall: to the lobby, even if we are in a game."""
         if text.strip():
-            self.say(t="chat", text=text.strip()[:200])
+            self.say(t="hall" if hall and "hall" in self.can else "chat", text=text.strip()[:200])
+
+    @property
+    def news(self):
+        """How many lines there are that we have not read, here and in the lobby."""
+        return self.unread + self.hall_unread
+
+    def read(self, hall):
+        """Everything said there has been seen."""
+        if hall:
+            self.hall_unread = 0
+            self.hall_heard.clear()
+        else:
+            self.unread = 0
+            self.heard.clear()
 
     def ask(self, step, move, dice):
         self.say(t="want", g=self.game_no, n=step, do=move, dice=list(dice))
 
     def play(self, move, **what):
-        """Ask for a move in Rummy."""
+        """Ask for a move in a card game."""
         self.say(t="want", g=self.game_no, do=move, **what)
 
     def select(self, step, dice):

@@ -6,7 +6,6 @@ import pygame
 
 from . import rummy as R
 from . import rummy_ai as ai
-from .net import GAMES
 from .rummy_match import RummyRules, Seen
 from .show import Entry, Podium, Versus, ranked
 from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, Playing, H
@@ -288,7 +287,7 @@ class RummySetup(RummyOptions):
         if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             app.settings.save()
             app.go_home()
-        elif self.KEY in GAMES and ui.button((230, 722, 180, 50), app.online_label, size=18):
+        elif ui.button((230, 722, 180, 50), app.online_label, size=18):
             app.settings.game = self.KEY
             app.settings.save()
             app.go_lobby()
@@ -296,10 +295,24 @@ class RummySetup(RummyOptions):
             app.overlay = "scoring"
         elif ui.button((564, 722, 130, 50), "Records", size=18):
             app.show_records()
-        elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
+        elif ui.button((982, 716, 240, 60), self.start_label, self.ready, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()
-            app.scene = self.table(players)
-            app.introduce()
+            self.start(players)
+        else:
+            self.draw_more()
+
+    start_label = "Start game"
+
+    @property
+    def ready(self):
+        return self.typed is None
+
+    def start(self, players):
+        self.app.scene = self.table(players)
+        self.app.introduce()
+
+    def draw_more(self):
+        """More buttons, for a game that has them."""
 
     def table(self, players):
         cfg = self.cfg
@@ -336,7 +349,8 @@ class CardTable(Playing):
     """What every table with cards has: the cards on their way, what is told, and the show around the game.
     game needs names and dealer; level is how well the computers play."""
     wire = None
-    ME = 0                              # my seat
+    ME = 0                              # my seat; -1 if I only watch
+    asked = 0.0                         # waiting this long for the server to confirm my move
     LAST = "Last round"                 # what can be seen again behind the podium
     stage = None                        # the podium, once it was needed
 
@@ -351,6 +365,40 @@ class CardTable(Playing):
 
     def name(self, player):
         return "You" if player == self.ME else self.game.names[player]
+
+    # -- online --
+    def ask(self, move, **what):
+        if self.wire.on and self.asked <= 0:
+            self.asked = 3.0
+            self.wire.play(move, **what)
+
+    def listen(self):
+        """Handle what has arrived from the server."""
+        wire = self.wire
+        wire.poll()
+        try:
+            while wire.stream:
+                msg = wire.stream.popleft()
+                kind = msg["t"]
+                if kind == self.KEY:
+                    if msg["g"] == wire.game_no:
+                        self.follow(msg["ev"], msg["view"])
+                    continue
+                wire.take(msg)
+                if kind == "start":
+                    self.app.go_table(wire)
+                    return
+                if kind == "lobby":
+                    self.app.go_lobby()
+                    return
+                if kind == "redo":
+                    self.asked = 0
+                elif kind not in ("owner", "watchers"):
+                    self.someone_moved(kind, msg)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
+            self.app.leave_network("Lost step with the server, so the game had to stop. You can go back to it.")
+            return
+        self.hear_room()
 
     # -- records --
     broken = 0                          # records set in this round
@@ -367,8 +415,9 @@ class CardTable(Playing):
         is mine, and those without a picture of their own play with the cards of that deck."""
         backs = list(self.wire.holding) if self.wire else [""] * len(self.game.names)
         backs += [""] * (len(self.game.names) - len(backs))
-        backs[self.ME] = backs[self.ME] or self.app.settings.back
-        pack = backs[self.game.dealer] or backs[self.ME]
+        if self.ME >= 0:
+            backs[self.ME] = backs[self.ME] or self.app.settings.back
+        pack = backs[self.game.dealer] or self.app.settings.back or backs[self.ME]
         return [back or pack for back in backs]
 
     @staticmethod
@@ -396,8 +445,9 @@ class CardTable(Playing):
     def entries(self):
         backs = list(self.wire.holding) if self.wire else []
         backs += [""] * (len(self.game.names) - len(backs))
-        backs[self.ME] = backs[self.ME] or self.app.settings.back
-        note = f"{self.level.name.lower()} computer"
+        if self.ME >= 0:
+            backs[self.ME] = backs[self.ME] or self.app.settings.back
+        note = f"{self.level.name.lower()} computer" if self.level else "computer"
         computers = [p[1] for p in self.wire.players] if self.wire else [i != self.ME for i in range(len(backs))]
         return [Entry(name, note if cpu else "", "cards", back, ()) for name, cpu, back in zip(self.game.names, computers, backs)]
 
@@ -430,7 +480,6 @@ class RummyTable(CardTable):
     HELD = BACK, 15, 190                # cards in the hands of others: width, most apart, room for all
     HEAD, POT = 34, (58, 52, 47, 42, 38, 34, 30, 26, 22)        # above the cards in a pot, and how wide those may be
     lifted = None                       # where in the path I am about to pick up
-    asked = 0.0                         # waiting this long for the server to confirm my move
 
     def __init__(self, app, names, target, rng=None, level="easy", sudden=False):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
@@ -452,7 +501,9 @@ class RummyTable(CardTable):
         t.rng, t.level, t.by_suit, t.art = random.Random(), ai.LEVELS[wire.rules.level], True, Art(t.ui)
         t.people = [i for i, p in enumerate(wire.players) if not p[1]]
         t.bots = len(t.people) < len(wire.players)
-        t.game = Seen([p[0] for p in wire.players], wire.rules, wire.you)
+        if wire.watching:                       # those are not for my record book
+            t.people = []
+        t.game = Seen([p[0] for p in wire.players], wire.rules, None if wire.watching else wire.you)
         t.game.take_in(wire.view, fresh=True)
         t.new_round()
         if wire.step:                           # it was under way already
@@ -525,11 +576,6 @@ class RummyTable(CardTable):
     # -- moves, by anyone --
     # Each does something in the game and then tells about it. Online the server does the
     # first and tells every device, which then only does the second.
-    def ask(self, move, **what):
-        if self.wire.on and self.asked <= 0:
-            self.asked = 3.0
-            self.wire.play(move, **what)
-
     def after(self, player, seconds=.9):
         """Something was done: check how things stand now."""
         game = self.game
@@ -622,34 +668,6 @@ class RummyTable(CardTable):
             self.report("call", player, [game.call(player)])
 
     # -- online --
-    def listen(self):
-        """Handle what has arrived from the server."""
-        wire = self.wire
-        wire.poll()
-        try:
-            while wire.stream:
-                msg = wire.stream.popleft()
-                kind = msg["t"]
-                if kind == "rummy":
-                    if msg["g"] == wire.game_no:
-                        self.follow(msg["ev"], msg["view"])
-                    continue
-                wire.take(msg)
-                if kind == "start":
-                    self.app.go_table(wire)
-                    return
-                if kind == "lobby":
-                    self.app.go_lobby()
-                    return
-                if kind == "redo":
-                    self.asked = 0
-                elif kind != "owner":
-                    self.someone_moved(kind, msg)
-        except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):
-            self.app.leave_network("Lost step with the server, so the game had to stop. You can go back to it.")
-            return
-        self.hear_room()
-
     def follow(self, event, view):
         """Someone did something. The view says how things stand after it."""
         do, who, game = event["do"], event["who"], self.game
@@ -758,6 +776,8 @@ class RummyTable(CardTable):
 
     # -- where everything goes --
     def sorted_hand(self):
+        if self.ME < 0:
+            return []
         def by(card):
             return (R.suit(card), R.rank(card)) if self.by_suit else (R.rank(card), R.suit(card))
         return sorted(self.game.hands[self.ME], key=by)
@@ -967,7 +987,7 @@ class RummyTable(CardTable):
             ui.text(text, 492, 244, "bold", 20, DARK, "center")
         ui.text(self.hint(), 32, 634, "bold", 18, BRASS if self.mine else SOFT)
         left = game.hands[self.ME]
-        if left:
+        if left and self.ME >= 0:
             ui.text(f"{sum(map(R.value, left))} in your hand", 948, 634, "ui", 16, SOFT, "midright")
         for i, line in enumerate(self.news):
             ui.text(ui.fit(line, "ui", 15, 282), 982, 634 + 24 * i, "ui", 15, SOFT, alpha=110 + 145 * (i + 1) // len(self.news))
@@ -990,16 +1010,15 @@ class RummyTable(CardTable):
             if ui.button((980, 562, 137, 48), "Discard", self.mine and one is not None and game.can_discard(one), size=18, key=(pygame.K_d,)):
                 self.discard(one)
                 return
-            if ui.button((1125, 562, 137, 48), "Rummy!", bool(game.path) and game.phase != R.OVER, size=18, key=(pygame.K_r,)):
+            if ui.button((1125, 562, 137, 48), "Rummy!", bool(game.path) and game.phase != R.OVER and self.ME >= 0, size=18, key=(pygame.K_r,)):
                 self.call(self.ME)
                 return
         keys = [("By rank" if self.by_suit else "By suit", "sort"), ("Rules", "scoring"), ("Menu", "menu")]
-        if self.wire:
-            new = self.wire.unread
-            keys.insert(2, (f"Chat {new}" if new else "Chat", "chat"))
+        if self.app.talks:
+            keys.insert(2, (self.app.chat_label, "chat"))
         wide = 288 / len(keys)
         for k, (name, what) in enumerate(keys):
-            if ui.button((980 + wide * k, 742, wide - 6, 42), name, primary=what == "chat" and bool(self.wire.unread),
+            if ui.button((980 + wide * k, 742, wide - 6, 42), name, primary=what == "chat" and bool(self.app.line.news),
                          size=16 if len(keys) == 3 else 14):
                 self.kick = None
                 if what == "sort":
@@ -1022,7 +1041,7 @@ class RummyTable(CardTable):
     def touch_cards(self, where, at, over):
         """Clicks on the cards themselves."""
         ui, game = self.ui, self.game
-        if game.phase == R.OVER:
+        if game.phase == R.OVER or self.ME < 0:
             return
         card = self.under_mouse([(c, x, y) for c, x, y in self.hand_spots()], BIG)
         if card is not None:

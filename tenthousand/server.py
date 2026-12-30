@@ -4,6 +4,7 @@
     python -m tenthousand.server people             who has an account
     python -m tenthousand.server reset "Name"       a new password for someone who forgot theirs
     python -m tenthousand.server remove "Name"      take an account away
+    python -m tenthousand.server chips 1000         how many chips everyone gets a day for the pro poker tables
 
 It speaks plain WebSocket on one port of this machine. A Cloudflare tunnel (or any
 other proxy) gives it a public name and the encryption. Everything a player sends is
@@ -28,12 +29,15 @@ from websockets.exceptions import ConnectionClosed
 
 from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
+from .holdem_match import HoldemMatch
+from .holdem_match import read_rules as read_holdem
 from .match import MOVES, Match
 from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
+from .purses import DAILY, Purses
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
 
-MAX_PEOPLE, MAX_ROOMS = 60, 20
+MAX_PEOPLE, MAX_ROOMS, MAX_WATCHERS = 60, 20, 20
 MAX_MESSAGE = 4_096
 AWAY = 45               # seconds before the computer plays for someone who lost their connection
 HOLD = 300              # seconds a lost player keeps their seat before a game starts
@@ -104,6 +108,7 @@ class Skins:
         """They get the pictures they asked for, if they may have them."""
         person.skin, person.back = (wish if wish in self.allowed(person.key, use) else ""
                                     for wish, use in zip(person.wish, ("dice", "cards")))
+        person.face = person.face if person.face in self.allowed(person.key) else ""
 
     def tell(self, person):
         self.dress(person)
@@ -120,6 +125,7 @@ class Person:
         self.device, self.address = device, address
         self.games, self.can = {"dice"}, set()  # what their version can play, and what else it does
         self.wish = "", ""                      # the pictures they want on their dice and cards
+        self.face = ""                          # and the one next to their name, or "" for that of their dice
         self.skin = self.back = ""              # and what they get
         self.here = True                        # False while their phone is in a pocket
         self.room = None
@@ -130,12 +136,21 @@ class Person:
         self.bye = None                         # a last word before hanging up
 
     @property
+    def watching(self):
+        return self.room is not None and self in self.room.watchers
+
+    @property
     def playing(self):
-        return self.room is not None and self.room.match is not None and not self.room.match.over
+        return self.room is not None and self.room.match is not None and not self.room.match.over and not self.watching
+
+    @property
+    def look(self):
+        """What stands next to their name: [body, pips, picture of a die, back of the cards]."""
+        return [self.body, self.pips, self.face or self.skin, self.back]
 
     @property
     def state(self):
-        return "playing" if self.playing else "away" if not self.here else "waiting" if self.room else "lobby"
+        return "watching" if self.watching else "playing" if self.playing else "away" if not self.here else "waiting" if self.room else "lobby"
 
     def hang_up(self, why, again=False):
         self.lost, self.bye = True, {"t": "no", "why": why, "again": again}
@@ -172,6 +187,7 @@ class Room:
         self.match, self.game_no = None, 0
         self.log = []                           # what happened in this game, for people coming back
         self.watching = set()                   # who still sees the players being introduced
+        self.watchers = []                      # people who only look on
         self.throw_by = 0.0                     # when the roll-off goes on without waiting for anyone
         self.ready = self.quiet = 0.0           # when the last move has been watched; nobody here since
 
@@ -185,16 +201,46 @@ class Room:
         return next((i for i, s in enumerate(self.seats) if s.person), None)
 
     def tell(self, skip=None, **msg):
-        for person in self.people:
+        for person in self.people + self.watchers:
             if person is not skip:
                 person.send(**msg)
 
-    def table(self, kind, seat, **more):
-        self.seats[seat].person.send(
+    def table(self, kind, seat, watcher=None, **more):
+        """For someone who only watches, seat is -1."""
+        (watcher or self.seats[seat].person).send(
             t=kind, game=self.game, g=self.game_no, room=self.id, owner=self.owner, you=seat,
-            players=[s.line() for s in self.seats], rules=asdict(self.rules), **more)
+            players=[s.line() for s in self.seats], rules=asdict(self.rules), watchers=[p.name for p in self.watchers], **more)
+
+    def tell_watchers(self):
+        self.tell(t="watchers", names=[p.name for p in self.watchers])
+
+    # -- looking on --
+    def refuse_watcher(self, person):
+        if self.game not in person.games:
+            return f"Your game is too old to show {self.title}. Please update it."
+        if not self.match:
+            return "That game has not started yet."
+        if len(self.watchers) >= MAX_WATCHERS:
+            return "Too many people are watching that game already."
+        return None
+
+    def watch(self, person):
+        person.room = self
+        self.watchers.append(person)
+        self.table("start", -1, person, **self.so_far(None))
+        self.greet(person)
+        self.tell_watchers()
+
+    def send_off(self, why):
+        """There is nothing to watch any more."""
+        for person in self.watchers:
+            person.room = None
+            person.send(t="out", why=why)
+        self.watchers = []
 
     def show(self):
+        if not self.match and self.watchers:
+            self.send_off("The game you were watching is over.")
         for i, s in enumerate(self.seats):
             if s.person:
                 self.table("lobby", i)
@@ -244,12 +290,18 @@ class Room:
         person.send(t="chats", lines=list(self.chat))
 
     def leave(self, person, lost=False):
+        if person in self.watchers:
+            self.watchers.remove(person)
+            person.room = None
+            self.tell_watchers()
+            return
         i = next(i for i, s in enumerate(self.seats) if s.person is person)
         seat, person.room = self.seats[i], None
         seat.person = None
         if not self.people:
             self.quiet = self.clock()
         seat.left = self.clock() if lost else float("-inf")     # on purpose: no need to wait
+        self.gone(i, lost)
         if not self.match:
             if not lost:
                 self.seats.pop(i)
@@ -259,6 +311,9 @@ class Room:
         self.tell(t="owner", owner=self.owner)
         self.tick()
 
+    def gone(self, i, lost):
+        """Someone left their seat."""
+
     def note(self, **msg):
         """Tell everyone something that belongs to the game, and remember it."""
         self.tell(**msg)
@@ -267,13 +322,18 @@ class Room:
     # -- what people ask for --
     def hear(self, person, msg):
         kind = msg.get("t")
-        seat = next(i for i, s in enumerate(self.seats) if s.person is person)
+        seat = next((i for i, s in enumerate(self.seats) if s.person is person), None)
         if kind == "chat":
             text = clean(msg.get("text", ""), 200)
             if text:
-                line = [self.seats[seat].name, text]
+                line = [person.name, text]
                 self.chat.append(line)
                 self.tell(t="chat", line=line)
+        elif kind == "again" and seat is None:
+            if self.match:
+                self.table("start", -1, person, **self.so_far(None))
+        elif seat is None:
+            pass                                # whoever watches can do nothing but talk
         elif kind == "want":
             self.want(person, seat, msg)
         elif kind == "sel":
@@ -286,7 +346,7 @@ class Room:
             self.watching.discard(person)
             if self.match and self.match.step == 0 and not self.watching:
                 self.ready = min(self.ready, self.clock() + PACE["start"])
-                if self.game == "rummy":
+                if self.game != "dice":
                     self.match.dealt()
         elif seat == self.owner:
             self.manage(kind, msg)
@@ -341,11 +401,13 @@ class Room:
         for i, s in enumerate(self.seats):
             if s.person:
                 self.table("start", i, **self.so_far(i) if self.game != "dice" else {})
+        for person in self.watchers:
+            self.table("start", -1, person, **self.so_far(None) if self.game != "dice" else {})
         self.ready = self.clock() + PACE["start"]
         self.watching = {s.person for s in self.seats if s.person and "show" in s.person.can}
         if self.watching:                       # the players are introduced first
             self.ready += show_time(len(self.seats))[1] * PACE["show"]
-            if self.game == "rummy":
+            if self.game != "dice":
                 self.match.ready += show_time(len(self.seats))[1] * PACE["show"]
         self.throw_by = self.ready + THROW
 
@@ -389,8 +451,13 @@ class Room:
             if s.left is not None and not s.cpu and now - s.left >= AWAY:
                 s.cpu = True
                 self.note(t="cpu", seat=i)
+            if s.left is not None and now - s.left >= HOLD:
+                self.gave_up(i)
         if self.people:                 # with nobody watching, wait for them
             self.play_on(now)
+
+    def gave_up(self, i):
+        """They have been away for so long that they will not come back."""
 
     def play_on(self, now):
         match = self.match
@@ -447,7 +514,9 @@ class RummyRoom(Room):
             return
         for i, s in enumerate(self.seats):
             if s.person:
-                s.person.send(t="rummy", g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
+                s.person.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
+        for watcher in self.watchers:
+            watcher.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(None))
 
     def play_on(self, now):
         event = self.match.tick(self.computers)
@@ -455,14 +524,155 @@ class RummyRoom(Room):
             self.publish(event)
 
 
-ROOMS = {room.game: room for room in (Room, RummyRoom)}
+class HoldemRoom(RummyRoom):
+    game, title = "holdem", "Texas Hold ’Em"
+    read_rules = staticmethod(read_holdem)
+    purses = tell_purse = None              # set by the server
+    closing = paid = False                  # whoever runs it closes the table after this hand; the game is settled
+
+    def begin(self):
+        self.match = HoldemMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
+        self.closing = self.paid = False
+        self.inside = set()                 # seats of people with chips from their purse at this table
+        if self.rules.pro:
+            for i, s in enumerate(self.seats):
+                if s.person and self.purses.sit(s.key, self.id, self.rules.chips):
+                    self.inside.add(i)
+                    self.tell_purse(s.key)
+
+    def start(self):
+        if self.rules.pro:
+            short = [s.name for s in self.seats if s.person and self.purses.has(s.key) < self.rules.chips]
+            if short:
+                self.tell(t="note", why=f"{' and '.join(short)} cannot afford the buy-in of {self.rules.chips:,}.")
+                return
+        super().start()
+
+    def refuse(self, person):
+        why, have = super().refuse(person), self.purses.has(person.key)
+        if not why and self.rules.pro and not self.match and have < self.rules.chips:
+            why = f"The buy-in is {self.rules.chips:,}. You have {have:,} chips in your pro purse."
+        return why
+
+    def manage(self, kind, msg):
+        if kind == "stop" and self.rules.pro and self.match and not self.match.over and self.inside:
+            if not self.closing:            # nobody can take back a hand that goes badly
+                self.closing = True
+                self.tell(t="note", why="The table closes after this hand.")
+            return
+        super().manage(kind, msg)
+
+    def want(self, person, seat, msg):
+        match = self.match
+        if not match or msg.get("g") != self.game_no:
+            return
+        do = msg.get("do")
+        match.people = [i for i, s in enumerate(self.seats) if s.person]
+        if do == "next" and match.people == [seat]:     # nobody else has to see how it ended
+            match.next()
+            return
+        if do == "buy":
+            event = None
+            if (self.rules.pro and not self.closing and match.game.phase == "over" and not match.game.stacks[seat] and not match.over):
+                if self.purses.sit(self.seats[seat].key, self.id, self.rules.chips):
+                    event = match.buy(seat)
+                    self.inside.add(seat)
+                    self.tell_purse(self.seats[seat].key)
+                else:
+                    person.send(t="note", why="There are not enough chips in your purse for that.")
+        else:
+            event = match.act(seat, do, msg.get("to"))
+        self.publish(event, person)
+
+    def publish(self, event, person=None):
+        super().publish(event, person)
+        if event and self.match.game.phase == "over" and event["do"] in ("go", "quit"):
+            self.count(event["do"] == "go")
+
+    def count(self, hand):
+        """A hand is over: write down what everyone has now, and what a won game is worth."""
+        game = self.match.game
+        if self.rules.pro and hand:
+            for i in sorted(self.inside):
+                if i in game.dealt:
+                    self.purses.hand(self.seats[i].key, self.id, game.stacks[i], game.won[i])
+                    self.tell_purse(self.seats[i].key)
+                if not game.stacks[i]:
+                    self.get_up(i, 0)
+            self.purses.save()
+        if not game.winners or self.paid:
+            return
+        self.paid, won = True, game.winners[0]
+        if self.rules.pro:
+            if won in self.inside:
+                self.get_up(won, game.stacks[won])
+        elif self.seats[won].person and any(s.key is None for s in self.seats):
+            self.prize(self.seats[won].person, self.rules.level)
+
+    def get_up(self, i, chips):
+        """These chips go home into the purse."""
+        if i in self.inside:
+            self.inside.discard(i)
+            self.purses.rise(self.seats[i].key, self.id, chips)
+            self.tell_purse(self.seats[i].key)
+
+    def quit(self, i):
+        """In pro a seat is given up for good: the hand is folded, and the chips that are left go home."""
+        if self.rules.pro and self.match and not self.match.over and i in self.inside:
+            event, chips = self.match.quit(i)
+            self.get_up(i, chips)
+            self.publish(event)
+
+    def gone(self, i, lost):
+        if not lost:
+            self.quit(i)
+
+    def gave_up(self, i):
+        self.quit(i)
+
+    def play_on(self, now):
+        match = self.match
+        match.people = [i for i, s in enumerate(self.seats) if s.person]
+        if self.rules.pro:
+            computers = [i for i, s in enumerate(self.seats) if s.key is None]
+            if match.game.phase == "over" and (self.closing or not self.inside) and now >= match.ready and not match.over:
+                self.close_table("The table is closed.")
+                return
+            event = match.tick(computers, [i for i in self.inside if self.seats[i].cpu])
+        else:
+            event = match.tick(self.computers)
+        if event:
+            self.publish(event)
+
+    def close_table(self, why):
+        """Everyone gets up with what they had before this hand."""
+        game = self.match.game
+        for i in sorted(self.inside):
+            self.get_up(i, game.stacks[i] + (game.put[i] if game.phase != "over" else 0))
+        self.tell(t="note", why=why)
+        self.match = None
+        self.seats = [s for s in self.seats if s.person or s.key is None]
+        self.show()
+
+    @property
+    def finished(self):
+        if self.rules.pro and self.match and not self.people and not self.inside:
+            return True
+        return super().finished
+
+
+ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom)}
 
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None):
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None):
         self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
         self.skins = Skins(skins)
+        self.purses = purses or Purses()
+        self.conf, self.conf_seen = conf, None  # server.json, where the chips of a day can be changed
+        self.day = self.purses.today()
+        self.looks = {}                         # name -> what stands next to it, also for those who left
         self.people, self.rooms = set(), {}
         self.chat = deque(maxlen=CHAT)          # the lobby's own
         self.next_room = 1
@@ -472,17 +682,27 @@ class Server:
     def refresh(self):
         """Drop finished rooms, and tell everyone if anything about the lobby changed."""
         for number in [n for n, r in self.rooms.items() if r.finished]:
-            del self.rooms[number]
+            room = self.rooms.pop(number)
+            room.send_off("The game you were watching is over.")
+            if isinstance(room, HoldemRoom) and room.rules.pro and room.match:
+                for i in sorted(room.inside):   # nobody came back to this table
+                    room.quit(i)
             log.info("game %s closed", number)
+        self.looks.update({p.name: p.look for p in self.people})
+        if len(self.looks) > 500:
+            self.looks = {p.name: p.look for p in self.people}
+        talking = {p.name for p in self.people} | {line[0] for line in self.chat}
+        looks = {name: look for name, look in sorted(self.looks.items()) if name in talking}
         state = (sorted((p.name, p.state, p.body, p.pips) for p in self.people),
-                 [(r.id, [(s.name, s.key, s.person is None) for s in r.seats], r.match is None) for r in self.rooms.values()])
+                 [(r.id, [(s.name, s.key, s.person is None) for s in r.seats], r.match is None) for r in self.rooms.values()], looks)
         if state == self.shown:
             return
         self.shown = state
         for p in self.people:
-            p.send(t="hall", people=state[0], rooms=[{
+            p.send(t="hall", people=state[0], looks=looks, rooms=[{
                 "room": r.id, "game": r.game, "names": [s.name for s in r.seats],
-                "playing": r.match is not None,
+                "playing": r.match is not None, "pro": getattr(r.rules, "pro", False),
+                "watch": r.match is not None and r.game in p.games,
                 "open": r.match is None and len(r.seats) < MAX_PLAYERS,
                 "mine": any(s.key == p.key and s.person is None for s in r.seats)} for r in self.rooms.values()])
 
@@ -494,6 +714,17 @@ class Server:
             person.send(t="left")
         elif kind == "join":
             self.join(person, msg.get("room"))
+        elif kind == "watch":
+            self.join(person, msg.get("room"), True)
+        elif kind == "hall":                    # to the lobby, from wherever they are
+            self.say(person, msg.get("text", ""))
+        elif kind == "purse":
+            self.tell_purse(person.key)
+        elif kind == "cheered":
+            self.purses.told(person.key, str(msg.get("month")))
+        elif kind == "won":                     # a casual game on their own device
+            if msg.get("game") == "holdem" and "holdem" in person.games:
+                self.prize(person, str(msg.get("level")))
         elif kind == "invite":
             self.invite(person, msg)
         elif kind == "decline":
@@ -501,7 +732,10 @@ class Server:
         elif kind == "look":
             person.body, person.pips = read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP)
             person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
+            person.face = read_skin(msg.get("face"))
             self.skins.dress(person)
+            if person.key in self.purses.people:
+                self.purses.come(person.key, person.name, person.look)
         elif kind == "skin":
             if msg.get("large") is True and msg.get("id") in list(self.skins.large):
                 person.send(t="skin", id=msg["id"], large=True, data=base64.b64encode(self.skins.large[msg["id"]][1]).decode())
@@ -516,12 +750,58 @@ class Server:
         elif kind == "create":
             self.open_room(person, msg)
         elif kind == "chat":
-            text = clean(msg.get("text", ""), 200)
-            if text:
-                self.chat.append([person.name, text])
-                for p in self.people:
-                    p.send(t="says", line=[person.name, text])
+            self.say(person, msg.get("text", ""))
         self.refresh()
+
+    def say(self, person, text):
+        text = clean(text, 200)
+        if text:
+            self.chat.append([person.name, text])
+            for p in self.people:
+                p.send(t="says", line=[person.name, text])
+
+    # -- chips for the pro tables --
+    def tell_purse(self, key):
+        person = self.find(key)
+        if person and "holdem" in person.games:
+            self.purses.come(key, person.name, person.look)
+            person.send(t="purse", **self.purses.about(key))
+
+    def prize(self, person, level):
+        self.purses.come(person.key, person.name, person.look)
+        chips = self.purses.beat(person.key, level)
+        if chips:
+            person.send(t="note", why=f"First win of the day against {level} computers: {chips:,} chips for your pro purse!")
+            log.info("%s beat %s computers: %s chips", person.name, level, chips)
+        self.tell_purse(person.key)
+
+    def check_day(self):
+        """A new day brings new chips, and the first of the month a new race."""
+        if self.day == self.purses.today():
+            return
+        self.day = self.purses.today()
+        if self.purses.month_over:
+            for room in self.rooms.values():
+                if isinstance(room, HoldemRoom) and room.rules.pro and room.match:
+                    room.close_table("The month is over, so everyone got their chips back and the table closed.")
+            self.purses.new_month()
+        for person in self.people:
+            self.tell_purse(person.key)
+
+    def check_conf(self):
+        """server.json: only the chips of a day are read again while the server runs."""
+        try:
+            stamp = self.conf and self.conf.stat().st_mtime_ns
+            if stamp == self.conf_seen:
+                return
+            self.conf_seen, daily = stamp, daily_chips(json.loads(self.conf.read_text("utf-8-sig")))
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            log.error("server.json could not be read again: %s", e)
+            return
+        if daily != self.purses.daily:
+            self.purses.daily = daily
+            for person in self.people:
+                self.tell_purse(person.key)
 
     def open_room(self, person, msg):
         if len(self.rooms) >= MAX_ROOMS:
@@ -529,16 +809,30 @@ class Server:
             return None
         kind = ROOMS.get(str(msg.get("game")), Room)
         rules = kind.read_rules(msg["rules"] if isinstance(msg.get("rules"), dict) else {})
-        room = self.rooms[self.next_room] = kind(self.next_room, rules, self.clock, self.rng)
+        room = kind(self.next_room, rules, self.clock, self.rng)
+        if kind is HoldemRoom:
+            room.purses, room.tell_purse, room.prize = self.purses, self.tell_purse, self.prize
+            if rules.pro and self.purses.has(person.key) < rules.chips:
+                person.send(t="note", why=f"The buy-in is {rules.chips:,}. You have {self.purses.has(person.key):,} chips in your pro purse.")
+                return None
+        self.rooms[self.next_room] = room
         self.next_room += 1
         room.enter(person)
+        alone = msg.get("alone")                # with so many computers, and off we go
+        if type(alone) is int and 0 < alone < MAX_PLAYERS and msg.get("t") == "create":
+            names = [clean(n, 12) for n in msg.get("names", [])[:alone] if isinstance(n, str) and clean(n, 12)]
+            for k in range(alone):
+                room.add(names[k] if k < len(names) else "Computer", IVORY, PIP)
+            room.start()
         log.info("game %s (%s) opened by %s", room.id, room.title, person.name)
         return room
 
-    def join(self, person, number):
-        """From the lobby, or from a room where no game is going on."""
+    def join(self, person, number, watch=False):
+        """From the lobby, or from a room where no game is going on. watch: only to look on."""
         room, old = self.rooms.get(number) if type(number) is int else None, person.room
-        why = room.refuse(person) if room else "That game has closed."
+        why = "That game has closed." if not room else room.refuse_watcher(person) if watch else room.refuse(person)
+        if watch and old is room and room:
+            return
         if not why and person.playing:
             why = "Leave the game you are in first."
         if why:
@@ -547,7 +841,7 @@ class Server:
         if old:
             old.leave(person)
         person.invites.pop(room.id, None)
-        room.enter(person)
+        (room.watch if watch else room.enter)(person)
 
     def find(self, key):
         return next((p for p in self.people if p.key == key), None)
@@ -615,9 +909,11 @@ class Server:
         if isinstance(msg.get("can"), list):
             person.can = {str(c) for c in msg["can"][:20]}
         person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
+        person.face = read_skin(msg.get("face"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw"], name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro"], name=name, token=token)
         self.skins.tell(person)
+        self.tell_purse(key)
         person.send(t="said", lines=list(self.chat))
         self.shown = None
         self.refresh()
@@ -707,16 +1003,29 @@ class Server:
             if beat % 10 == 0:
                 self.check_accounts()
                 self.check_skins()
+                self.check_conf()
+                try:
+                    self.check_day()
+                except Exception:
+                    log.exception("the new day")
             for room in list(self.rooms.values()):
                 try:
                     room.tick()
                 except Exception:               # one broken room must not stop the others
                     log.exception("game %s", room.id)
                     self.rooms.pop(room.id, None)
-                    for person in room.people:
+                    self.pay_back(room)
+                    for person in room.people + room.watchers:
                         person.room = None
                         person.send(t="out", why="Something went wrong in that game, so it was closed.")
             self.refresh()
+
+    def pay_back(self, room):
+        """Something broke: everyone gets what they had at that table before the hand."""
+        for key, who in self.purses.people.items():
+            if str(room.id) in who["at"]:
+                self.purses.rise(key, room.id, who["at"][str(room.id)])
+                self.tell_purse(key)
 
     @contextlib.asynccontextmanager
     async def run(self, listen, port):
@@ -748,8 +1057,25 @@ def settings(path):
     return port, listen, code.replace(" ", "-")
 
 
+def daily_chips(data):
+    chips = data.get("daily_chips", DAILY)
+    if type(chips) is not int or not 10 <= chips <= 1_000_000:
+        raise ValueError("daily_chips must be a number from 10 to 1000000")
+    return chips
+
+
 async def forever(port, listen, code, accounts):
-    async with Server(code, accounts=accounts, skins=accounts.with_name("skins")).run(listen, port):
+    conf = accounts.with_name("server.json")
+    try:
+        purses = Purses(accounts.with_name("purses.json"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log.error("purses.json is not usable: %s", e)
+        sys.exit(1)
+    if purses.month_over:                       # it changed while the server was off
+        purses.new_month()
+    server = Server(code, accounts=accounts, skins=accounts.with_name("skins"), purses=purses, conf=conf)
+    server.check_conf()
+    async with server.run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)
         await asyncio.Event().wait()
 
@@ -762,8 +1088,20 @@ def look_after(args, path):
             print(f"{who['name']:14}signed in on {len(who['devices'])} device{'s' * (len(who['devices']) != 1)}")
         print(f"{len(accounts.people)} account{'s' * (len(accounts.people) != 1)}")
         return 0
+    if what == "chips":
+        conf = path.with_name("server.json")
+        settings(conf)
+        data = json.loads(conf.read_text("utf-8-sig"))
+        if name:
+            data["daily_chips"] = int(name.replace(",", ""))
+            chips = daily_chips(data)
+            conf.write_text(json.dumps(data, indent=2) + "\n", "utf-8")
+        else:
+            chips = daily_chips(data)
+        print(f"Everyone gets {chips:,} chips a day for the pro tables.")
+        return 0
     if what not in ("reset", "remove") or not name:
-        print('Commands: people, reset "Name", remove "Name". Without one, the server starts.')
+        print('Commands: people, reset "Name", remove "Name", chips 1000. Without one, the server starts.')
         return 2
     if key_of(name) not in accounts.people:
         print(f"Nobody here is called {name}.")

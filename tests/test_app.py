@@ -181,13 +181,13 @@ def test_pictures_on_dice(app):
 
     class Line:
         skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], []), A.net.deque(), []
-        holding, large = [], {}
+        holding, large, purse, looks = [], {}, None, {}
         look = staticmethod(lambda *what: said.append(what))
         say = staticmethod(lambda **what: said.append(what))
     line = Line()
     for _ in range(3):
         app.ui.skins.keep_up(line)
-    assert said == [(*cfg.me[2:], "star", ""), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
+    assert said == [(*cfg.me[2:], "star", "", ""), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
     line.pictures.append(("star", data[:-1], False))
     app.ui.skins.keep_up(line)
     assert app.ui.skins.get("star") is None, "not what was announced"

@@ -51,6 +51,8 @@ class Skins:
                 del self.large[skin]
             if cfg.skin not in wear:            # a new one goes on at once
                 cfg.skin = next((s for s in wear if s not in cfg.wear), "")
+            if cfg.face not in wear:
+                cfg.face = ""
             if cfg.back not in hold:
                 cfg.back = next((s for s in hold if s not in cfg.hold), "")
             cfg.skins, cfg.wear, cfg.hold, cfg.large = skins, wear, hold, line.large
@@ -65,7 +67,9 @@ class Skins:
                     path.write_bytes(data)
                 except OSError:
                     pass
-        for skin in {*cfg.wear, *cfg.hold, *line.wearing, *line.holding} & set(cfg.skins):
+        news = (line.purse or {}).get("news") or {"ranking": []}
+        faces = {look[2] for look in line.looks.values()} | {skin for row in news["ranking"] for skin in row[4:]}
+        for skin in {*cfg.wear, *cfg.hold, *line.wearing, *line.holding, *faces} & set(cfg.skins):
             if self.asked.get(skin) != (line, cfg.skins[skin]) and self.get(skin) is None:
                 self.asked[skin] = line, cfg.skins[skin]
                 line.say(t="skin", id=skin)
@@ -76,4 +80,4 @@ class Skins:
     def forget(self):
         """Signed out: they belong to the account."""
         cfg = self.settings
-        cfg.wear, cfg.skin, cfg.hold, cfg.back = [], "", [], ""
+        cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.face = [], "", [], "", ""

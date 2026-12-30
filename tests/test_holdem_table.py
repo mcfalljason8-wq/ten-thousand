@@ -38,12 +38,13 @@ def settle(app, check=lambda t: t.mine, limit=6000):
 
 def test_setup_and_a_game_started_by_mouse(app):
     app.go_holdem()
-    tick(app, click=(740, 285))                         # 500 chips each
-    tick(app, click=(990, 417))                         # the blinds double every 10
+    tick(app, click=(740, 305))                         # 500 chips each
+    tick(app, click=(990, 425))                         # the blinds double every 10
     tick(app, click=(1150, 508))                        # antes
     tick(app, click=(1090, 615))                        # hard
     tick(app, click=(190, 655))                         # one more
-    assert app.settings.holdem == {"chips": 500, "rise": 10, "ante": True, "computers": 4, "level": "hard"}
+    assert app.settings.holdem == {"chips": 500, "rise": 10, "ante": True, "computers": 4, "level": "hard",
+                                   "tier": "casual", "buy": 500, "small": 5, "big": 10, "stake": 0, "limit": False}
     tick(app, keys=[pygame.K_RETURN])
     t = app.scene
     assert isinstance(t, T.HoldemTable) and len(t.game.names) == 5 and t.game.ante_now and t.level is AI.HARD
@@ -55,9 +56,11 @@ def test_setup_and_a_game_started_by_mouse(app):
 
 
 def test_damaged_settings(app):
-    app.settings.holdem = {"chips": 3, "rise": "x", "computers": 99, "level": [], "ante": None}
+    app.settings.holdem = {"chips": 3, "rise": "x", "computers": 99, "level": [], "ante": None,
+                           "tier": 7, "buy": 100, "small": 500, "big": 250, "stake": "x", "limit": None}
     app.settings.save()
-    assert A.Settings().holdem == {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy"}
+    assert A.Settings().holdem == {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy",
+                                     "tier": "casual", "buy": 100, "small": 20, "big": 20, "stake": 0, "limit": False}
 
 
 def test_betting_by_mouse(app):

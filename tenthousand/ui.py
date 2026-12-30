@@ -47,7 +47,7 @@ class Playing:
         wire = self.wire
         while wire.heard:
             name, text = wire.heard.popleft()
-            if self.app.overlay != "chat":
+            if self.app.overlay != "chat" or self.app.in_hall:
                 self.sounds.play("pick")
                 self.notify(f"{name}: {text}")
         if wire.ended:
@@ -137,15 +137,38 @@ class UI:
             lines[-1] = f"{lines[-1]} {word}".strip()
         return lines
 
-    def chat(self, lines, x, bottom, width, height, size, color, faded):
-        """The newest lines of a chat, as many as fit, ending at bottom."""
-        pitch, y = size * 1.35, bottom - size * .7
+    def face(self, x, y, size, look):
+        """What stands next to someone's name, with its middle at x, y: a picture they may use, or else their die.
+        look: (body, pips, picture)"""
+        body, pips, skin = look
+        art, side = self.skins.get(skin), self.px(size)
+        if not art:
+            img = dice3d.still(dice3d.FACE_UP[5], round(side * .8), body=body, pips=pips)
+        else:
+            key = "face", art, side
+            img = self._boxes.get(key)
+            if img is None:
+                img = pygame.transform.smoothscale(art.convert_alpha(), (side, side))
+                shape = pygame.Surface((side, side), pygame.SRCALPHA)
+                pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=side // 5)
+                img.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+                self._boxes[key] = img
+        self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
+
+    def chat(self, lines, x, bottom, width, height, size, color, faded, looks=None):
+        """The newest lines of a chat, as many as fit, ending at bottom. looks: name -> look, for face()."""
+        pitch, y, x0 = size * (1.35 if looks is None else 1.45), bottom - size * .7, x
         for name, text in reversed(lines):
+            look = looks and looks.get(name)
+            room = size * 1.75 if looks is not None else 0
+            x = x0 + room
             lead = self.width(f"{name}:  ", "bold", size)
-            rows = self.wrap(text, "ui", size, width, width - lead)
+            rows = self.wrap(text, "ui", size, width - room, width - room - lead)
             y -= pitch * (len(rows) - 1)
             if y < bottom - height + size * .7:
                 return
+            if look:
+                self.face(x0 + size * .7, y, size * 1.4, look)
             self.text(f"{name}:", x, y, "bold", size, faded)
             for k, row in enumerate(rows):
                 self.text(row, x + (0 if k else lead), y + pitch * k, "ui", size, color)

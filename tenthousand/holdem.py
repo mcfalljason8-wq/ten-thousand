@@ -1,6 +1,6 @@
 """Texas Hold 'Em: cards, blinds, betting, pots and the showdown. No graphics in here.
 
-Cards are numbered as in rummy.py: suit * 13 + rank - 1, with the ace as rank 1. No limit; everyone
+Cards are numbered as in rummy.py: suit * 13 + rank - 1, with the ace as rank 1. Everyone
 starts with the same chips, and whoever has all of them in the end wins."""
 import random
 from collections import Counter
@@ -97,8 +97,11 @@ class Holdem:
 
     Whoever is to act is current. When a betting round has ended current is None, and go_on()
     deals the next cards or settles the hand."""
-    def __init__(self, names, chips=1000, rise=10, ante=False, rng=None):
+    def __init__(self, names, chips=1000, rise=10, ante=False, rng=None, blinds=None, limit=False):
+        """blinds: (small, big) other than the usual ones for these chips. ante: how many chips, or True for half
+        a small blind. limit: nobody may raise by more than what is in the pot."""
         self.names, self.chips, self.rise, self.ante = list(names), chips, rise, ante
+        self.blinds, self.limit = blinds or blinds_for(chips), limit
         self.rng = rng or random.SystemRandom()
         n = len(self.names)
         self.stacks = [chips] * n
@@ -163,8 +166,8 @@ class Holdem:
             for p in first:                     # left of the button first, the button last
                 self.hands[p].append(self.deck.pop())
         scale = 2 ** self.level
-        self.small, self.big = (b * scale for b in blinds_for(self.chips))
-        self.ante_now = max(1, self.small // 2) if self.ante else 0
+        self.small, self.big = (b * scale for b in self.blinds)
+        self.ante_now = max(1, self.small // 2) if self.ante is True else self.ante * scale
         for p in self.dealt:                    # antes go straight to the middle
             self.pay(p, self.ante_now, False)
         # With only two left the button has the small blind and acts first, as everywhere.
@@ -221,6 +224,8 @@ class Holdem:
         """(least, most) to raise to, counted with what one has bet in this round. Going all in is always possible."""
         p = self.current
         most = self.bets[p] + self.stacks[p]
+        if self.limit:                          # call first, and then as much again as there is in the pot
+            most = min(most, self.high + max(self.step, self.pot + self.to_call))
         return min(most, self.high + self.step), most
 
     def act(self, do, to=0):
@@ -256,6 +261,36 @@ class Holdem:
         if self.current is None:
             self.call_off()
         return chips
+
+    def quit(self, p):
+        """Someone gets up from the table: their hand is folded and what they bet stays in the pot.
+        Returns the chips they take along."""
+        if self.phase != OVER and p in self.live:
+            self.folded.add(p)
+            if self.current == p:
+                self.turn_after(p)
+                over = self.current is None
+            elif self.current is not None:      # perhaps nobody is left to bet against
+                q = self.current
+                over = len(self.live) < 2 or len(self.able) == 1 and self.bets[q] >= max(
+                    self.bets[o] for o in self.live if o != q)
+                if over:
+                    self.current = None
+            else:
+                over = False                    # the round had ended already
+            if over:
+                self.call_off()
+        chips, self.stacks[p] = self.stacks[p], 0
+        self.gone.setdefault(p, (self.hand_no, self.began[p]))
+        return chips
+
+    def buy(self, p):
+        """New chips for someone who has none, between two hands."""
+        if self.phase != OVER or self.stacks[p] or self.winners:
+            return False
+        self.stacks[p] = self.chips
+        self.gone.pop(p, None)
+        return True
 
     def call_off(self):
         """A betting round is over: whatever nobody matched goes back to its owner."""
@@ -318,7 +353,7 @@ class Holdem:
             self.results.append((chips, winners))
         for p in self.dealt:
             self.stacks[p] += self.won[p]
-            if not self.stacks[p]:
+            if not self.stacks[p] and p not in self.gone:
                 self.gone[p] = self.hand_no, self.began[p]
         self.phase = OVER
 

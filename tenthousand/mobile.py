@@ -117,6 +117,10 @@ class Screen(UI):
         self.put("D", float(x), float(y), float(side * self.s), *(f"{v:.4f}" for row in r for v in row),
                  self.ink(body), self.ink(pips), int(dim), self.skins.get(skin) or "")
 
+    def face(self, x, y, size, look):
+        """What stands next to someone's name."""
+        self.die(x, y, size * .85, dice3d.FACE_UP[5], *look)
+
     def card(self, x, y, w, card, share=1.0, dim=False, back=""):
         """A playing card with its top left corner at x, y; card None is the back, with the picture called
         back if there is one. share: how much of its width shows while it turns over."""
@@ -1170,8 +1174,8 @@ class OnlineLobby(RummyOptions, Lobby):
             for i, line in enumerate(lines):
                 ui.text(line, 30, ui.H - 190 + 36 * (i - (len(lines) - 1) / 2), "bold", 27, BRASS)
 
-    def draw_die(self, x, y, body, pips, skin=""):
-        self.ui.die(x, y, 46, dice3d.FACE_UP[5], body, pips, skin)
+    def draw_face(self, x, y, name, body, pips, skin=""):
+        self.ui.face(x, y, 54, self.wire.looks.get(name, (body, pips, skin)))
 
     def box(self, label, y, thing, name, limit, hint="", color=INK):
         """A labelled text box for thing.name; passwords as dots."""
@@ -1294,7 +1298,7 @@ class OnlineLobby(RummyOptions, Lobby):
             ui.text("Nobody else right now.", 50, top + 114, "ui", 28, FADED)
         for i, p in enumerate(shown):
             y = top + 122 + 76 * i
-            self.draw_die(74, y, p["body"], p["pips"])
+            self.draw_face(74, y, p["name"], p["body"], p["pips"])
             ui.text(p["name"], 112, y - 14, "handb", 30, INK)
             ui.text(STATES.get(p["state"], ""), 114, y + 20, "ui", 23, FADED)
             label, able = self.invite_button(p)
@@ -1361,7 +1365,10 @@ class OnlineLobby(RummyOptions, Lobby):
                 self.add_computer()
             for i, (name, cpu, body, pips, _) in enumerate(wire.players):
                 y = 256 + pitch * i
-                self.draw_die(74, y, body, pips, wire.wearing[i])
+                if cpu:
+                    ui.face(74, y, 54, (body, pips, ""))
+                else:
+                    self.draw_face(74, y, name, body, pips, wire.wearing[i])
                 ui.text(name, 116, y, "handb", 33, INK)
                 ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
                 ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
@@ -1388,6 +1395,7 @@ class OnlineLobby(RummyOptions, Lobby):
 # ---- the app -----------------------------------------------------------------------------
 class Phone(A.App):
     go_holdem = None                    # not made for the phone yet
+    PLAYS = "dice", "rummy"
 
     def __init__(self, platform, size=(1080, 2340, 0, 0)):
         self.platform = platform
@@ -1427,6 +1435,13 @@ class Phone(A.App):
 
     def nudge(self):
         self.platform.buzz(True)
+
+    def show_notice(self, text, alpha):
+        ui = self.ui
+        text = ui.fit(text, "bold", 28, 600)
+        w = ui.width(text, "bold", 28) + 60
+        ui.box((W / 2 - w / 2, 8, w, 62), PAPER, 31, (150, 48, 40), 3, alpha)
+        ui.text(text, W / 2, 38, "bold", 28, INK, "center", alpha)
 
     def awake(self, on):
         """The others see "away" while the phone shows something else."""
@@ -1567,7 +1582,7 @@ class Phone(A.App):
         ui.text("In this room", 50, 92, "handb", 42, INK)
         for i, (name, cpu, body, pips, here) in enumerate(wire.players):
             y = 162 + 66 * i
-            ui.die(74, y, 40, dice3d.FACE_UP[5], body, pips)
+            ui.face(74, y, 50, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, wire.wearing[i])))
             ui.text(name, 114, y, "handb", 32, INK)
             sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
             what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"
