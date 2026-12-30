@@ -220,6 +220,8 @@ class Room:
             return f"Your game is too old to show {self.title}. Please update it."
         if not self.match:
             return "That game has not started yet."
+        if not self.people:
+            return "Everyone has left that game."
         if len(self.watchers) >= MAX_WATCHERS:
             return "Too many people are watching that game already."
         return None
@@ -702,7 +704,7 @@ class Server:
             p.send(t="hall", people=state[0], looks=looks, rooms=[{
                 "room": r.id, "game": r.game, "names": [s.name for s in r.seats],
                 "playing": r.match is not None, "pro": getattr(r.rules, "pro", False),
-                "watch": r.match is not None and r.game in p.games,
+                "watch": r.match is not None and bool(r.people) and r.game in p.games,
                 "open": r.match is None and len(r.seats) < MAX_PLAYERS,
                 "mine": any(s.key == p.key and s.person is None for s in r.seats)} for r in self.rooms.values()])
 

@@ -1602,7 +1602,6 @@ class App:
         self.felt = pygame.image.load(str(ASSETS / "felt.png")).convert()
         self._backdrops = {}
         self.overlay = None
-        self.series = None              # the connection whose pro series popped up already
         self.running = True
         self.scene = Home(self)
         self.go_online()
@@ -1621,6 +1620,7 @@ class App:
     def go_setup(self):
         self.overlay, self.scene = None, Setup(self)
 
+    series = None                       # the connection whose pro series popped up already
     TABLES = {"rummy": RummyTable, "holdem": HoldemTable}       # those that come from the server as a view of the cards
     PLAYS = tuple(net.GAMES)            # what this device can play online
 

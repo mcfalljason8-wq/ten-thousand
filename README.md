@@ -17,11 +17,11 @@ can play each other.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
-- **Texas Hold 'Em:** on the PC. Casual, where the last one with chips wins, or pro, online: buy in from a purse that lasts
+- **Texas Hold 'Em:** casual, where the last one with chips wins, or pro, online: buy in from a purse that lasts
   for a month, with your own blinds, ante and pot limit, and leave with your chips at any time. Everyone gets chips every
   day, and more for the first casual win of the day against easy, medium and hard computers. On the 1st whoever has
   the most chips is announced as the champion of the month, and everyone starts again. The server keeps this in `purses.json`.
-- **Looking on:** on the PC, **Watch** in the lobby shows any game that is under way, without anybody's cards.
+- **Looking on:** **Watch** in the lobby shows any game that is under way, without anybody's cards.
 - **Shaking the dice:** on a phone, shake it. On a PC, hold the mouse button on the felt, shake, and let go. The buttons
   still work as well.
 - **Keys in 10,000:** Space rolls, Enter or B banks, A picks the best dice, S goes for the straight when offered, 1-6 picks a die by its face, Esc pauses, F11 full screen.

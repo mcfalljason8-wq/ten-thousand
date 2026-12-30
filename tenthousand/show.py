@@ -389,7 +389,10 @@ class Podium(Stage):
             if a:
                 self.others(a)
                 if news:
-                    ui.text(news, w / 2, 134 if wide else 162, "bold", 20 if wide else 28, WHITE, "center", a)
+                    size = 20 if wide else 28
+                    while size > 14 and ui.width(news, "bold", size) > w - 40:
+                        size -= 1
+                    ui.text(news, w / 2, 134 if wide else 162, "bold", size, WHITE, "center", a)
         self.sparks()
 
     def step(self, k, t):

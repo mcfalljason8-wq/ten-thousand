@@ -10,6 +10,8 @@ from tests import test_net as N
 from tests import test_rummy_net as RN
 from tests.test_net import place, tick, until, world  # noqa: F401
 from tenthousand import app as A
+from tenthousand import holdem as H
+from tenthousand import holdem_match as HM
 from tenthousand import mobile as M
 from tenthousand import net, update
 from tenthousand import rummy as R
@@ -313,6 +315,192 @@ def test_setup_by_touch(touch):
     assert "leave" in platform.log
 
 
+def bet(touch):
+    """Whatever the buttons of the table offer."""
+    touch.go()
+    low = touch.phone.ui.pt(0, touch.phone.ui.H - 120)[1]       # below the table, where it may say the same
+    live = {t: at for t, at in touch.labels().items() if at[1] > low or t in ("Min", "½ pot", "Pot", "+")}
+    raises = [t for t in live if t.startswith(("Raise to ", "Bet ", "All in "))]
+    if raises and random.random() < .5:
+        if "Pot" in live and random.random() < .5:
+            touch.tap(random.choice(("Min", "½ pot", "Pot", "+")))
+            raises = [t for t in touch.labels() if t.startswith(("Raise to ", "Bet ", "All in "))]
+        touch.tap(raises[-1])
+    else:
+        touch.tap(next(t for t in live if t == "Check" or t.startswith(("Call ", "All in "))))
+
+
+@pytest.mark.parametrize("size,computers", [((1080, 2340), 3), ((720, 1280), 5), ((1600, 2000), 1)])
+def test_holdem_by_touch(touch, size, computers):
+    touch.size = size
+    phone = touch.phone
+    phone.settings.holdem.update(computers=computers)
+    touch.go(1, "back")
+    touch.tap("Texas Hold ’Em")
+    touch.tap("500")
+    touch.tap("every 5")
+    touch.tap("Medium")
+    touch.tap("Start game")
+    t = phone.scene
+    assert isinstance(t, M.HoldemTable) and len(t.game.names) == computers + 1 and t.game.rise == 5 and t.game.chips == 500
+    for _ in range(30_000):
+        if t.mode == "over":
+            break
+        if t.mine:
+            bet(touch)
+        elif t.steps:
+            touch.go()
+            touch.tap(t.steps[0][0]) if t.steps and t.steps[0][2] else None
+        else:
+            touch.go()
+    assert t.game.winners
+    touch.go(3)
+    touch.tap("Last hand")
+    touch.tap("Back")
+    touch.tap("Play again")
+    assert isinstance(phone.scene, M.HoldemTable) and phone.scene is not t
+    touch.tap("Log")
+    touch.tap("Close")
+    touch.go(1, "back")
+    touch.tap("Rules")
+    touch.tap("The hands")
+    assert "Royal flush" in (touch.go() and touch.labels())
+    touch.tap("Back")
+    touch.go(1, "back")
+    touch.tap("End game, change setup")
+    assert isinstance(phone.scene, M.HoldemSetup)
+    touch.tap("Pro")
+    touch.go()
+    assert "Your pro purse is kept on the server" in touch.labels()
+
+
+def test_sliding_the_bet_with_a_finger(touch):
+    phone = touch.phone
+    t = phone.scene = M.HoldemTable(phone, ["Ann", "Bo", "Cy"], 1000, 0, False, random.Random(1), "easy")
+    while not t.mine:
+        touch.go()
+    touch.go()
+    least, most = t.limits()
+    at = lambda x: "{} {}".format(*phone.ui.pt(x, phone.ui.H - 145))
+    touch.go(1, f"down {at(130)}")
+    assert t.sliding and t.bet == least
+    touch.go(1, f"move {at(360)}")
+    middle = t.bet
+    assert least < middle < most
+    touch.go(1, f"move {at(700)}")
+    assert t.bet == most == 1000
+    touch.go(1, "up")
+    touch.go(3)
+    assert not t.sliding and t.bet == most, "it stays when the finger is gone"
+    touch.go(1, f"down {at(360)}")
+    touch.go(1, f"tap {at(360)}")
+    touch.go(2)
+    assert t.bet == middle, "a tap is enough"
+    touch.tap("−")
+    assert t.bet == middle - t.game.small
+
+
+@pytest.mark.parametrize("pro", [True, False])
+def test_holdem_phone_against_pc(world, place, monkeypatch, pro):
+    monkeypatch.setattr(HM, "PACE", {k: (.01, .02) if k == "think" else .03 for k in HM.PACE})
+    touch, pc = Touch(), world()
+    phone = touch.phone
+    N.enter(phone, place, "Zoe")
+    N.enter(pc, place, "PC")
+    until(lambda: pc.scene.where == "hall" and phone.scene.where == "hall" and phone.line.purse and pc.line.purse and pc.line.people, phone, pc)
+    phone.settings.holdem.update(tier="pro" if pro else "casual", buy=300, small=5, big=10, limit=True)
+    touch.tap("New game")
+    touch.tap("Texas Hold ’Em")
+    touch.tap("Open game")
+    until(lambda: pc.line.rooms, phone, pc)
+    pc.line.join(pc.line.rooms[0]["room"])
+    until(lambda: len(phone.line.players) == 2, phone, pc)
+    touch.tap("Add computer")
+    until(lambda: len(phone.line.players) == 3, phone, pc)
+    touch.tap("Start game")
+    until(lambda: all(getattr(a.scene, "KEY", "") == "holdem" and a.scene.wire for a in (phone, pc)), phone, pc)
+    t, room = phone.scene, place.room
+    assert isinstance(t, M.HoldemTable) and t.pro == pro
+
+    def play(*who):
+        for a in who or (phone, pc):
+            if a.scene.mine:
+                a.scene.act(H.CALL if a.scene.game.to_call else H.CHECK)
+        return t.game.hand_no > 2 or t.game.winners
+    until(play, phone, pc, seconds=30, dt=.3)
+    if not pro:
+        phone.close()
+        return
+    until(lambda: (play(pc), t.mine)[1], phone, pc, seconds=30, dt=.3)
+    if not t.game.put[t.ME]:
+        t.act(H.RAISE, t.limits()[0])
+        until(lambda: t.asked <= 0, phone, pc)
+    if t.game.phase != H.OVER and t.ME in t.game.live:
+        touch.tap("Leave")
+        assert phone.scene is t and "Sure?" in (touch.go() and touch.labels()), "there is something to lose"
+        touch.tap("Sure?")
+    else:
+        t.quit_game()
+    assert isinstance(phone.scene, M.HoldemSetup)
+    until(lambda: phone.line.purse["table"] == 0, phone, pc)
+    until(lambda: phone.overlay == "months", phone, pc)
+    touch.tap("Back")
+    assert phone.overlay is None and room.seats
+    phone.close()
+
+
+@pytest.mark.parametrize("game", ["dice", "rummy", "holdem"])
+def test_watching_on_the_phone(world, place, game):
+    touch, pc = Touch(), world()
+    phone = touch.phone
+    pc.settings.game = game
+    N.enter(phone, place, "Zoe")
+    N.enter(pc, place, "PC")
+    until(lambda: pc.scene.where == "hall" and phone.scene.where == "hall", phone, pc)
+    pc.scene.new_game()
+    until(lambda: pc.line.room is not None, phone, pc)
+    pc.scene.add_computer()
+    until(lambda: len(pc.line.players) == 2, phone, pc)
+    pc.line.say(t="start")
+    until(lambda: phone.line.rooms and phone.line.rooms[0]["watch"], phone, pc)
+    touch.tap("Watch")
+    until(lambda: phone.line.watching and phone.scene.wire, phone, pc)
+    N.tick(phone, pc)
+    until(lambda: pc.line.watchers == ["Zoe"], phone, pc)
+    pc.line.talk("Look at this")
+    until(lambda: phone.line.unread == 1, phone, pc)
+    touch.go()
+    touch.tap("Chat 1")
+    assert "Watching: Zoe" in (touch.go() and touch.labels()) and "Look at this" in touch.labels()
+    touch.tap("Say something")
+    touch.go(1, "text Wow")
+    until(lambda: pc.line.chat and pc.line.chat[-1] == ("Zoe", "Wow"), phone, pc)
+    touch.tap("Lobby")
+    touch.tap("Say something")
+    touch.go(1, "text Anyone?")
+    until(lambda: pc.line.hall_chat and pc.line.hall_chat[-1] == ("Zoe", "Anyone?"), phone, pc)
+    touch.tap("Back to game")
+    if game == "dice":
+        touch.go(1, "back")
+    touch.tap("Stop watching")
+    until(lambda: phone.line.room is None and isinstance(phone.scene, M.OnlineLobby), phone, pc)
+    until(lambda: not pc.line.watchers, phone, pc)
+    phone.close()
+
+
+def test_choosing_the_picture_next_to_my_name(touch, place):
+    phone = touch.phone
+    N.enter(phone, place, "Zoe")
+    until(lambda: phone.scene.where == "hall" and phone.line.skins is None, phone)
+    touch.go(3)
+    cfg = phone.settings
+    cfg.skins, cfg.wear = {"star": ("Star", "0" * 16)}, ["star"]
+    phone.scene.view = "account"
+    touch.tap("Picture: as my dice")
+    assert cfg.face == "star" and "Picture: Star" in (touch.go() and touch.labels())
+    phone.close()
+
+
 def test_every_screen_stays_on_the_page(touch):
     phone = touch.phone
     phone.settings.set_rule(house=True)
@@ -377,6 +565,73 @@ def test_every_screen_stays_on_the_page(touch):
         lobby.view, lobby.guest = "new", "WWWWWWWWWWWW"
         for phone.settings.game in ("dice", "rummy"):
             check()
+        wire.games, wire.can, wire.purse, phone.settings.game = set(net.GAMES), {"pro", "hall", "watch"}, dict(PURSE), "holdem"
+        poker = phone.settings.holdem
+        for poker["tier"], poker["buy"], poker["limit"] in (("casual", 500, False), ("pro", 100_000, True), ("pro", 100, False)):
+            check()
+        lobby.view = "account"
+        phone.settings.wear, phone.settings.skins = ["star"], {"star": ("W" * 20, "0" * 16)}
+        phone.settings.face = "star"
+        check()
+        phone.settings.wear, phone.settings.skins, phone.settings.face, lobby.view = [], {}, "", ""
+        check()
+        phone.go_holdem()
+        phone.series = wire
+        poker["computers"] = 5
+        for poker["tier"] in ("casual", "pro"):
+            for poker["level"] in AI.LEVELS:
+                check()
+            for phone.overlay in ("months", "scoring", "records"):
+                phone.book = "holdem"
+                for phone.help_hands in (False, True):
+                    check()
+            phone.overlay, phone.book = None, "dice"
+        phone.line = None
+        check()
+        phone.line = wire
+        wire.purse["news"] = {"month": "2026-09", "ranking": [("W" * 12, 9_999_999, (1, 2, 3), (4, 5, 6), "", "")] * 6}
+        touch.go(100)
+        phone.scene.stage.skip()
+        check()
+        phone.scene.stage, wire.purse["news"] = None, None
+        wire.room, wire.game, wire.rules = 1, "holdem", HM.HoldemRules(True, 100_000, 0, False, "easy", 5000, 5000, 5000, True)
+        lobby = phone.scene = M.OnlineLobby(phone)
+        check()
+        phone.settings.game, seats = "dice", wire.players
+        wire.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(6)]
+        wire.wearing, wire.watchers = [""] * 6, ["WWWWWWWWWWWW"] * 9
+        for wire.you in (0, 1, -1):
+            wire.watching = wire.you < 0
+            match = HM.HoldemMatch([p[0] for p in wire.players], wire.rules, lambda: 0, random.Random(2))
+            wire.view = match.view(wire.you if wire.you >= 0 else None, True)
+            poker = phone.scene = M.HoldemTable.online(phone, wire)
+            for poker.wait in (9, 0):
+                for poker.leaving in (0, 3):
+                    for phone.overlay in (None, "pad", "menu", "scoring"):
+                        check()
+                    for phone.in_hall in (False, True):
+                        phone.overlay = "chat"
+                        check()
+            phone.overlay = None
+            poker.toast = ["That folds your hand, and the 1,000,000 you put in are lost. Press again to leave.", 9]
+            check()
+            poker.toast = None
+        wire.players, wire.wearing, wire.watchers, wire.watching = seats, [""] * 5, [], False
+        for n in range(2, 7):
+            poker = phone.scene = M.HoldemTable(phone, ["WWWWWWWWWWWW"] * n, 5000, 5, True, random.Random(n), "easy")
+            while poker.mode != "over":
+                if poker.mine:
+                    check()
+                    poker.act(H.RAISE, poker.limits()[1]) if poker.game.can_raise and poker.game.hand_no % 2 else poker.act(H.CALL if poker.game.to_call else H.CHECK)
+                elif poker.game.phase == H.OVER and poker.after > poker.reveal:
+                    check()
+                    poker.skip_game() if poker.ME in poker.game.gone else poker.game.winners or poker.next_hand()
+                touch.go()
+            touch.go(3)
+            check()
+            poker.details = True
+            check()
+        phone.settings.game = "dice"
         wire.room, lobby.view, wire.game, wire.rules = 1, "", "rummy", T.RummyRules(100_000, "medium", True)
         check()
         match = RN.RM.RummyMatch([p[0] for p in wire.players], wire.rules, lambda: 0, random.Random(1))
@@ -437,6 +692,11 @@ def test_every_screen_stays_on_the_page(touch):
         phone.go_setup()
 
 
+PURSE = {"chips": 9_999_999, "table": 100_000, "daily": 100_000, "high": 9_999_999, "hands": 99_999, "won": 99_999, "pot": 999_999, "beat": [],
+         "month": "2026-09", "ranking": [("WWWWWWWWWWWW", 9_999_999, 9_999_999)] * 8, "past": [("2026-09", "WWWWWWWWWWWW", 9_999_999)] * 12,
+         "peaks": [("WWWWWWWWWWWW", 9_999_999)] * 12, "news": None}
+
+
 class Wire(net.Online):
     """A line that says whatever a screen needs."""
     def __init__(self):
@@ -444,7 +704,7 @@ class Wire(net.Online):
         self.ended = None
         self.people = [dict(name=f"{i:02}WWWWWWWWWW", state=s, body=(1, 2, 3), pips=(4, 5, 6))
                        for i, s in enumerate(["lobby", "waiting", "playing", "away"] * 4)]
-        self.rooms = [dict(room=i, game="rummy" if i % 2 else "dice", names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0) for i in range(20)]
+        self.rooms = [dict(room=i, game="rummy" if i % 2 else "dice", names=["WWWWWWWWWWWW"] * 6, playing=False, open=i < 4, mine=i == 0, watch=i % 3 == 1, pro=i % 3 == 0) for i in range(20)]
         self.players = [["WWWWWWWWWWWW", i > 3, (1, 2, 3), (4, 5, 6), i != 2] for i in range(5)]
         self.wearing = [""] * 5
         self.chat.extend(("WWWWWWWWWWWW", text) for text in ("W" * 200, "short", "many words " * 18) * 5)
@@ -597,6 +857,15 @@ for _ in range(20000):
     elif t.mode == "over" and t.game.winners: break
     elif t.mode == "over": t.next_step()[1]()
     elif t.mine: t.think()
+assert t.game.winners
+for phone.overlay in ("menu", "scoring", "pad"): go()
+phone.overlay = None; phone.go_holdem(); go()
+t = phone.scene = mobile.HoldemTable(phone, ["A", "B", "C"], 500, 5, level="medium")
+for _ in range(20000):
+    go()
+    if t.mode == "over": break
+    if t.mine: t.think()
+    elif t.steps: t.steps[0][1]()
 assert t.game.winners
 for phone.overlay in ("menu", "scoring", "pad"): go()
 phone.settings.token = "t"; phone.overlay = None; phone.go_lobby("why"); go(); phone.settings.server = "x y"; phone.scene.connect(); go(3 and ""); go(); phone.close()

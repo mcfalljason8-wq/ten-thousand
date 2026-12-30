@@ -422,7 +422,8 @@ class Online:
             you, owner = msg["you"], msg["owner"]
             if not (len(players) <= MAX_PLAYERS and type(you) is int and -(kind == "start") <= you < len(players)):
                 raise ValueError("bad table")
-            if kind == "start" and len(players) < 2 or type(owner) is not int:
+            # Nobody runs a game while all its players are away; one can still look on.
+            if kind == "start" and len(players) < 2 or type(owner) is not int and not (owner is None and you < 0):
                 raise ValueError("bad table")
             self.game = msg.get("game", "dice")
             if self.game not in self.plays:

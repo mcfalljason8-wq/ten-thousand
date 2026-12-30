@@ -394,9 +394,8 @@ def test_a_whole_game_with_someone_watching(world, place, quick):
                 same(x, room)
             checks = 1
     assert checks and a.scene.podium and c.scene.podium
-    won = room.match.game.winners[0]
-    if won < 2:
-        until(lambda: apps[won].line.purse["chips"] == 2000, *apps)
+    winner = room.seats[room.match.game.winners[0]].name
+    until(lambda: all(x.line.purse["chips"] == (2000 if x.line.name == winner else 1000) for x in apps), *apps)
     tick(a, b, c)
     a.scene.leave_result()
     until(lambda: a.line.room is not None and isinstance(a.scene, A.Lobby) and isinstance(c.scene, A.Lobby) and c.line.room is None, a, b, c)
@@ -554,3 +553,25 @@ def test_watching_the_other_games(world, place, game):
     tick(c)
     c.scene.quit_game()
     until(lambda: isinstance(c.scene, A.Lobby) and not a.line.watchers, a, b, c)
+
+
+@pytest.mark.parametrize("game", ["dice", "rummy", "holdem"])
+def test_nobody_is_left_to_watch(still, game):
+    ann, cy, late = guest(still, "Ann"), guest(still, "Cy"), guest(still, "Di")
+    ann.say(t="create", game=game, rules={})
+    ann.say(t="computer")
+    ann.say(t="start")
+    [room] = still.rooms.values()
+    cy.say(t="watch", room=room.id)
+    ann.say(t="leave")
+    if room.id in still.rooms:                      # it is kept for a while, in case she comes back
+        late.say(t="watch", room=room.id)
+        assert late.person not in room.watchers
+        [line] = late.last("hall")["rooms"]
+        assert not line["watch"]
+    line = net.Online("", "Cy", (1, 2, 3), (4, 5, 6), token="t")
+    start = {**cy.last("start"), "owner": None}
+    line.take(json.loads(json.dumps(start)))
+    assert line.watching and line.runner == "someone" and not line.runs
+    with pytest.raises(ValueError):
+        line.take({**json.loads(json.dumps(start)), "you": 0})

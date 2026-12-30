@@ -15,6 +15,8 @@ from pathlib import Path
 os.environ.update(SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", APPDATA=str(Path("pc-data").resolve()))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tenthousand import app as A  # noqa: E402
+from tenthousand import holdem as H  # noqa: E402
+from tenthousand import holdem_table as HT  # noqa: E402
 from tenthousand import rummy_table as T  # noqa: E402
 from tenthousand import server as S  # noqa: E402
 from tests import test_rummy_net as RN  # noqa: E402
@@ -38,6 +40,8 @@ def rest(seconds):
                 act(pc.scene)
             elif isinstance(pc.scene, T.RummyTable):
                 RN.act(pc)
+            elif isinstance(pc.scene, HT.HoldemTable) and pc.scene.mine:
+                pc.scene.act(H.CALL if pc.scene.game.to_call else H.CHECK)
         time.sleep(.01)
 
 
@@ -194,6 +198,40 @@ def play_rummy(seconds, stop=lambda: False):
             rest(.3)
 
 
+def play_holdem(seconds, stop=lambda: False):
+    """Check, call and now and then bet, hand after hand."""
+    end, k, shots = time.monotonic() + seconds, 0, set()
+    while time.monotonic() < end and not stop():
+        seen = screen()[1]
+        low = max((at[1] for at in seen.values()), default=0) - 60      # the buttons are below everything else
+        live = [t for t, (_, y, on) in seen.items() if on and (y > low or t == "½ pot")]
+        bet = next((t for t in live if t.startswith(("Bet ", "Raise to "))), None)
+        call = next((t for t in live if t == "Check" or t.startswith(("Call ", "All in "))), None)
+        go_on = next((t for t in live if t in ("Next hand", "See who wins", "Hurry up") or t.startswith("Buy in: ")), None)
+        if "Play again" in live:
+            return
+        if bet and "½ pot" in live and "bet" not in shots:
+            shots.add("bet")
+            adb("shell", "input", "swipe", *(str(round(v)) for v in (*between(seen, .2), *between(seen, .6), 400)))
+            rest(.4)
+            shot("holdem-bet")
+            continue
+        if go_on == "Next hand" and "end" not in shots:
+            shots.add("end")
+            shot("holdem-end")
+        label = bet if bet and k % 4 == 3 else call or go_on
+        if label:
+            k += 1
+            adb("shell", "input", "tap", *(str(round(v)) for v in seen[label][:2]))
+        rest(.4)
+
+
+def between(seen, share):
+    """A place on the slider: between − and +."""
+    (x1, y1, _), (x2, y2, _) = seen["−"], seen["+"]
+    return x1 + (x2 - x1) * share, (y1 + y2) / 2
+
+
 def press(*wanted):
     """Tap a button of Android itself. False if there is none."""
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
@@ -333,6 +371,28 @@ def main():
     tap("End game, change setup")
     tap("Back")
 
+    print("hold 'em alone", flush=True)
+    tap("Texas Hold ’Em")
+    shot("holdem-setup")
+    tap("Rules")
+    tap("The hands")
+    shot("holdem-hands")
+    tap("Back")
+    tap("500")
+    tap("Start game")
+    rest(2)
+    shot("holdem-versus")
+    drawn("^C\t", "the cards dealt")
+    shot("holdem-dealing")
+    play_holdem(60)
+    shot("holdem")
+    if "Play again" not in screen()[1]:
+        adb("shell", "input", "keyevent", "4")
+        tap("End game, change setup")
+    else:
+        tap("Change setup")
+    tap("Back")
+
     print("finding the server", flush=True)
     A.dice3d.render = lambda r, side, **k: A.pygame.Surface((4, 4))
     place = Place()
@@ -451,6 +511,53 @@ def main():
     shot("rummy-back-again")
     assert match.step > step + 8 and pc.scene.game.totals == match.game.totals, (match.step, step)
     print("rummy moves", match.step, match.game.totals)
+    adb("shell", "input", "keyevent", "4")
+    tap("End game for everyone")
+    tap("Leave")
+
+    print("hold 'em for pros against the PC", flush=True)
+    wait(lambda seen: isinstance(pc.scene, A.Lobby), "the PC out of Rummy")
+    if pc.line.room is not None:
+        pc.line.leave()
+    wait(lambda seen: pc.scene.where == "hall", "the PC back in the lobby")
+    tap("New game")
+    tap("Texas Hold ’Em")
+    tap("Pro")
+    shot("choosing-holdem")
+    tap("Open game")
+    wait(lambda seen: any(r["game"] == "holdem" for r in pc.line.rooms), "the phone's table")
+    pc.line.join(next(r["room"] for r in pc.line.rooms if r["game"] == "holdem"))
+    wait(lambda seen: "PC" in seen, "the PC at it")
+    tap("Start game")
+    wait(lambda seen: isinstance(pc.scene, HT.HoldemTable), "Hold 'Em on the PC")
+    play_holdem(120, lambda: pc.scene.game.hand_no > 2)
+    shot("holdem-against-pc")
+    assert pc.scene.game.hand_no > 2, pc.scene.game.hand_no
+    tap("Leave")
+    if "Sure?" in screen()[1]:
+        tap("Sure?")
+    wait(lambda seen: "Pro series" in seen, "the standing after a pro table")
+    shot("pro-series")
+    tap("Back")
+    wait(lambda seen: "Sit down" in seen or "Start game" in seen, "the setup")
+    pc.scene.quit_game()
+    pc.go_lobby()
+
+    print("looking on", flush=True)
+    wait(lambda seen: pc.line.room is None and pc.scene.where == "hall", "the PC in the lobby again")
+    pc.settings.game = "rummy"
+    pc.scene.new_game()
+    wait(lambda seen: pc.line.room is not None, "the PC's room")
+    pc.scene.add_computer()
+    wait(lambda seen: len(pc.line.players) == 2, "its computer")
+    pc.line.say(t="start")
+    wait(lambda seen: isinstance(pc.scene, T.RummyTable), "the PC playing")
+    tap(next(t for t in screen()[1] if t.startswith(("Play online", "Chat: "))))
+    tap("Watch")
+    wait(lambda seen: "Stop watching" in seen, "the phone looking on")
+    rest(3)
+    shot("watching")
+    tap("Stop watching")
     pc.close()
     PC.clear()
     update_itself(Path("newer/app-debug.apk").read_bytes())

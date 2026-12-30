@@ -19,6 +19,7 @@ CHOICES = (("dice", "10,000", "Six dice. Push your luck."), ("rummy", "Rummy", "
 
 
 class Lobby(RummyOptions):
+    POKER = HoldemOptions
     guest = None                        # who to invite to the game that is being chosen
 
     def __init__(self, app, note=""):
@@ -298,7 +299,7 @@ class Lobby(RummyOptions):
     @property
     def poker(self):
         """The choices for a table of Hold 'Em."""
-        options = HoldemOptions()
+        options = self.POKER()
         options.app, options.ui = self.app, self.ui
         return options
 
