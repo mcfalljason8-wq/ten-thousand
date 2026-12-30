@@ -29,7 +29,7 @@ from websockets.exceptions import ConnectionClosed
 from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, picture_for, read_color, read_dice, read_picture, read_rules, read_skin
+from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
 
@@ -42,7 +42,7 @@ CHAT = 50               # lines kept in the lobby and in each room; never writte
 ASK_AGAIN = 10          # seconds before the same person can be invited again
 TALK = 60, 15           # messages someone may send at once, and every second after that
 # Seconds to watch each move before the computer makes the next one.
-PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5, "throw": .6}
+PACE = {"rolloff": 4.5, "roll": 3.0, "keep": 3.6, "bank": 2.6, "chase": 3.0, "bust": 1.9, "start": 1.5, "throw": .6, "show": 1.0}
 THROW = 40              # seconds before the die of someone who does not throw it in the roll-off is thrown
 WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy ember fable fern flint "
          "forest garden ginger harbor hazel honey island ivory jasper kettle lantern lemon lily maple "
@@ -60,10 +60,12 @@ def clean(text, limit):
 class Skins:
     """What is in the folder "skins" beside the server. skins.json there says who may use what:
     {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody".
-    A square picture is for dice, one shaped like a card is for the back of cards."""
+    A square picture is for dice, one shaped like a card is for the back of cards. With "large": "star-large.webp"
+    there is also a large one, for when the players are introduced and for the podium."""
     def __init__(self, folder=None):
         self.path = folder and folder / "skins.json"
         self.all, self.seen = {}, None          # skin -> (name, digest, PNG, what for, accounts or None for everybody)
+        self.large = {}                         # skin -> (digest, picture)
         self.look()
 
     def look(self):
@@ -74,7 +76,7 @@ class Skins:
             stamp = None
         if stamp == self.seen:
             return False
-        self.seen, found = stamp, {}
+        self.seen, found, large = stamp, {}, {}
         try:
             for skin, about in json.loads(self.path.read_text("utf-8-sig")).items() if stamp else ():
                 data = (self.path.parent / about["picture"]).read_bytes()
@@ -83,10 +85,16 @@ class Skins:
                     raise ValueError(f"{skin!r} needs a PNG 32 to 512 pixels wide, square or shaped like a card, and a list of names")
                 found[skin] = (str(about.get("name", skin))[:20], digest, data, picture_for(data),
                                None if who == "everybody" else {key_of(str(name)) for name in who})
+                if "large" in about:
+                    data = (self.path.parent / about["large"]).read_bytes()
+                    if not read_large(data):
+                        raise ValueError(f"the large picture of {skin!r} has to be a PNG or WebP, 64 to 1600 pixels wide "
+                                         "and high, of 700 kB at most")
+                    large[skin] = read_large(data), data
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             log.error("skins.json is not usable, so nothing changed: %s", e)
             return False
-        self.all = found
+        self.all, self.large = found, large
         return True
 
     def allowed(self, key, use="dice"):
@@ -100,7 +108,7 @@ class Skins:
     def tell(self, person):
         self.dress(person)
         dice, cards = ({s: about[:2] for s, about in self.all.items() if about[3] == use} for use in ("dice", "cards"))
-        person.send(t="skins", skins=dice, wear=self.allowed(person.key), backs=cards, hold=self.allowed(person.key, "cards"))
+        person.send(t="skins", large={s: digest for s, (digest, _) in self.large.items()}, skins=dice, wear=self.allowed(person.key), backs=cards, hold=self.allowed(person.key, "cards"))
 
 
 # ---- people ----------------------------------------------------------------------------
@@ -163,6 +171,7 @@ class Room:
         self.seats, self.chat = [], deque(maxlen=CHAT)
         self.match, self.game_no = None, 0
         self.log = []                           # what happened in this game, for people coming back
+        self.watching = set()                   # who still sees the players being introduced
         self.throw_by = 0.0                     # when the roll-off goes on without waiting for anyone
         self.ready = self.quiet = 0.0           # when the last move has been watched; nobody here since
 
@@ -273,6 +282,12 @@ class Room:
         elif kind == "again":                   # they fell behind, say with the phone in a pocket
             if self.match:
                 self.table("start", seat, **self.so_far(seat))
+        elif kind == "seen":                    # the introduction of the players, or enough of it
+            self.watching.discard(person)
+            if self.match and self.match.step == 0 and not self.watching:
+                self.ready = min(self.ready, self.clock() + PACE["start"])
+                if self.game == "rummy":
+                    self.match.dealt()
         elif seat == self.owner:
             self.manage(kind, msg)
 
@@ -327,6 +342,11 @@ class Room:
             if s.person:
                 self.table("start", i, **self.so_far(i) if self.game != "dice" else {})
         self.ready = self.clock() + PACE["start"]
+        self.watching = {s.person for s in self.seats if s.person and "show" in s.person.can}
+        if self.watching:                       # the players are introduced first
+            self.ready += show_time(len(self.seats))[1] * PACE["show"]
+            if self.game == "rummy":
+                self.match.ready += show_time(len(self.seats))[1] * PACE["show"]
         self.throw_by = self.ready + THROW
 
     def want(self, person, seat, msg):
@@ -483,7 +503,9 @@ class Server:
             person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
             self.skins.dress(person)
         elif kind == "skin":
-            if msg.get("id") in list(self.skins.all):
+            if msg.get("large") is True and msg.get("id") in list(self.skins.large):
+                person.send(t="skin", id=msg["id"], large=True, data=base64.b64encode(self.skins.large[msg["id"]][1]).decode())
+            elif msg.get("id") in list(self.skins.all):
                 person.send(t="skin", id=msg["id"], data=base64.b64encode(self.skins.all[msg["id"]][2]).decode())
         elif kind == "here":
             person.here = bool(msg.get("on"))

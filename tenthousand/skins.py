@@ -1,6 +1,6 @@
 """Pictures on dice and on the back of cards. The server says who may use which ones and hands them out; this device
 keeps them, so that they also work without a connection. None of them are part of the game itself."""
-from .net import read_picture
+from .net import read_large, read_picture
 
 
 class Skins:
@@ -8,6 +8,7 @@ class Skins:
         self.settings, self.folder = settings, folder
         self.load = load                        # (skin, file) -> the picture, or None if it is damaged
         self.pictures = {}                      # skin -> its picture
+        self.large = {}                         # skin -> its large picture
         self.asked = {}                         # (line, skin) we are waiting for
         for skin in settings.wear + settings.hold:
             self.get(skin)
@@ -25,6 +26,19 @@ class Skins:
                 self.pictures[skin] = picture
         return self.pictures.get(skin)
 
+    def big_path(self, skin):
+        digest = self.settings.large.get(skin)
+        return digest and self.folder / f"{skin}-{digest}.large"
+
+    def big(self, skin):
+        """The large picture, or the usual one while there is none."""
+        if skin and skin not in self.large:
+            path = self.big_path(skin)
+            picture = self.load(skin + "+", path) if path and path.exists() else None
+            if picture:
+                self.large[skin] = picture
+        return self.large.get(skin) or self.get(skin)
+
     def keep_up(self, line):
         """Every frame while signed in: what the server says about them, and what we still need."""
         cfg = self.settings
@@ -33,17 +47,19 @@ class Skins:
             line.skins = None
             for skin in [s for s in self.pictures if skins.get(s) != cfg.skins.get(s)]:
                 del self.pictures[skin]
+            for skin in [s for s in self.large if line.large.get(s) != cfg.large.get(s)]:
+                del self.large[skin]
             if cfg.skin not in wear:            # a new one goes on at once
                 cfg.skin = next((s for s in wear if s not in cfg.wear), "")
             if cfg.back not in hold:
                 cfg.back = next((s for s in hold if s not in cfg.hold), "")
-            cfg.skins, cfg.wear, cfg.hold = skins, wear, hold
+            cfg.skins, cfg.wear, cfg.hold, cfg.large = skins, wear, hold, line.large
             cfg.save()
             line.look(*cfg.look)
         while line.pictures:
-            skin, data = line.pictures.popleft()
-            path = self.path(skin)
-            if path and read_picture(data) == cfg.skins[skin][1]:
+            skin, data, large = line.pictures.popleft()
+            path = self.big_path(skin) if large else self.path(skin)
+            if path and (read_large(data) == cfg.large[skin] if large else read_picture(data) == cfg.skins[skin][1]):
                 try:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
@@ -53,6 +69,9 @@ class Skins:
             if self.asked.get(skin) != (line, cfg.skins[skin]) and self.get(skin) is None:
                 self.asked[skin] = line, cfg.skins[skin]
                 line.say(t="skin", id=skin)
+            if skin in cfg.large and self.asked.get(skin + "+") != (line, cfg.large[skin]) and not self.big_path(skin).exists():
+                self.asked[skin + "+"] = line, cfg.large[skin]
+                line.say(t="skin", id=skin, large=True)
 
     def forget(self):
         """Signed out: they belong to the account."""

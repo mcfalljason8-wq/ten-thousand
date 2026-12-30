@@ -21,8 +21,10 @@ from .rummy_match import read_rules as read_rummy
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
 GAMES = {"dice": "10,000", "rummy": "Rummy"}      # what this version plays; older ones only know dice
-CAN = ["throw"]         # what this version does beyond that: everyone throws their own die in the roll-off
+CAN = ["throw", "show"]     # what this version does beyond that: everyone throws their own die in the roll-off,
+                            # and the players are introduced before a game
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
+LARGE = 700_000         # and for the large one of it, which is shown before and after a game
 IVORY, PIP = (244, 236, 217), (38, 30, 34)
 
 
@@ -56,6 +58,35 @@ def picture_for(data):
     if len(data) > PICTURE or data[:8] != b"\x89PNG\r\n\x1a\n" or not 32 <= w <= 512:
         return None
     return "dice" if w == h else "cards" if 1.3 <= h / w <= 1.6 else None
+
+
+def size_of(data):
+    """(width, height) of a PNG or WebP picture, or None."""
+    def number(at, size, order="little"):
+        return int.from_bytes(data[at:at + size], order)
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return number(16, 4, "big"), number(20, 4, "big")
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        if data[12:16] == b"VP8X":
+            return 1 + number(24, 3), 1 + number(27, 3)
+        if data[12:16] == b"VP8 ":
+            return number(26, 2) & 0x3fff, number(28, 2) & 0x3fff
+        if data[12:16] == b"VP8L":
+            return 1 + (number(21, 4) & 0x3fff), 1 + (number(21, 4) >> 14 & 0x3fff)
+    return None
+
+
+def read_large(data):
+    """What identifies this large picture, or None if it is not one we can use."""
+    w, h = size_of(data) or (0, 1)
+    fits = len(data) <= LARGE and 64 <= w <= 1600 and 64 <= h <= 1600 and .5 <= w / h <= 2
+    return hashlib.sha256(data).hexdigest()[:16] if fits else None
+
+
+def show_time(players):
+    """(how long each player is introduced, how long all of that takes) before a game, in seconds."""
+    each = {2: 1.5, 3: 1.2, 4: 1.0, 5: .85}.get(players, .75)
+    return each, .5 + each * players + 2.7
 
 
 def read_picture(data):
@@ -140,7 +171,8 @@ class Online:
         self.tell("")
         self.games, self.can = {"dice"}, set()  # what the server knows, and what else it does
         self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, ours for cards)
-        self.pictures = deque()                 # (skin, PNG) that have arrived
+        self.large = {}                         # those that also come large: {skin: digest}
+        self.pictures = deque()                 # (skin, picture, whether it is the large one) that have arrived
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
         self.asked = {}                         # who we invited -> when
@@ -296,9 +328,11 @@ class Online:
             skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) 
                      for s, (name, digest) in {**msg["skins"], **msg.get("backs", {})}.items()}
             skins = {s: about for s, about in skins.items() if s and re.fullmatch("[0-9a-f]{16}", about[1])}
+            self.large = {s: digest for s, digest in msg.get("large", {}).items()
+                          if s in skins and re.fullmatch("[0-9a-f]{16}", str(digest))}
             self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold"))
         elif kind == "skin":
-            self.pictures.append((read_skin(msg["id"]), base64.b64decode(msg["data"])))
+            self.pictures.append((read_skin(msg["id"]), base64.b64decode(msg["data"]), msg.get("large") is True))
         elif kind == "invite":
             self.invites = [i for i in self.invites if i["room"] != msg["room"]][-4:] + [{
                 "room": int(msg["room"]), "game": str(msg.get("game", "dice")), "by": read_name(msg["by"]),

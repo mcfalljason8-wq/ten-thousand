@@ -11,6 +11,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.util.LruCache;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /** Playing cards, painted like those of the Windows version (Art in tenthousand/rummy_table.py). */
@@ -33,6 +34,21 @@ final class Cards {
 
     private final Map<String, Bitmap> pictures;
     private final LruCache<String, Bitmap> backs = new LruCache<>(16);
+
+    private final Map<String, Bitmap> posters = new HashMap<>();
+
+    /** The back of a card in full size, for the show around a game. */
+    Bitmap poster(String name) {
+        Bitmap picture = name.isEmpty() ? null : pictures.get(name);
+        String key = name + " " + System.identityHashCode(picture);
+        Bitmap b = posters.get(key);
+        if (b == null) {
+            if (posters.size() > 7) posters.clear();
+            posters.put(key, b = picture == null ? paint(-1, 600) : back(picture, 600));
+            b.setHasMipMap(true);                       // stays smooth when it is drawn smaller
+        }
+        return b;
+    }
 
     Cards(Map<String, Typeface> fonts, Map<String, Bitmap> pictures) {
         this.fonts = fonts;

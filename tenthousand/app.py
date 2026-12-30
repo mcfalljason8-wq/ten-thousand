@@ -22,8 +22,9 @@ from .records import KINDS, LEVELS as RANKS, PAGES, Records, beats, shown
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .rummy_table import RummySetup, RummyTable
+from .show import Entry, Podium, Versus, ranked
 from .skins import Skins
-from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED,
+from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT,
                  SOFT, UI, H, Playing, W)
 
 TRAY = (30, 30, 830, 620)
@@ -70,6 +71,7 @@ class Settings:
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
+        self.large = {}                 # those we also have large: {skin: digest}
         self.wear, self.hold = [], []   # those we may use on our dice, and on the back of our cards
         self.skin = self.back = ""      # and the ones we do use
         self.token = ""                 # keeps this device signed in; the password is not kept
@@ -97,6 +99,7 @@ class Settings:
                 str(online.get(name, ""))[:100] for name in ("server", "code", "user", "token"))
             pictures = data.get("skins", {})
             self.skins = {net.read_skin(s): (str(name), str(digest)) for s, (name, digest) in pictures.get("all", {}).items()}
+            self.large = {s: str(digest) for s, digest in pictures.get("large", {}).items() if s in self.skins}
             self.wear = [s for s in pictures.get("wear", []) if s in self.skins]
             self.hold = [s for s in pictures.get("hold", []) if s in self.skins]
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
@@ -110,7 +113,7 @@ class Settings:
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy,
-                 "skins": {"all": self.skins, "wear": self.wear, "on": self.skin,
+                 "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
@@ -327,7 +330,7 @@ class Table(Playing):
         self.banner = None
         self.plan = None                # what a computer player has decided
         self.after = None               # what to do when the timer runs out
-        self.confetti = []
+        self.podium = None              # shown at the end
         self.mode = "off_wait"
         self.hold = 0.0                 # to let everyone see which dice a player takes
         self.behind = False             # asked the server for all that we missed
@@ -882,7 +885,6 @@ class Table(Playing):
     def finish(self):
         self.mode = "over"
         self.seat = None
-        self.sounds.play("win")
         if len(self.game.winners) == 1:
             winner = self.game.winners[0]
             second = max((p for p in self.game.players if p is not winner), key=lambda p: p.total)
@@ -893,9 +895,20 @@ class Table(Playing):
             self.record("quick", len(winner.history), winner, f"with {winner.total:,}")
             if self.bots and (not self.wire or self.wire.owns(self.game.players.index(winner))):
                 self.record("level", RANKS.index(self.rules.level) + 1, winner, f"{winner.total:,} to {second.total:,}")
-        colors = (BRASS, CREAM, (196, 78, 62), (62, 142, 134), (120, 134, 190))
-        self.confetti = [[random.uniform(0, W), random.uniform(-700, 0), random.uniform(110, 230),
-                          random.uniform(0, 6), random.choice(colors)] for _ in range(150)]
+        winners = self.game.winners
+        self.podium = Podium(self.app, ranked([e._replace(score=f"{p.total:,}") for e, p in zip(self.entries, self.game.players)],
+                                              [p.total for p in self.game.players]),
+                             f"{winners[0].name} wins!" if len(winners) == 1 else "It’s a tie!", not self.app.SHOW)
+
+    @property
+    def entries(self):
+        """The players as the show around the game needs them."""
+        return [Entry(p.name, f"{self.rules.level} computer" if p.cpu else "", "dice", skin, (body, pips))
+                for p, (body, pips, skin) in zip(self.game.players, self.paints)]
+
+    def versus(self):
+        computers = f" · {self.rules.level} computers" if self.bots else ""
+        return Versus(self.app, self.entries, "10,000", f"First to {WINNING_SCORE:,}{computers}", "Get ready to roll!")
 
     # -- every frame -------------------------------------------------------------
     def update(self, dt):
@@ -1173,45 +1186,24 @@ class Table(Playing):
         ui.text(text, 445, 356 + 10 * (1 - a), "display", 60, color, "center", int(255 * a))
         ui.text(sub, 445, 416, "ui", 21, CREAM, "center", int(255 * a))
 
+    @property
+    def news(self):
+        n = len(self.broken)
+        return f"{n} new record{'s' if n > 1 else ''} this game" if n else ""
+
     def draw_result(self, dt):
-        ui, game = self.ui, self.game
-        ui.shade(130)
-        for bit in self.confetti:
-            bit[1] += bit[2] * dt
-            bit[3] += dt * 5
-            if bit[1] > H + 20:
-                bit[1] = -20
-            w = 3 + 6 * abs(math.sin(bit[3]))
-            pygame.draw.rect(ui.screen, bit[4], ui.rect((bit[0] + 14 * math.sin(bit[3] * .5), bit[1], w, 12)))
-        ranks = sorted(game.players, key=lambda p: -p.total)
-        news = len(self.broken)
-        h = 230 + 46 * len(ranks) + (30 if news else 0)
-        x, y = 400, (H - h) / 2
-        ui.box((x, y, 480, h), PAPER, 12)
-        winners = game.winners
-        title = f"{winners[0].name} wins!" if len(winners) == 1 else "It’s a tie!"
-        size = 40
-        while ui.width(title, "display", size) > 430:
-            size -= 2
-        ui.text(title, 640, y + 62, "display", size, INK, "center")
-        for i, p in enumerate(ranks):
-            cy = y + 126 + 46 * i
-            won = p in winners
-            if won:
-                ui.box((x + 30, cy - 20, 420, 42), (250, 218, 140), 8)
-            ui.text(p.name, x + 48, cy, "handb" if won else "hand", 21, INK)
-            ui.text(f"{p.total:,}", x + 432, cy, "handb" if won else "hand", 21, INK, "midright")
-        if news:
-            ui.text(f"{news} new record{'s' if news > 1 else ''} this game", 640, y + h - 112,
-                    "handb", 19, RED, "center")
-        if ui.button((x + 30, y + h - 82, 130, 54), self.after_label, ink=True, size=17):
+        ui, show = self.ui, self.podium
+        show.draw(dt, self.news)
+        if not show.done:
+            if self.app.any_press():
+                show.skip()
+        elif ui.button((58, 724, 190, 54), self.after_label, size=18):
             self.after_game()
-        elif ui.button((x + 170, y + h - 82, 110, 54), "Records", ink=True, size=17):
+        elif ui.button((260, 724, 140, 54), "Records", size=18):
             self.app.show_records()
         elif not self.decides:
-            for k, line in enumerate(("Waiting for", ui.fit(self.wire.runner, "ui", 17, 140) + "…")):
-                ui.text(line, x + 370, y + h - 66 + 24 * k, "ui", 17, FADED, "center")
-        elif ui.button((x + 290, y + h - 82, 160, 54), "Play again", primary=True, key=BANK_KEYS + ROLL_KEYS):
+            ui.text(f"Waiting for {self.wire.runner}…", 1222, 750, "ui", 20, SOFT, "midright")
+        elif ui.button((982, 718, 240, 62), "Play again", primary=True, size=23, key=BANK_KEYS + ROLL_KEYS):
             self.play_again()
 
     # -- when it is over -----------------------------------------------------------
@@ -1608,6 +1600,44 @@ class App:
     def go_table(self, wire=None):
         self.overlay = None
         self.scene = RummyTable.online(self, wire) if wire and wire.game == "rummy" else Table(self, wire)
+        self.introduce()
+
+    # -- the show before a game (show.py) --
+    SHOW = True
+    intro = None                        # the players being introduced
+    introduced = None                   # the last online game that was
+
+    def introduce(self):
+        """Before a new game; not when we come back into one."""
+        wire = self.scene.wire
+        if wire:
+            game = wire.room, wire.game_no
+            if self.introduced == game or wire.log or wire.thrown or wire.step:
+                return
+            self.introduced = game
+        if self.SHOW:
+            self.intro = self.scene.versus()
+        elif wire:
+            wire.say(t="seen")
+
+    def any_press(self):
+        """A click or a key, whatever it is for."""
+        ui = self.ui
+        pressed = bool(ui.click or ui.keys)
+        ui.click, ui.keys, ui.typed = None, [], ""
+        return pressed
+
+    def draw_intro(self, dt):
+        wire = self.scene.wire
+        if wire:                        # what happens at the table waits in line
+            wire.poll()
+        if self.intro.done or self.any_press() or wire and (wire.ended or wire.room is None):
+            self.intro = None
+            if wire:
+                wire.say(t="seen")
+            self.scene.draw()
+        else:
+            self.intro.draw(dt)
 
     def go_rummy(self):
         self.overlay, self.scene = None, RummySetup(self)
@@ -2037,6 +2067,9 @@ class App:
     def frame(self, dt):
         self.keep_in_touch()
         ui, scene = self.ui, self.scene
+        if self.intro:
+            self.draw_intro(dt)
+            return
         result = isinstance(scene, Playing) and scene.mode in ("over", "sudden")
         saved = ui.mouse, ui.click, ui.keys
         before = self.overlay           # a click that opens one is not also a click in it
@@ -2050,7 +2083,8 @@ class App:
                 ui.click, ui.keys, ui.typed = None, [], ""
                 self.scene.draw()
                 return
-        scene.draw()
+        if not (result and scene.podium):       # that fills the whole window
+            scene.draw()
         if result:
             if not self.overlay:
                 ui.mouse, ui.click, ui.keys = saved

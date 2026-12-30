@@ -1,9 +1,12 @@
 """Drawing helpers. Everything is laid out on a 1280 x 800 page and scaled to
 the window, so text and shapes stay sharp at any size."""
+import math
 import sys
 from pathlib import Path
 
 import pygame
+
+from . import dice3d
 
 W, H = 1280, 800
 ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).parent.parent)) / "tenthousand" / "assets"
@@ -28,6 +31,7 @@ FONTS = {"display": ("palab.ttf", "palatinolinotype"), "ui": ("segoeui.ttf", "se
 class Playing:
     """A screen with a game under way. wire is the line to the server when it is played online."""
     kick = None                         # player the room's owner is about to remove
+    podium = None                       # the show at the end of the game
 
     def notify(self, text, brief=False):
         """Show a line over the table."""
@@ -82,7 +86,7 @@ class UI:
         w, h = screen.get_size()
         self.s = max(.3, min(w / W, h / H))
         self.ox, self.oy = (w - W * self.s) / 2, (h - H * self.s) / 2
-        self._fonts, self._texts, self._boxes = {}, {}, {}
+        self._fonts, self._texts, self._boxes, self._pictures = {}, {}, {}, {}
 
     # -- coordinates ---------------------------------------------------------
     def px(self, v):
@@ -186,9 +190,63 @@ class UI:
         pygame.draw.line(self.screen, color, self.pt(x1, y1), self.pt(x2, y2), self.px(width))
 
     def shade(self, alpha):
-        veil = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
-        veil.fill((14, 8, 6, alpha))
+        self.veil((14, 8, 6), alpha)
+
+    def veil(self, color, alpha):
+        """The whole window in a color."""
+        if alpha >= 255:
+            self.screen.fill(color)
+            return
+        veil = pygame.Surface(self.screen.get_size())
+        veil.fill(color)
+        veil.set_alpha(alpha)
         self.screen.blit(veil, (0, 0))
+
+    # -- the large things of the show around a game (show.py) --
+    def shape(self, points, color):
+        pygame.draw.polygon(self.screen, color, [self.pt(x, y) for x, y in points])
+
+    def glow(self, x, y, radius, color, strength):
+        """Light around x, y; strength 0 to 1."""
+        strength = round(strength * 10) / 10
+        key = "glow", self.px(radius) // 8 * 8, tuple(color), strength
+        if not strength or not key[1]:
+            return
+        img = self._boxes.get(key)
+        if img is None:
+            small = pygame.Surface((64, 64))
+            for i in range(64):
+                for k in range(64):
+                    far = max(0.0, 1 - math.hypot(i - 31.5, k - 31.5) / 31.5)
+                    small.set_at((i, k), [int(c * strength * far * far) for c in color])
+            img = self._boxes[key] = pygame.transform.smoothscale(small, (2 * key[1], 2 * key[1])).convert()
+        self.screen.blit(img, img.get_rect(center=self.pt(x, y)), special_flags=pygame.BLEND_RGB_ADD)
+
+    def picture(self, kind, skin, x, y, w, scale=1.0, turn=0.0, alpha=255):
+        """The large picture skin with its middle at x, y: on its own, or as the back of a card. A picture
+        that is not square takes as much room as one that is w wide and high."""
+        art = self.skins.big(skin)
+        key = kind, art, self.px(w)
+        img = self._pictures.get(key)
+        if img is None:
+            if len(self._pictures) > 24:
+                self._pictures.clear()
+            if kind == "cards":
+                from .rummy_table import Art
+                img = Art(self).make(None, key[2], art)
+            else:
+                shape = art.get_width() / art.get_height()
+                wide = key[2] * min(1.12, max(.8, math.sqrt(shape)))
+                img = pygame.transform.smoothscale(art, (round(wide), round(wide / shape)))
+            self._pictures[key] = img
+        if scale != 1 or turn:
+            img = pygame.transform.rotozoom(img, turn, scale)
+        img.set_alpha(alpha)
+        self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
+
+    def big_die(self, x, y, side, r, body, pips):
+        img = dice3d.render(r, self.px(side), body=body, pips=pips)
+        self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
 
     # -- controls ----------------------------------------------------------------
     def over(self, r):

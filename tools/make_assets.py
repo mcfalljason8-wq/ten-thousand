@@ -64,6 +64,48 @@ def scratch(sec):
     return x * np.sin(np.pi * s / sec) ** 0.6 * (0.6 + 0.4 * np.sin(2 * np.pi * 31 * s))
 
 
+def brass(freq, sec, bright=1.0):
+    """A few trumpets: many overtones that open up, a little out of tune with each other."""
+    s, x = t(sec), 0
+    for off in (.997, 1, 1.004):
+        turn = 2 * np.pi * np.cumsum(freq * off * (1 + .004 * np.sin(2 * np.pi * 5.5 * s) * np.minimum(1, s * 3))) / SR
+        x = x + sum(np.sin(k * turn) / k * np.exp(-k * .22 / bright * (1 + 2 * np.exp(-s * 25))) for k in range(1, 13))
+    return x * np.minimum(1, s / .025) * np.minimum(1, (sec - s) / .09).clip(0)
+
+
+def show():
+    """For the introduction of the players and for the podium."""
+    s = t(.5)
+    air = rng.normal(size=len(s))
+    low, high = smooth(air, 60) * 5, smooth(air, 7)
+    save("whoosh", (low * (1 - s / .5) + high * s / .5) * np.sin(np.pi * (s / .5) ** 1.6) ** 2, .5)
+    s = t(1.1)
+    drop = 2 * np.pi * np.cumsum(38 + 120 * np.exp(-s * 16)) / SR
+    crack = smooth(rng.normal(size=len(s)), 3) * np.exp(-s * 38) * .8 + smooth(rng.normal(size=len(s)), 40) * np.exp(-s * 7) * 1.6
+    save("slam", np.tanh(1.8 * (np.sin(drop) * np.exp(-s * 3.6) * 1.3 + crack)), .9)
+    ding = bell(1180, 1.2, 4.5) + .6 * bell(1773, 1.2, 6) + .35 * bell(2710, 1.2, 11)
+    save("ring", mix(1.7, [(0, ding), (.2, ding), (.4, ding * 1.2)]), .5)
+    hits, at = [], 0.0
+    while at < 1.4:
+        n = t(.13)
+        skin = np.sin(2 * np.pi * 176 * n) * np.exp(-n * 34) + smooth(rng.normal(size=len(n)), 2) * np.exp(-n * 30) * .55
+        hits.append((at, skin * rng.uniform(.75, 1) * (.25 + .75 * (at / 1.4) ** 1.5)))
+        at += .047
+    save("drums", mix(1.5, hits), .65)
+    tune = [(0, 392, .16), (.17, 392, .16), (.34, 392, .16), (.51, 523, .5), (1.05, 466, .3), (1.38, 523, 1.5)]
+    chord = {523: (392, 659), 466: (349, 587), 392: (330,)}
+    save("fanfare", mix(3.0, [(at, brass(f, sec) + sum(.55 * brass(g, sec, .8) for g in chord[f])) for at, f, sec in tune]), .6)
+    s = t(3.6)
+    roar = sum(a * smooth(rng.normal(size=len(s)), n) * (1 + .3 * np.sin(2 * np.pi * f * s + p))
+               for a, n, f, p in ((2.2, 28, .9, 0), (1.5, 14, 1.7, 1), (.35, 5, 2.3, 2)))
+    claps = np.zeros(len(s))
+    for at in rng.uniform(0, 3.4, 900):
+        n = t(.022)
+        i = int(at * SR)
+        claps[i:i + len(n)] += smooth(rng.normal(size=len(n)), int(rng.integers(3, 9))) * np.exp(-n * 190) * rng.uniform(.3, 1.4)
+    save("crowd", (roar * .35 + claps * .8) * np.minimum(1, s / .25) * np.minimum(1, (3.6 - s) / 1.6), .5)
+
+
 def sounds():
     for i in range(6):
         save(f"clack{i}", clack(rng.uniform(0.82, 1.2), rng.uniform(.5, .9)))
@@ -80,6 +122,7 @@ def sounds():
     save("hot", mix(1.1, [(i * .075, bell(f, .8, 5)) for i, f in
                           enumerate((523, 659, 784, 1046, 1318))]), 0.5)
     save("final", mix(2.2, [(0, bell(392, 2.0, 2.2)), (.38, bell(392, 1.8, 2.2))]), 0.6)
+    show()
     win = [(0, 523), (.15, 659), (.3, 784), (.45, 1046), (.75, 784), (.9, 1046), (.9, 1318), (.9, 1568)]
     save("win", mix(2.6, [(at, bell(f, 1.7, 3)) for at, f in win]), 0.6)
 

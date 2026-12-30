@@ -36,6 +36,7 @@ public class GameView extends View {
     private final Paint ruler = new Paint(words), art = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint felt = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG), dark = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint light = new Paint(), large = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final RectF box = new RectF();
     private final Dice dice = new Dice();
     private final Cards cards = new Cards(fonts, dice.skins);
@@ -111,7 +112,10 @@ public class GameView extends View {
 
     boolean skin(String name, String path) {
         Bitmap b = BitmapFactory.decodeFile(path);
-        if (b != null) dice.skins.put(name, b);
+        if (b != null) {
+            b.setHasMipMap(true);
+            dice.skins.put(name, b);
+        }
         return b != null;
     }
 
@@ -279,6 +283,37 @@ public class GameView extends View {
             case "C":
                 cards.draw(c, a);
                 break;
+            case "Y": {                 // any shape: color, corners
+                android.graphics.Path p = new android.graphics.Path();
+                p.moveTo(num(a[2]), num(a[3]));
+                for (int k = 4; k < a.length; k += 2) p.lineTo(num(a[k]), num(a[k + 1]));
+                p.close();
+                fill.setColor(ink(a[1]));
+                c.drawPath(p, fill);
+                break;
+            }
+            case "G": {                 // light around a point: x, y, radius, color
+                float x = num(a[1]), y = num(a[2]), r = num(a[3]);
+                int color = ink(a[4]), clear = color & 0xffffff;
+                light.setShader(new RadialGradient(x, y, r, new int[]{color, (color >>> 24) / 4 << 24 | clear, clear},
+                        new float[]{0, .5f, 1}, Shader.TileMode.CLAMP));
+                c.drawCircle(x, y, r, light);
+                break;
+            }
+            case "I": {                 // a large picture: middle x, y, width, scale, turn, alpha, dice or cards, name
+                Bitmap b = a[7].equals("cards") ? cards.poster(a[8]) : dice.skins.get(a[8]);
+                if (b == null) break;
+                float shape = b.getWidth() / (float) b.getHeight(), w = num(a[3]) * num(a[4]);
+                if (!a[7].equals("cards")) w *= Math.min(1.12f, Math.max(.8f, (float) Math.sqrt(shape)));
+                box.set(-w / 2, -w / shape / 2, w / 2, w / shape / 2);
+                c.save();
+                c.translate(num(a[1]), num(a[2]));
+                c.rotate(-num(a[5]));
+                large.setAlpha(Math.max(0, Math.min(255, Integer.parseInt(a[6]))));
+                c.drawBitmap(b, null, box, large);
+                c.restore();
+                break;
+            }
             case "S": {
                 float x = num(a[1]), y = num(a[2]), side = num(a[3]);
                 Bitmap b = shadow(Math.max(0, Math.min(5, (int) num(a[4]))));

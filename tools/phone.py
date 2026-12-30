@@ -75,6 +75,31 @@ class Platform:
                 veil = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
                 veil.fill(color(a[0]))
                 screen.blit(veil, (0, 0))
+            elif kind == "Y":
+                at = [float(v) for v in a[1:]]
+                pygame.draw.polygon(screen, color(a[0])[:3], list(zip(at[::2], at[1::2])))
+            elif kind == "G":
+                x, y, r = map(float, a[:3])
+                *c, strength = color(a[3])
+                small = pygame.Surface((32, 32), pygame.SRCALPHA)
+                for i in range(32):
+                    for k in range(32):
+                        far = max(0, 1 - math.hypot(i - 15.5, k - 15.5) / 15.5)
+                        small.set_at((i, k), (*c, int(strength * far * far)))
+                img = pygame.transform.smoothscale(small, (round(2 * r),) * 2)
+                screen.blit(img, img.get_rect(center=(x, y)))
+            elif kind == "I":
+                x, y, w, scale, turn = map(float, a[:5])
+                art = self.skins[a[7]] if a[7] else None
+                if a[6] == "cards":
+                    img = self.cards.make(None, round(w), art)
+                else:
+                    shape = art.get_width() / art.get_height()
+                    wide = w * min(1.12, max(.8, math.sqrt(shape)))
+                    img = pygame.transform.smoothscale(art, (round(wide), round(wide / shape)))
+                img = pygame.transform.rotozoom(img, turn, scale)
+                img.set_alpha(int(a[5]))
+                screen.blit(img, img.get_rect(center=(x, y)))
             elif kind in "BFP":
                 x, y, w, h = map(float, a[:4])
                 r = pygame.Rect(round(x), round(y), max(1, round(w)), max(1, round(h)))

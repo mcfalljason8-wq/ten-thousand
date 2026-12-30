@@ -7,6 +7,7 @@ import pygame
 from . import rummy as R
 from . import rummy_ai as ai
 from .rummy_match import RummyRules, Seen
+from .show import Entry, Podium, Versus, ranked
 from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, Playing, H
 
 TRAY, FELT = (20, 18, 945, 596), (36, 34, 913, 564)
@@ -290,6 +291,7 @@ class RummySetup(RummyOptions):
         elif ui.button((982, 716, 240, 60), "Start game", self.typed is None, True, 23, (pygame.K_RETURN, pygame.K_KP_ENTER)):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
+            app.introduce()
 
     def draw_back(self, x, y, w, button, size):
         """The back of my cards at x, y, and a button to choose another."""
@@ -325,6 +327,7 @@ class RummyTable(Playing):
     wire = None
     ME = 0                              # my seat
     lifted = None                       # where in the path I am about to pick up
+    stage = None                        # the podium, once it was needed
     asked = 0.0                         # waiting this long for the server to confirm my move
 
     def __init__(self, app, names, target, rng=None, level="easy", sudden=False):
@@ -665,7 +668,8 @@ class RummyTable(Playing):
         if self.game.phase == R.OVER:
             self.mode = "over"
             self.score()
-            self.sounds.play("win" if self.ME in self.game.winners else "bank")
+            if not self.game.winners:           # the podium has sounds of its own
+                self.sounds.play("bank")
         elif self.game.current != self.ME and not self.wire:
             self.think()
 
@@ -1077,9 +1081,41 @@ class RummyTable(Playing):
             self.duel.again()
             self.new_cards()
 
+    # -- the show before and after the game (show.py) --
+    details = False                     # the last round is shown instead of the podium
+
+    @property
+    def entries(self):
+        backs = list(self.wire.holding) if self.wire else []
+        backs += [""] * (len(self.game.names) - len(backs))
+        backs[self.ME] = backs[self.ME] or self.app.settings.back
+        note = f"{self.level.name.lower()} computer"
+        computers = [p[1] for p in self.wire.players] if self.wire else [i != self.ME for i in range(len(backs))]
+        return [Entry(name, note if cpu else "", "cards", back, ()) for name, cpu, back in zip(self.game.names, computers, backs)]
+
+    def versus(self):
+        computers = f" · {self.level.name.lower()} computers" if self.bots else ""
+        return Versus(self.app, self.entries, "Rummy", f"First to {self.game.target:,}{computers}", "Shuffle up and deal!")
+
+    @property
+    def podium(self):
+        """Once somebody has won, unless the last round is to be seen."""
+        game = self.game
+        if self.mode != "over" or not game.winners or self.details:
+            return None
+        if self.stage is None:
+            won = game.winners[0]
+            self.stage = Podium(self.app, ranked([e._replace(name=self.name(i), score=f"{game.totals[i]:,}") for i, e in enumerate(self.entries)],
+                                                 [(i == won, total) for i, total in enumerate(game.totals)]),
+                                "You win!" if won == self.ME else f"{game.names[won]} wins!", not self.app.SHOW)
+        return self.stage
+
     def draw_result(self, dt):
         if self.mode == "sudden":
             self.draw_sudden()
+            return
+        if self.podium:
+            self.draw_podium(dt)
             return
         ui, game = self.ui, self.game
         ui.shade(120)
@@ -1116,6 +1152,23 @@ class RummyTable(Playing):
         elif ui.button(right, what, primary=True, key=enter):
             act()
 
+    def draw_podium(self, dt):
+        ui, show = self.ui, self.podium
+        show.draw(dt, self.praise)
+        if not show.done:
+            if self.app.any_press():
+                show.skip()
+        elif ui.button((58, 724, 190, 54), self.leave_label, size=18):
+            self.leave_result()
+        elif ui.button((260, 724, 140, 54), "Last round", size=18):
+            self.details = True
+        elif ui.button((412, 724, 130, 54), "Records", size=18):
+            self.app.show_records()
+        elif not self.decides:
+            ui.text(f"Waiting for {self.wire.runner}…", 1222, 750, "ui", 20, SOFT, "midright")
+        elif ui.button((982, 718, 240, 62), "Play again", primary=True, size=23, key=(pygame.K_RETURN, pygame.K_SPACE)):
+            self.play_again()
+
     @property
     def praise(self):
         return f"{self.broken} new record{'s' if self.broken > 1 else ''} this round" if self.broken else ""
@@ -1142,6 +1195,7 @@ class RummyTable(Playing):
         else:
             self.app.scene = type(self)(self.app, self.game.names, self.game.target, level=self.level.name.lower(),
                                         sudden=self.game.sudden)
+            self.app.introduce()
 
     @property
     def leave_label(self):

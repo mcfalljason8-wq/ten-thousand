@@ -84,8 +84,23 @@ class Screen(UI):
         a, b = self.pt(x1, y1), self.pt(x2, y2)
         self.put("L", float(a[0]), float(a[1]), float(b[0]), float(b[1]), self.ink(color), float(width * self.s))
 
-    def shade(self, alpha):
-        self.put("V", self.ink((14, 8, 6), alpha))
+    def veil(self, color, alpha):
+        self.put("V", self.ink(color, alpha))
+
+    def shape(self, points, color):
+        self.put("Y", self.ink(color), *(float(v) for x, y in points for v in self.pt(x, y)))
+
+    def glow(self, x, y, radius, color, strength):
+        x, y = self.pt(x, y)
+        if strength > .01 and radius > 1:
+            self.put("G", float(x), float(y), float(radius * self.s), self.ink(color, 255 * strength))
+
+    def picture(self, kind, skin, x, y, w, scale=1.0, turn=0.0, alpha=255):
+        x, y = self.pt(x, y)
+        self.put("I", float(x), float(y), float(w * self.s), f"{scale:.4f}", f"{turn:.2f}", int(alpha), kind, self.skins.big(skin) or "")
+
+    def big_die(self, x, y, side, r, body, pips):
+        self.die(x, y, side, r, body, pips)
 
     def wood(self):
         self.put("W")
@@ -164,7 +179,7 @@ class Sounds(A.Sounds):
     def play(self, name, volume=1.0):
         if self.settings.sound:
             self.platform.play(name, float(volume))
-        if name in ("shake", "bust", "hot", "win"):
+        if name in ("shake", "bust", "hot", "win", "slam"):
             self.platform.buzz(name != "shake")
 
 
@@ -410,40 +425,18 @@ class Upright:
 
     # -- overlays --
     def draw_result(self, dt):
-        ui, game = self.ui, self.game
-        ui.shade(130)
-        for bit in self.confetti:
-            bit[1] += bit[2] * 1.5 * dt
-            bit[3] += dt * 5
-            if bit[1] > ui.H + 40:
-                bit[1] = -40
-            w = 5 + 10 * abs(math.sin(bit[3]))
-            ui.box((bit[0] * W / A.W + 20 * math.sin(bit[3] * .5), bit[1], w, 18), bit[4], 0)
-        ranks, news = sorted(game.players, key=lambda p: -p.total), len(self.broken)
-        h = 390 + 76 * len(ranks) + (50 if news else 0)
-        y = ui.H / 2 - h / 2
-        ui.paper((30, y, 660, h))
-        winners = game.winners
-        title = f"{winners[0].name} wins!" if len(winners) == 1 else "It’s a tie!"
-        size = 66
-        while ui.width(title, "display", size) > 600:
-            size -= 2
-        ui.text(title, W / 2, y + 84, "display", size, INK, "center")
-        for i, p in enumerate(ranks):
-            cy, won = y + 184 + 76 * i, p in winners
-            if won:
-                ui.box((60, cy - 34, 600, 68), GOLD, 12)
-            ui.text(p.name, 84, cy, "handb" if won else "hand", 34, INK)
-            ui.text(f"{p.total:,}", 636, cy, "handb" if won else "hand", 34, INK, "midright")
-        if news:
-            ui.text(f"{news} new record{'s' if news > 1 else ''} this game", W / 2, y + h - 248, "handb", 30, RED, "center")
-        if ui.button((60, y + h - 104, 292, 80), self.after_label, ink=True, key=BACK):
+        ui, show = self.ui, self.podium
+        show.draw(dt, self.news)
+        if not show.done:
+            if self.app.any_press():
+                show.skip()
+        elif ui.button((30, ui.H - 106, 325, 80), self.after_label, key=BACK):
             self.after_game()
-        elif ui.button((368, y + h - 104, 292, 80), "Records", ink=True):
+        elif ui.button((365, ui.H - 106, 325, 80), "Records"):
             self.app.show_records()
         elif not self.decides:
-            ui.text(f"Waiting for {self.wire.runner}…", W / 2, y + h - 160, "ui", 30, FADED, "center")
-        elif ui.button((60, y + h - 208, 600, 88), "Play again", primary=True, size=36):
+            ui.text(f"Waiting for {self.wire.runner}…", W / 2, ui.H - 160, "ui", 30, SOFT, "center")
+        elif ui.button((30, ui.H - 208, 660, 88), "Play again", primary=True, size=36):
             self.play_again()
 
     def draw_pad(self):
@@ -806,6 +799,7 @@ class RummySetup(RummyOptions, rummy_table.RummySetup):
         elif ui.button((400, ui.H - 122, 300, 96), "Start game", True, True, 36):
             app.settings.save()
             app.scene = RummyTable(app, players, cfg["target"], level=cfg["level"], sudden=cfg["sudden"])
+            app.introduce()
 
     def show_back(self, x, y, w, back):
         self.ui.card(x, y, w, None, back=back)
@@ -1059,6 +1053,9 @@ class RummyTable(rummy_table.RummyTable):
         if self.mode == "sudden":
             self.draw_sudden()
             return
+        if self.podium:
+            self.draw_podium(dt)
+            return
         ui, game = self.ui, self.game
         ui.shade(130)
         n, winners = len(game.names), game.winners
@@ -1095,6 +1092,23 @@ class RummyTable(rummy_table.RummyTable):
             ui.text(ui.fit(f"Waiting for {self.wire.runner}…", "ui", 28, 390), 480, y + h - 76, "ui", 28, FADED, "center")
         elif ui.button((286, y + h - 124, 394, 96), what, primary=True, size=36):
             act()
+
+    def draw_podium(self, dt):
+        ui, show = self.ui, self.podium
+        show.draw(dt, self.praise)
+        if not show.done:
+            if self.app.any_press():
+                show.skip()
+        elif ui.button((30, ui.H - 106, 236, 80), self.leave_label, key=BACK, size=26):
+            self.leave_result()
+        elif ui.button((276, ui.H - 106, 202, 80), "Last round", size=26):
+            self.details = True
+        elif ui.button((488, ui.H - 106, 202, 80), "Records", size=26):
+            self.app.show_records()
+        elif not self.decides:
+            ui.text(ui.fit(f"Waiting for {self.wire.runner}…", "ui", 30, 660), W / 2, ui.H - 160, "ui", 30, SOFT, "center")
+        elif ui.button((30, ui.H - 208, 660, 88), "Play again", primary=True, size=36):
+            self.play_again()
 
     def sudden_layout(self):
         players = sorted(self.duel.players, key=lambda p: p != self.ME)
@@ -1401,6 +1415,7 @@ class Phone(A.App):
     def go_table(self, wire=None):
         self.overlay = None
         self.scene = RummyTable.online(self, wire) if wire and wire.game == "rummy" else Table(self, wire)
+        self.introduce()
 
     def go_rummy(self):
         self.overlay, self.scene = None, RummySetup(self)

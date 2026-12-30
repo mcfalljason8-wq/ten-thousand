@@ -181,17 +181,17 @@ def test_pictures_on_dice(app):
 
     class Line:
         skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], []), A.net.deque(), []
-        holding = []
+        holding, large = [], {}
         look = staticmethod(lambda *what: said.append(what))
         say = staticmethod(lambda **what: said.append(what))
     line = Line()
     for _ in range(3):
         app.ui.skins.keep_up(line)
     assert said == [(*cfg.me[2:], "star", ""), {"t": "skin", "id": "star"}] and cfg.skin == "star", "asked for once"
-    line.pictures.append(("star", data[:-1]))
+    line.pictures.append(("star", data[:-1], False))
     app.ui.skins.keep_up(line)
     assert app.ui.skins.get("star") is None, "not what was announced"
-    line.pictures.append(("star", data))
+    line.pictures.append(("star", data, False))
     app.ui.skins.keep_up(line)
     assert app.ui.skins.get("star").get_size() == (64, 64)
     # Only on our own dice, also without a connection later on
@@ -369,8 +369,8 @@ def test_records_for_wins_busts_and_beaten_ones(app):
     assert [app.records.value(k) for k in ("win", "margin", "close", "quick")] == [10_400, 1_400, 1_400, 12]
     assert app.records.value("level") is None, "only people were playing"
     step(app)
-    y = (800 - (230 + 92 + 30)) / 2 + 352 - 55
-    step(app, click=(625, y))                   # Records button on the result
+    assert t.news == "6 new records this game"
+    step(app, click=(330, 750))                 # Records button under the podium
     assert app.overlay == "records" and app.scene is t
     step(app, keys=[pygame.K_ESCAPE])
     assert app.overlay is None and app.scene is t

@@ -72,6 +72,11 @@ def wait(check, what, seconds=40):
     raise SystemExit(f"never saw {what}")
 
 
+def drawn(pattern, what, seconds=40):
+    """Wait until something like this is drawn."""
+    wait(lambda seen: re.search(pattern, adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), what, seconds)
+
+
 def tap(label, seconds=40):
     _, labels = wait(lambda seen: label in seen and seen[label][2], label, seconds)
     adb("shell", "input", "tap", *(str(round(v)) for v in labels[label][:2]))
@@ -213,7 +218,10 @@ def picture_for(place, name):
     card.fill((240, 200, 60))
     card.blit(s, (61, 4))
     pg.image.save(card, str(folder / "arrow-cards.png"))
-    (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png", "for": [name]}
+    pg.image.save(pg.transform.smoothscale(s, (700, 500)), str(folder / "arrow-large.png"))
+    pg.image.save(pg.transform.smoothscale(card, (750, 1050)), str(folder / "arrow-cards-large.png"))
+    (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png",
+                                                          "large": f"{skin}-large.png", "for": [name]}
                                                    for skin in ("arrow", "arrow-cards")}))
     place.server.skins = S.Skins(folder)
 
@@ -276,6 +284,9 @@ def main():
     shot("rules")
     tap("Players")
     tap("Start game")
+    for k in range(4):
+        shot(f"versus{k}")
+        rest(1)
     tap("Roll your die")
     for k in range(3):
         shot(f"rolling{k}")
@@ -305,7 +316,9 @@ def main():
     tap("Back")
     tap("Medium")
     tap("Start game")
-    rest(1)
+    rest(2)
+    shot("rummy-versus")
+    drawn("^C\t", "the cards on the table")
     shot("rummy-dealing")
     play_rummy(60)
     shot("rummy")
@@ -365,11 +378,12 @@ def main():
 
     def turns():
         return isinstance(pc.scene, A.Table) and all(len(p.history) >= 2 for p in pc.scene.game.players)
-    rest(1)
+    drawn("^I\t.*\tarrow\\+$", "the large picture in the introduction")
+    shot("large-picture")
     tap("Roll your die")
     rest(2)
     shot("picture")
-    assert re.search("\tarrow$", adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), "no picture on the dice"
+    drawn("^D\t.*\tarrow$", "the picture on the dice")
     play(300, turns)
     shot("against-pc")
     assert turns(), state(pc.scene)
@@ -421,8 +435,9 @@ def main():
     wait(lambda seen: "PC" in seen, "the PC in it")
     tap("Start game")
     wait(lambda seen: isinstance(pc.scene, T.RummyTable), "Rummy on the PC")
-    rest(1)
-    assert re.search("\tarrow-cards$", adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), "no picture on the cards"
+    drawn("^I\t.*\tarrow-cards\\+$", "the large card in the introduction")
+    shot("rummy-large")
+    drawn("^C\t.*\tarrow-cards$", "the picture on the cards")
     shot("rummy-backs")
     match = place.room.match
     play_rummy(150, lambda: match.step > 45)

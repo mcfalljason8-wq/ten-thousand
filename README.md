@@ -83,6 +83,9 @@ a card, 5 by 7, is for the back of cards:
      "moon": {"name": "Moon", "picture": "moon.png", "for": "everybody"},
      "waves": {"name": "Waves", "picture": "waves.png", "for": "everybody"}}
 
+With `"large": "star-large.webp"` an entry can name a second, large picture (PNG or WebP, up to 1600 pixels wide and high and
+700 kB). It is shown when the players are introduced before a game and on the podium after it, and need not be square.
+
 Saving `skins.json` is enough for the server to read it again. Players choose a picture where they choose the colors of
 their dice, or next to their name before a game of Rummy, and everyone at the table sees it.
 
