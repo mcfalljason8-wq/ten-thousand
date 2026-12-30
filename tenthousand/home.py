@@ -7,12 +7,14 @@ from collections import namedtuple
 import pygame
 
 from . import VERSION, dice3d
+from .holdem_table import draw_chips
 from .rummy_table import Art
 from .ui import BRASS, CREAM, FADED, INK, SOFT, UI
 
 Choice = namedtuple("Choice", "key name line go")
 CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
-           Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"))
+           Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
+           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"))
 FAN = (9, 10, 11, 12, 0)                # 10 J Q K A of spades; hearts are 13 further on
 DICE = ((5, -.22, -1), (1, .12, 0), (6, .35, 1))       # face, turned by, place
 
@@ -34,6 +36,11 @@ class Home:
         pass
 
     @property
+    def choices(self):
+        """The games this device can play."""
+        return [c for c in CHOICES if getattr(self.app, c.go, None)]
+
+    @property
     def status(self):
         """What to say about being online."""
         line = self.app.line
@@ -50,12 +57,12 @@ class Home:
 
     def tiles(self):
         """(choice, where its tile is): one row for up to three games, then two or more."""
-        n = len(CHOICES)
+        n = len(self.choices)
         across = n if n <= 3 else 2 if n == 4 else 3
         rows = -(-n // across)
         gap, left, top, width, height = 26, 58, 168, 1164, 408
         w, h = (width - gap * (across - 1)) / across, (height - gap * (rows - 1)) / rows
-        for i, choice in enumerate(CHOICES):
+        for i, choice in enumerate(self.choices):
             row, k = divmod(i, across)
             here = min(across, n - row * across)        # the last row may be shorter: in the middle
             x = left + (width - here * w - (here - 1) * gap) / 2 + k * (w + gap)
@@ -109,11 +116,17 @@ class Home:
             img = dice3d.still(r, side, body=body, pips=pips, skin=ui.skins.get(self.app.settings.skin))
             ui.screen.blit(img, img.get_rect(center=(round(cx), round(cy))))
 
+    def draw_card(self, card, x, y, w, turn):
+        ui, key = self.ui, (card, self.ui.px(w), turn)
+        if key not in self.pictures:
+            self.pictures[key] = pygame.transform.rotozoom(self.art.get(card, key[1]), turn, 1)
+        ui.screen.blit(self.pictures[key], self.pictures[key].get_rect(center=tuple(map(round, ui.pt(x, y)))))
+
     def draw_rummy(self, x, y, size):
-        ui, w = self.ui, self.ui.px(size * .72)
         for k, card in enumerate(FAN):
-            key = card, w
-            if key not in self.pictures:
-                self.pictures[key] = pygame.transform.rotozoom(self.art.get(card + 13, w), -11 * (k - 2), 1)
-            cx, cy = ui.pt(x + (k - 2) * size * .36, y + (k - 2) ** 2 * size * .035)
-            ui.screen.blit(self.pictures[key], self.pictures[key].get_rect(center=(round(cx), round(cy))))
+            self.draw_card(card + 13, x + (k - 2) * size * .36, y + (k - 2) ** 2 * size * .035, size * .72, -11 * (k - 2))
+
+    def draw_holdem(self, x, y, size):
+        self.draw_card(0, x - size * .36, y - size * .04, size * .8, 9)
+        self.draw_card(13, x + size * .14, y, size * .8, -8)
+        draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)

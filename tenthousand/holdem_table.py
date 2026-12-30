@@ -1,0 +1,773 @@
+"""Texas Hold 'Em on the PC: choosing who plays, the table, chips and betting."""
+import random
+from dataclasses import replace
+
+import pygame
+
+from . import holdem as H
+from . import holdem_ai as ai
+from .rummy_table import PALE, RULE, TALL, Art, CardTable, RummySetup, Sprite
+from .show import Podium, Versus, place_name, ranked
+from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT
+
+RAIL, PAD = (22, 40, 941, 556), (980, 18, 282, 706)
+CHIP_COLORS = ((5000, (34, 156, 164)), (1000, (214, 158, 46)), (500, (138, 74, 194)), (100, (40, 40, 48)),
+               (25, (44, 150, 88)), (5, (190, 44, 40)), (1, (232, 226, 210)))
+LEVELS = (("easy", "Calls a lot, and believes everyone."),
+          ("medium", "Knows its odds, and folds bad cards."),
+          ("hard", "Reads your bets, and bluffs now and then."))
+HANDS = (("Royal flush", "10, J, Q, K, A of one suit"),
+         ("Straight flush", "five in sequence in one suit: 10 9 8 7 6 of hearts"),
+         ("Four of a kind", "four aces, or four 3s"),
+         ("Full house", "three of one rank and two of another: 8 8 8 4 4"),
+         ("Flush", "five of one suit, not in sequence: Q 10 7 6 2 of clubs"),
+         ("Straight", "five in sequence, not all of one suit: 9 8 7 6 5"),
+         ("Three of a kind", "three of one rank: J J J 7 4"),
+         ("Two pairs", "Q Q 7 7 4"),
+         ("One pair", "10 10 K 4 3"),
+         ("No pair", "the highest cards decide: an ace beats a king"))
+HELP_TEXT = ("Everyone gets two cards face down. Five more come face up in the middle, for everyone: three (the flop), "
+             "one (the turn) and one (the river), with a card burned before each.",
+             "Before the cards, and after each of those steps, there is a round of betting: fold, check, call or raise.",
+             "The two players left of the button put in the blinds. The button moves on by one seat after every hand. "
+             "With two players left, the button has the small blind.",
+             "A raise adds at least as much as the last one. All your chips are always enough to stay in, for the part of the pot you can match.",
+             "The best five of your two cards and the five in the middle win. Equal hands share the pot. "
+             "If everyone else folds, the pot is yours without showing.",
+             "Whoever has no chips left is out. The last one with chips wins.")
+
+
+def draw_chips(ui, x, y, chips, w=26, piles=4):
+    """Piles of chips worth this much, standing on y with their middle at x."""
+    stacks, h = [], w * .36
+    for value, color in CHIP_COLORS:
+        n, chips = divmod(chips, value)
+        while n and len(stacks) < piles:
+            stacks.append((color, min(n, 6)))
+            n -= min(n, 6)
+    for k, (color, n) in enumerate(stacks):
+        cx = x + (k - (len(stacks) - 1) / 2) * w * 1.08
+        dark = tuple(int(v * .55) for v in color)
+        light = (90, 80, 70) if color[1] > 200 else (244, 238, 222)
+        for i in range(n):
+            top = y - h - i * h * .52
+            ui.box((cx - w / 2, top, w, h), color, h / 2, dark, 1.5)
+            for at in (-.27, 0, .27):
+                ui.box((cx + at * w - w * .05, top + h * .56, w * .1, h * .3), light, 1)
+
+
+def about_blinds(cfg):
+    small, big = H.blinds_for(cfg["chips"])
+    return f"{cfg['chips']:,} chips each · blinds {small}/{big}"
+
+
+# ---- before the game -------------------------------------------------------------------
+class HoldemOptions:
+    """The chips to start with, the blinds and how well the computers play, on the right page."""
+    typed = None
+
+    def draw_options(self):
+        ui, cfg = self.ui, self.app.settings.holdem
+        ui.text("Chips for everyone", 680, 214, "display", 26)
+        ui.line(680, 246, 1180, 246, RULE, 2)
+        for k, chips in enumerate(H.CHIPS):
+            if ui.button((680 + 126 * k, 262, 116, 46), f"{chips:,}", primary=cfg["chips"] == chips, size=18):
+                cfg["chips"] = chips
+        small, big = H.blinds_for(cfg["chips"])
+        ui.text(f"No limit, blinds of {small} and {big}. The last one with chips wins.", 680, 334, "ui", 17, PALE)
+        ui.text("The blinds double", 680, 374, "display", 24)
+        for k, rise in enumerate(H.RISES):
+            if ui.button((680 + 126 * k, 394, 116, 46), f"every {rise}" if rise else "never", primary=cfg["rise"] == rise, size=18):
+                cfg["rise"] = rise
+        ui.text(f"After every {cfg['rise']} hands, so the game comes to an end." if cfg["rise"] else "The game may take a long time.",
+                680, 462, "ui", 17, PALE)
+        ui.text("Antes", 680, 506, "display", 24)
+        ui.text("Everyone puts in half a small blind before each hand.", 680, 534, "ui", 17, PALE)
+        cfg["ante"] = ui.toggle(1126, 508, cfg["ante"])
+        ui.text("Computer players", 680, 574, "display", 24)
+        for k, (level, words) in enumerate(LEVELS):
+            if ui.button((680 + 169 * k, 594, 158, 42), ai.LEVELS[level].name, primary=cfg["level"] == level, size=18):
+                cfg["level"] = level
+            if cfg["level"] == level:
+                ui.text(words, 680, 656, "ui", 16, PALE)
+
+
+class HoldemSetup(HoldemOptions, RummySetup):
+    KEY, TITLE = "holdem", "Texas Hold ’Em"
+    LINE = "Two cards of your own, five for everyone, and all the nerve you have."
+
+    def table(self, players):
+        cfg = self.cfg
+        return HoldemTable(self.app, players, cfg["chips"], cfg["rise"], cfg["ante"], level=cfg["level"])
+
+    def draw_help(self):
+        draw_help(self.app)
+
+
+def draw_help(app):
+    ui = app.ui
+    ui.box((150, 40, 980, 720), PAPER, 10)
+    ui.text("Texas Hold ’Em", 186, 86, "handb", 28, INK)
+    y = 134
+    for text in HELP_TEXT:
+        for line in ui.wrap(text, "ui", 17, 440):
+            ui.text(line, 186, y, "ui", 17, INK)
+            y += 25
+        y += 9
+    ui.text("The hands, best first", 676, 86, "handb", 22, INK)
+    for i, (name, words) in enumerate(HANDS):
+        ui.text(f"{i + 1}.", 676, 136 + 53 * i, "hand", 16, FADED)
+        ui.text(name, 706, 136 + 53 * i, "bold", 18, INK)
+        ui.text(words, 706, 159 + 53 * i, "ui", 15, FADED)
+    if ui.button((926, 698, 168, 42), "Back", size=17, ink=True, key=(pygame.K_ESCAPE, pygame.K_RETURN)):
+        app.overlay = None
+
+
+# ---- the table ----------------------------------------------------------------------------
+class HoldemTable(CardTable):
+    KEY, LAST = "holdem", "Last hand"
+    KEYS = "F folds, C checks or calls, R raises, arrows change the bet"
+    DECK, MUCK, SMALL = (725, 264), (214, 264), 44
+    BOARD, MID, STEP = (291, 262), 74, 82               # the cards for everyone
+    MINE, BIG = (390, 446), 98                          # my two cards
+    BACK, BACK_STEP = 54, 57                            # the cards of others
+    PLATE = 164, 58
+    POT = 492, 420
+    CHIP = 26
+    # Where the others sit, clockwise from my left: (middle of the plate, where their bets lie)
+    SEATS = {1: [((492, 122), (492, 206))],
+             2: [((232, 150), (300, 232)), ((752, 150), (684, 232))],
+             3: [((118, 356), (268, 410)), ((492, 122), (492, 206)), ((866, 356), (716, 410))],
+             4: [((118, 376), (268, 420)), ((262, 134), (330, 214)), ((722, 134), (654, 214)), ((866, 376), (716, 420))],
+             5: [((118, 376), (268, 420)), ((232, 146), (326, 230)), ((492, 122), (492, 206)), ((752, 146), (658, 230)),
+                 ((866, 376), (716, 420))]}
+    ME_AT = (492, 616), (352, 476)                      # my plate and my bet
+
+    def __init__(self, app, names, chips=1000, rise=10, ante=False, rng=None, level="easy"):
+        self.app, self.ui, self.sounds = app, app.ui, app.sounds
+        pygame.key.set_repeat(350, 60)
+        self.rng = rng or random.Random()
+        self.game = H.Holdem(names, chips, rise, ante, rng)
+        self.level = ai.LEVELS[level]
+        self.art = Art(self.ui)
+        self.people, self.bots = [self.ME], len(names) > 1
+        self.mode, self.toast, self.news, self.broken = "play", None, [], 0
+        self.row, self.lowest = 0, chips        # pots I won one after the other, and the fewest chips I had
+        self.new_hand()
+
+    def new_hand(self):
+        game = self.game
+        self.fast = False                       # hurry to the end of this hand
+        self.flights = []                       # chips on their way: [chips, from, to, what they go to, delay, seconds]
+        self.did = {}                           # player -> what they did last
+        self.banner, self.shine = [], set()     # who won, and with which cards
+        self.after = 0.0                        # seconds since the hand was over
+        self.bet, self.sliding = 0, False       # what I would raise to
+        self.sprites = {c: Sprite(*self.DECK, self.SMALL) for c in range(52)}
+        order = game.around(game.button)
+        for k in range(2 * len(order)):
+            self.sprites[game.hands[order[k % len(order)]][k // len(order)]].delay = .55 + .1 * k
+        self.wait = .55 + .2 * len(order) + .6
+        self.tell(f"Hand {game.hand_no}: {self.name(game.button)} {'have' if game.button == self.ME else 'has'} the button.")
+        if game.hand_no > 1 and game.rise and game.until_rise == game.rise:
+            self.say(f"The blinds go up to {game.small:,} and {game.big:,}.")
+            self.sounds.play("ring", .5)
+        if game.ante_now:
+            for p in game.dealt:
+                self.fly(min(game.ante_now, game.put[p]), self.seat(p)[0], self.POT, "pot")
+        self.sounds.play("chips")
+        for p, what in ((game.sb, "Small blind"), (game.bb, "Big blind")):
+            if game.bets[p]:
+                self.fly(game.bets[p], *self.seat(p), ("bet", p))
+            self.did[p] = f"{what} {game.bets[p]:,}"
+
+    # -- where everything is --
+    @property
+    def view(self):
+        """Everybody but me, clockwise from my left."""
+        n = len(self.game.names)
+        return [(self.ME + k) % n for k in range(1, n)]
+
+    def seat(self, p):
+        """(middle of their plate, where their bets lie)"""
+        others = self.view
+        return self.ME_AT if p == self.ME else self.SEATS[len(others)][others.index(p)]
+
+    def cards_of(self, p):
+        """[(x, y, width)] of the two cards of a player."""
+        if p == self.ME:
+            return [(self.MINE[0] + (self.BIG + 8) * i, self.MINE[1], self.BIG) for i in range(2)]
+        (x, y), _ = self.seat(p)
+        left = x - (self.BACK_STEP + self.BACK) / 2
+        return [(left + self.BACK_STEP * i, y - self.PLATE[1] / 2 - self.BACK * TALL + 14, self.BACK) for i in range(2)]
+
+    def shown(self, p):
+        """Whether everyone may see the cards of p."""
+        game = self.game
+        return p in game.live and game.showing and (game.phase != H.OVER or p in game.values)
+
+    def place(self):
+        """Give every card its goal. Returns them in the order they are painted."""
+        game, order, backs = self.game, [], self.backs
+        pack = backs[game.button]
+
+        def put(card, x, y, w, face, back=pack):
+            s = self.sprites[card]
+            s.goal, s.back = (x, y, w, face), back
+            order.append(card)
+        for card in game.deck:
+            put(card, *self.DECK, self.SMALL, 0)
+        muck = [*game.burnt, *(c for p in game.dealt if p in game.folded for c in game.hands[p])]
+        for i, card in enumerate(muck):
+            put(card, self.MUCK[0] + i * 1.5, self.MUCK[1] - i * 1.2, self.SMALL, 0)
+        for p in game.live:
+            for card, spot in zip(game.hands[p], self.cards_of(p)):
+                put(card, *spot, int(p == self.ME or self.shown(p)), backs[p])
+        for i, card in enumerate(game.board):
+            put(card, self.BOARD[0] + self.STEP * i, self.BOARD[1], self.MID, 1)
+        return order
+
+    # -- chips on their way --
+    def fly(self, chips, start, end, to, delay=0.0):
+        self.flights.append([chips, start, end, to, delay, 0.0])
+
+    def there(self, chips, what):
+        """How much of it has arrived already."""
+        return max(0, chips - sum(f[0] for f in self.flights if f[3] == what))
+
+    # -- moves, by anyone --
+    @property
+    def mine(self):
+        return self.game.current == self.ME and self.wait <= 0 and self.mode == "play"
+
+    def act(self, do, to=0):
+        game, who = self.game, self.game.current
+        opened = game.high > 0
+        chips = game.act(do, to)
+        if chips is not None:
+            self.report(do, who, chips, to, opened)
+
+    def report(self, do, who, chips, to, opened):
+        """Show and tell what someone did."""
+        game, me = self.game, who == self.ME
+        name, s = self.name(who), "" if me else "s"
+        left = game.stacks[who] + (game.back[1] if game.back and game.back[0] == who else 0)
+        if do == H.FOLD:
+            words, self.did[who] = f"{name} fold{s}.", "Folds"
+            self.sounds.play("pick")
+        elif do == H.CHECK:
+            words, self.did[who] = f"{name} check{s}.", "Checks"
+            self.sounds.play("knock")
+        else:
+            if do == H.CALL:
+                words, self.did[who] = f"{name} call{s} {chips:,}.", f"Calls {chips:,}"
+            elif opened:
+                words, self.did[who] = f"{name} raise{s} to {to:,}.", f"Raises to {to:,}"
+            else:
+                words, self.did[who] = f"{name} bet{s} {to:,}.", f"Bets {to:,}"
+            if not left:
+                words, self.did[who] = f"{words[:-1]}, all in!", f"All in {game.put[who]:,}"
+                self.sounds.play("slam", .4)
+            self.sounds.play("chips")
+            self.fly(chips, *self.seat(who), ("bet", who))
+        self.tell(words)
+        if game.back:                           # what nobody called goes home again
+            p, extra = game.back
+            seat, bet = self.seat(p)
+            self.fly(extra, bet, seat, ("stack", p), .55)
+        self.bet = 0
+        self.wait = self.rng.uniform(.7, 1.3) if game.current is not None else 1.0
+        if game.current == self.ME:
+            self.wait = .35
+
+    def go_on(self):
+        """The bets go into the pot, and then come the next cards or the result."""
+        game, bets = self.game, list(self.game.bets)
+        phase = game.go_on()
+        moved = [p for p in game.dealt if bets[p]]
+        for p in moved:
+            self.fly(bets[p], self.seat(p)[1], self.POT, "pot")
+        if moved:
+            self.sounds.play("chips", .7)
+        later = .45 if moved else 0
+        if phase == H.OVER:
+            self.settle(later)
+            return
+        self.did = {p: d for p, d in self.did.items() if p in game.folded or not game.stacks[p]}
+        new = game.board[-(3 if phase == H.FLOP else 1):]
+        self.sprites[game.burnt[-1]].delay = later
+        for i, card in enumerate(new):
+            self.sprites[card].delay = later + .35 + .16 * i
+        self.sounds.play("pick")
+        self.tell(f"The {phase}: {'  '.join(map(self.short, new))}")
+        self.wait = later + .35 + .16 * len(new) + (1.5 if game.showing else .75)
+
+    @staticmethod
+    def short(card):
+        return "A23456789TJQK"[card % 13].replace("T", "10") + "♠♥♣♦"[card // 13]
+
+    def settle(self, later):
+        """The hand is over: tell who won, and send them the chips."""
+        game = self.game
+        self.banner, self.shine = [], set()
+        for p, value in game.values.items():
+            self.did[p] = H.describe(value)
+        won = []                                # pots with the same winners are told as one
+        for chips, who in game.results:
+            if won and won[-1][1] == who:
+                won[-1][0] += chips
+            else:
+                won.append([chips, who])
+        for k, (chips, who) in enumerate(won):
+            with_ = f" with {self.lower(H.describe(game.values[who[0]]))}" if game.values else ""
+            pot = "" if len(won) == 1 else "the main pot, " if k == 0 else "the side pot, "
+            verb = "win" if who == [self.ME] else "wins" if len(who) == 1 else "share"
+            line = f"{' and '.join(map(self.name, who))} {verb} {pot}{chips:,}{with_}"
+            self.banner.append(line)
+            self.tell(line + ".")
+            if game.values:
+                for p in who:
+                    self.shine.update(H.best_five(game.hands[p] + game.board))
+        reveal = later + (1.4 if game.values else .3)
+        for p in game.dealt:
+            if game.won[p]:
+                self.fly(game.won[p], self.POT, self.seat(p)[0], ("stack", p), reveal)
+        self.reveal = reveal
+        self.wait = reveal + .6
+        for p in game.dealt:
+            if p in game.gone:
+                self.did[p] = f"Out: {self.rank(p)}"
+                self.tell(f"{self.name(p)} {'are' if p == self.ME else 'is'} out, in {self.rank(p)} place.")
+        self.score()
+
+    @staticmethod
+    def lower(text):
+        """'a pair of tens', and 'three tens' or 'ace high'"""
+        return ("a " if text.startswith(("Pair", "Straight", "Flush", "Full", "Royal")) else "") + text[0].lower() + text[1:]
+
+    def rank(self, p):
+        """'3rd'"""
+        game = self.game
+        return place_name(1 + sum(game.standing(q) > game.standing(p) for q in range(len(game.names))))
+
+    def next_hand(self):
+        self.game.deal()
+        self.new_hand()
+
+    # -- records --
+    def score(self):
+        game, me = self.game, self.ME
+        if me not in game.dealt:
+            return
+        self.row = self.row + 1 if game.won[me] > 0 and any(me in who for _, who in game.results) else 0
+        self.lowest = min(self.lowest, game.stacks[me])
+        if game.won[me]:
+            others = [game.names[p] for p in game.live if p != me]
+            self.record("h_pot", game.won[me], me, f"against {', '.join(others)}" if others else "everyone folded")
+            self.record("h_row", self.row, me, f"up to hand {game.hand_no}")
+            if game.values:
+                five = sorted(H.best_five(game.hands[me] + game.board), key=H.height, reverse=True)
+                self.record("h_hand", hand_number(game.values[me]), me, " ".join(map(self.short, five)))
+        if game.winners == [me]:
+            rest = f"{len(game.names) - 1} beaten, {game.chips:,} chips each"
+            self.record("h_quick", game.hand_no, me, rest)
+            self.record("h_beaten", len(game.names) - 1, me, f"in {game.hand_no} hands")
+            self.record("h_low", self.lowest, me, f"started with {game.chips:,}")
+            if self.bots:
+                self.record("h_level", list(ai.LEVELS.values()).index(self.level) + 1, me, rest)
+
+    # -- time --
+    def think(self):
+        self.act(*ai.choose(self.game, self.rng, self.level))
+
+    def update(self, dt):
+        if self.fast:
+            dt *= 4
+        game = self.game
+        for s in self.sprites.values():
+            s.update(dt)
+        for f in self.flights:
+            if f[4] > 0:
+                f[4] -= dt
+            else:
+                f[5] += dt
+        if any(f[5] >= .4 and f[3][0] == "stack" for f in self.flights):
+            self.sounds.play("chips")
+        self.flights = [f for f in self.flights if f[5] < .4]
+        if self.toast:
+            self.toast[1] -= dt
+            if self.toast[1] <= 0:
+                self.toast = None
+        if self.mode != "play":
+            return
+        if game.phase == H.OVER:
+            before, self.after = self.after, self.after + dt
+            if before < self.reveal <= self.after and game.won[self.ME]:
+                self.sounds.play("bank")
+        self.wait -= dt
+        if self.wait > 0:
+            return
+        if game.phase == H.OVER:
+            if game.winners:
+                if self.after > self.reveal + 3:
+                    self.mode = "over"
+            elif self.ME in game.gone and self.after > self.reveal + 2.5:
+                self.next_hand()                # I only watch
+        elif game.current is None:
+            self.go_on()
+        elif game.current != self.ME:
+            self.think()
+
+    def skip_game(self):
+        """I am out, and only want to know who wins."""
+        game, level = self.game, replace(self.level, tries=20)
+        while not game.winners:
+            if game.phase == H.OVER:
+                game.deal()
+            elif game.current is None:
+                game.go_on()
+            else:
+                game.act(*ai.choose(game, self.rng, level))
+        self.flights, self.did = [], {}
+        self.sprites = {c: Sprite(*self.DECK, self.SMALL) for c in range(52)}
+        self.settle(0)
+        self.flights = []
+        self.place()
+        for s in self.sprites.values():
+            s.arrive()
+        self.mode = "over"
+
+    # -- painting --
+    def backdrop(self):
+        app, ui = self.app, self.ui
+        if "holdem" not in app._backdrops:
+            real, page = ui.screen, app.wood_page()
+            ui.screen = page
+            x, y, w, h = RAIL
+            app.soft_shadow(RAIL, 18, 12, radius=h / 2)
+            ui.box(RAIL, (92, 52, 36), h / 2, (146, 98, 66), 3)
+            ui.box((x + 10, y + 9, w - 20, h - 18), (58, 32, 23), h / 2)
+            inner = x + 24, y + 22, w - 48, h - 44
+            r = ui.rect(inner)
+            ui.screen = page.copy()             # cloth, cut to the shape of the table
+            app.tray(inner, inner)
+            cloth = pygame.Surface(r.size, pygame.SRCALPHA)
+            cloth.blit(ui.screen, (0, 0), r)
+            ui.screen = page
+            shape = pygame.Surface(r.size, pygame.SRCALPHA)
+            pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=r.h // 2)
+            cloth.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            page.blit(cloth, r)
+            app.paper(PAD)
+            ui.screen = real
+            app._backdrops["holdem"] = page
+        return app._backdrops["holdem"]
+
+    def draw(self):
+        ui = self.ui
+        ui.screen.blit(self.backdrop(), (0, 0))
+        self.draw_table()
+        self.draw_pad()
+        if self.mode == "play":
+            self.draw_controls()
+
+    def draw_table(self):
+        game, ui = self.game, self.ui
+        order = self.place()
+        for i in range(5):                      # where the cards will lie
+            ui.box((self.BOARD[0] + self.STEP * i, self.BOARD[1], self.MID, self.MID * TALL), (19, 66, 63), 8)
+        over = game.phase == H.OVER and self.after > self.reveal - .4
+        glow = self.shine if over else set()
+        rest = []
+        skip = set(game.deck[:-2])
+        for card in order:
+            s = self.sprites[card]
+            if card in skip and not s.moving:
+                continue
+            if s.moving:
+                rest.append(card)
+            else:
+                self.paint_card(card, BRASS if card in glow else None)
+                if glow and s.face == 1 and card not in glow:
+                    ui.box((s.x, s.y, s.w, s.w * TALL), (20, 24, 26), 6, alpha=120)
+        for p in range(len(game.names)):
+            self.draw_plate(p)
+        for card in rest:
+            self.paint_card(card)
+        self.draw_chips()
+        self.draw_banner(over)
+
+    def draw_plate(self, p):
+        ui, game = self.ui, self.game
+        (x, y), _ = self.seat(p)
+        (w, h), me = self.PLATE, p == self.ME
+        now, out = game.current == p and self.mode == "play", p not in game.dealt
+        fade = 110 if out or p in game.folded else 255
+        won = game.phase == H.OVER and game.won[p] and self.after > self.reveal
+        ui.box((x - w / 2, y - h / 2, w, h), FELT_DARK, 14, BRASS if now or won else (12, 46, 45), 3 if now else 2, 255 if fade == 255 else 170)
+        ui.text(ui.fit(self.name(p), "bold", 17, w - 20), x, y - 13, "bold", 17, BRASS if now or won else CREAM, "center", fade)
+        chips = self.there(game.stacks[p], ("stack", p))
+        ui.text(f"{chips:,}" if chips or not out else "out", x, y + 11, "bold", 18, PALE, "center", fade)
+        if p == game.button and self.mode == "play":
+            bx = x + w / 2 - 4
+            ui.box((bx - 14, y - h / 2 - 12, 28, 28), (250, 248, 240), 14, (120, 112, 100), 2)
+            ui.text("D", bx, y - h / 2 + 1, "bold", 17, DARK, "center")
+        did = self.did.get(p)
+        waits = game.phase == H.OVER and game.values and self.after < self.reveal - .4 and p in game.values
+        if did and not waits:
+            did = ui.fit(did, "bold", 14, 216)
+            wide = ui.width(did, "bold", 14) + 22
+            top = y + h / 2 - 6
+            if me:
+                ui.box((x + w / 2 + 12, y - 12, wide, 24), (30, 84, 80), 12, alpha=fade)
+                ui.text(did, x + w / 2 + 12 + wide / 2, y - 1, "bold", 14, CREAM, "center", fade)
+            else:
+                ui.box((x - wide / 2, top, wide, 23), (30, 84, 80), 11, alpha=fade)
+                ui.text(did, x, top + 10, "bold", 14, CREAM, "center", fade)
+
+    def draw_chips(self):
+        """Bets, the pot and whatever is on its way."""
+        ui, game = self.ui, self.game
+        for p in game.dealt:
+            bet = self.there(game.bets[p], ("bet", p))
+            if bet:
+                x, y = self.seat(p)[1]
+                draw_chips(ui, x, y, bet, self.CHIP)
+                ui.text(f"{bet:,}", x, y + 12, "bold", 16, CREAM, "center")
+        if game.phase != H.OVER:
+            pot = self.there(game.middle, "pot")
+        else:                                   # it is there until it is on its way to the winner
+            pot = self.there(game.pot, "pot") if self.after < self.reveal else 0
+        if pot:
+            x, y = self.POT
+            pots = [chips for chips, _ in game.pots()] if game.phase != H.OVER and not any(game.bets) else [c for c, _ in game.results]
+            text = f"Pot {pot:,}"
+            if len(pots) > 1 and sum(pots) == pot:
+                text = f"Pot {pots[0]:,}  ·  side {'  ·  '.join(f'{c:,}' for c in pots[1:])}"
+            draw_chips(ui, x, y - 6, pot, self.CHIP, 6)
+            ui.text(text, x, y + 10, "bold", 18, BRASS, "center")
+        for chips, start, end, _, delay, t in self.flights:
+            if delay <= 0:
+                u = min(1, t / .4)
+                u = u * u * (3 - 2 * u)
+                draw_chips(ui, start[0] + (end[0] - start[0]) * u, start[1] + (end[1] - start[1]) * u, chips, self.CHIP)
+
+    def pill(self, text, x, y, size, room):
+        ui = self.ui
+        text = ui.fit(text, "bold", size, room)
+        w, h = ui.width(text, "bold", size) + size * 2.4, size * 2.05
+        ui.box((x - w / 2, y - h / 2, w, h), BRASS, h / 2, (122, 84, 34), 2)
+        ui.text(text, x, y - 1, "bold", size, DARK, "center")
+
+    def draw_banner(self, over):
+        if over:
+            for i, line in enumerate(self.banner[:3]):
+                self.pill(line, self.POT[0], self.POT[1] - 18 + 40 * i, 19, 640)
+        elif self.toast:
+            self.pill(self.toast[0], self.POT[0], self.BOARD[1] - 30, 18, 640)
+
+    def draw_pad(self):
+        """How things stand, and what happened."""
+        ui, game = self.ui, self.game
+        x, y, w, h = PAD
+        ui.text("Hold ’Em", x + 18, y + 38, "handb", 25, INK)
+        ui.text(f"hand {game.hand_no}", x + w - 18, y + 41, "hand", 16, FADED, "midright")
+        lines = [("Blinds", f"{game.small:,} / {game.big:,}")]
+        if game.ante_now:
+            lines.append(("Ante", f"{game.ante_now:,}"))
+        if game.rise:
+            n = game.until_rise - 1
+            lines.append(("They double", "after this hand" if n == 0 else f"in {n + 1} hands"))
+        for i, (what, value) in enumerate(lines):
+            cy = y + 78 + 31 * i
+            ui.text(what, x + 18, cy, "ui", 16, FADED)
+            ui.text(value, x + w - 18, cy, "handb", 17, INK, "midright")
+            ui.line(x + 18, cy + 16, x + w - 18, cy + 16, PAPER_LINE)
+        rows = [(i, row) for i, line in enumerate(self.news) for row in ui.wrap(line, "ui", 15, w - 36)]
+        top = y + 78 + 31 * len(lines) + 18
+        most = int((y + h - top - 10) // 22)
+        for k, (i, row) in enumerate(rows[-most:]):
+            ui.text(row, x + 18, top + 22 * k, "ui", 15, INK if i == len(self.news) - 1 else FADED)
+
+    def tell(self, text):
+        self.news = [*self.news, text][-26:]
+
+    # -- what I can do --
+    def hint(self):
+        game = self.game
+        if self.ME in game.gone and self.ME not in game.dealt or self.ME in game.gone and game.phase == H.OVER:
+            return f"You are out, in {self.rank(self.ME)} place. The others play on."
+        if game.phase == H.OVER:
+            return ""
+        if game.showing:
+            return "Nobody can bet any more. The rest of the cards decide."
+        if self.mine:
+            call = game.to_call
+            return "Your turn: check, or bet." if not call else f"Your turn: it is {call:,} to call, for a pot of {game.pot:,}."
+        if self.ME in game.folded:
+            return "You folded. The others play this hand out."
+        return f"{game.names[game.current]} is thinking…" if game.current not in (None, self.ME) else ""
+
+    @property
+    def holding(self):
+        """What I have so far."""
+        game = self.game
+        if self.ME not in game.live or game.phase == H.PRE or any(self.sprites[c].delay > 0 for c in game.board):
+            return ""
+        return H.describe(H.strength(game.hands[self.ME] + game.board))
+
+    def limits(self):
+        """(least, most) I may raise to, with my bet kept between them."""
+        least, most = self.game.raise_range
+        self.bet = max(least, min(most, self.bet or least))
+        return least, most
+
+    def bets(self):
+        """[(label, what to raise to)]: quick choices."""
+        game = self.game
+        least, most = game.raise_range
+        pot = game.pot + game.to_call
+        found = [("Min", least), ("½ pot", game.high + pot // 2), ("Pot", game.high + pot), ("All in", most)]
+        return [(label, max(least, min(most, to))) for label, to in found]
+
+    def raise_label(self, to, most):
+        return f"All in {to:,}" if to == most else f"{'Raise to' if self.game.high else 'Bet'} {to:,}"
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        ui.text(self.hint(), 32, 666, "bold", 18, BRASS if self.mine else SOFT)
+        if self.holding and game.phase != H.OVER:
+            ui.text(self.holding, 612, 516, "bold", 18, CREAM)
+        for k, (label, what) in enumerate((("Rules", "scoring"), ("Menu", "menu"))):
+            if ui.button((980 + 144 * k, 742, 138, 42), label, size=16):
+                self.app.overlay = what
+                return
+        if game.phase == H.OVER:
+            if self.after < self.reveal:
+                return
+            if self.ME in game.gone and not game.winners:
+                if ui.button((700, 700, 258, 66), "See who wins", primary=True, size=21, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                    self.skip_game()
+            elif not game.winners and ui.button((700, 700, 258, 66), "Next hand", primary=True, size=21, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                self.next_hand()
+            return
+        if self.ME in game.gone:
+            if ui.button((700, 700, 258, 66), "See who wins", primary=True, size=21, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                self.skip_game()
+            return
+        if self.ME in game.folded:
+            if ui.button((700, 700, 258, 66), "Hurry…" if self.fast else "Hurry up", not self.fast, size=20, key=(pygame.K_RETURN, pygame.K_SPACE)):
+                self.fast = True
+            return
+        self.draw_betting()
+
+    def draw_betting(self):
+        ui, game, mine = self.ui, self.game, self.mine
+        call = game.to_call if mine else 0
+        if ui.button((28, 700, 140, 66), "Fold", mine and bool(call), size=20, key=(pygame.K_f,)):
+            self.act(H.FOLD)
+            return
+        label = f"Call {call:,}" if call else "Check"
+        if call and call == game.stacks[self.ME]:
+            label = f"All in {call:,}"
+        if ui.button((178, 700, 190, 66), label, mine, bool(call) or not mine, 20, (pygame.K_c,)):
+            self.act(H.CALL if call else H.CHECK)
+            return
+        may = mine and game.can_raise
+        if not may:
+            self.sliding = False
+            ui.button((378, 700, 200, 66), "Raise", False, size=20)
+            return
+        least, most = self.limits()
+        for k, (label, to) in enumerate(self.bets()):
+            if ui.button((598 + 91 * k, 650, 84, 38), label, size=15):
+                self.bet = to
+        step = max(1, game.small)
+        if ui.take((pygame.K_RIGHT, pygame.K_UP)):
+            self.bet = min(most, self.bet + step)
+        if ui.take((pygame.K_LEFT, pygame.K_DOWN)):
+            self.bet = max(least, self.bet - step)
+        self.slide((602, 712, 350, 44), least, most, step)
+        if ui.button((378, 700, 200, 66), self.raise_label(self.bet, most), size=20, key=(pygame.K_r,)):
+            self.act(H.RAISE, self.bet)
+
+    def slide(self, r, least, most, step):
+        """A slider for the bet; finer at its lower end."""
+        ui, (x, y, w, h) = self.ui, r
+        if ui.clicked(r):
+            self.sliding = True
+        self.sliding = self.sliding and ui.held
+        if self.sliding and most > least:
+            u = max(0, min(1, (ui.mouse[0] - x - 14) / (w - 28)))
+            want = least + (most - least) * u * u
+            self.bet = most if u > .985 else least if u < .015 else max(least, min(most, round(want / step) * step))
+        u = ((self.bet - least) / (most - least)) ** .5 if most > least else 1
+        cy = y + h / 2
+        ui.box((x, cy - 5, w, 10), (40, 26, 20), 5, (110, 78, 56), 1.5)
+        ui.box((x, cy - 5, 14 + (w - 28) * u, 10), BRASS, 5)
+        ui.box((x + (w - 28) * u, cy - 15, 28, 30), CREAM, 14, (122, 84, 34), 2)
+
+    # -- the show, and after the game --
+    def versus(self):
+        game = self.game
+        computers = f" · {self.level.name.lower()} computers" if self.bots else ""
+        return Versus(self.app, self.entries, "Texas Hold ’Em", about_blinds({"chips": game.chips}) + computers, "Shuffle up and deal!")
+
+    @property
+    def podium(self):
+        game = self.game
+        if self.mode != "over" or self.details:
+            return None
+        if self.stage is None:
+            won = game.winners[0]
+            entries = [e._replace(name=self.name(p), score=f"{game.stacks[p]:,} chips" if p == won else f"hand {game.gone[p][0]}")
+                       for p, e in enumerate(self.entries)]
+            self.stage = Podium(self.app, ranked(entries, [game.standing(p) for p in range(len(game.names))]),
+                                "You win!" if won == self.ME else f"{game.names[won]} wins!", not self.app.SHOW)
+        return self.stage
+
+    @property
+    def praise(self):
+        return f"{self.broken} new record{'s' if self.broken > 1 else ''} in this game" if self.broken else ""
+
+    def draw_result(self, dt):
+        if self.podium:
+            self.draw_podium(dt)
+        elif self.ui.button((700, 700, 258, 66), "Back", primary=True, size=21, key=(pygame.K_RETURN, pygame.K_SPACE, pygame.K_ESCAPE)):
+            self.details = False
+
+    def play_again(self):
+        game = self.game
+        self.app.scene = type(self)(self.app, game.names, game.chips, game.rise, game.ante, level=self.level.name.lower())
+        self.app.introduce()
+
+    @property
+    def leave_label(self):
+        return "Change setup"
+
+    def leave_result(self):
+        self.quit_game()
+
+    def draw_help(self):
+        draw_help(self.app)
+
+    def quit_game(self):
+        self.app.go_holdem()
+
+
+def hand_number(value):
+    """What a hand is worth as one number, for the record book."""
+    number = 0
+    for v in (*value, 0, 0, 0, 0, 0)[:6]:
+        number = number * 15 + v
+    return number
+
+
+def hand_words(number):
+    value = []
+    for _ in range(6):
+        number, v = divmod(number, 15)
+        value.insert(0, v)
+    while len(value) > 1 and not value[-1]:
+        value.pop()
+    return H.describe(tuple(value))

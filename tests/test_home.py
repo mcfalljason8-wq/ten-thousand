@@ -5,6 +5,7 @@ import pytest
 from tenthousand import app as A
 from tenthousand import home
 from tenthousand import mobile as M
+from tenthousand import holdem_table as HT
 from tenthousand import rummy_table as T
 from tenthousand.lobby import Lobby
 from tests.test_mobile import Touch, Wire, touch  # noqa: F401
@@ -18,7 +19,7 @@ def app(tmp_path, monkeypatch):
 
 
 def test_every_game_opens_and_comes_back(app):
-    screens = {"dice": A.Setup, "rummy": T.RummySetup}
+    screens = {"dice": A.Setup, "rummy": T.RummySetup, "holdem": HT.HoldemSetup}
     assert isinstance(app.scene, A.Home) and set(screens) == {c.key for c in home.CHOICES}
     for i, (choice, (x, y, w, h)) in enumerate(list(app.scene.tiles())):
         for how in ({"click": (x + w / 2, y + h / 2)}, {"keys": [pygame.K_1 + i]}):

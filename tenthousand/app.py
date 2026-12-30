@@ -21,6 +21,8 @@ from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, LEVELS as RANKS, PAGES, Records, beats, shown
 from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
+from .holdem import CHIPS, RISES
+from .holdem_table import HoldemSetup
 from .rummy_table import RummySetup, RummyTable
 from .show import Entry, Podium, Versus, ranked
 from .skins import Skins
@@ -69,6 +71,7 @@ class Settings:
         self.busts = "points"
         self.server = self.code = self.user = ""        # for playing online
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
+        self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy"}
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
         self.large = {}                 # those we also have large: {skin: digest}
@@ -93,6 +96,10 @@ class Settings:
             if data.get("rummy", {}).get("level") in list(LEVELS):
                 self.rummy["level"] = data["rummy"]["level"]
             self.rummy["sudden"] = data.get("rummy", {}).get("sudden") is True
+            poker = data.get("holdem", {})
+            for name, choices in (("chips", CHIPS), ("rise", RISES), ("computers", range(1, 6)), ("level", list(LEVELS)), ("ante", (False, True))):
+                if poker.get(name) in choices:
+                    self.holdem[name] = type(self.holdem[name])(poker[name])
             online = data.get("online", {})
             self.game = "rummy" if online.get("game") == "rummy" else "dice"
             self.server, self.code, self.user, self.token = (
@@ -112,7 +119,7 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts, "rummy": self.rummy,
+                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem,
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
@@ -1642,6 +1649,9 @@ class App:
     def go_rummy(self):
         self.overlay, self.scene = None, RummySetup(self)
 
+    def go_holdem(self):
+        self.overlay, self.scene = None, HoldemSetup(self)
+
     def go_lobby(self, note=""):
         self.overlay, self.scene = None, Lobby(self, note)
 
@@ -1776,11 +1786,11 @@ class App:
         page.blit(art, (0, 0))
         return page
 
-    def soft_shadow(self, r, spread=16, drop=10, alpha=170):
+    def soft_shadow(self, r, spread=16, drop=10, alpha=170, radius=16):
         ui = self.ui
         box, m = ui.rect(r), ui.px(spread * 2)
         s = pygame.Surface((box.w + 2 * m, box.h + 2 * m), pygame.SRCALPHA)
-        pygame.draw.rect(s, (8, 4, 2, alpha), (m, m, box.w, box.h), border_radius=ui.px(16))
+        pygame.draw.rect(s, (8, 4, 2, alpha), (m, m, box.w, box.h), border_radius=ui.px(radius))
         s = pygame.transform.gaussian_blur(s, ui.px(spread / 2))
         ui.screen.blit(s, (box.x - m, box.y - m + ui.px(drop)))
 
@@ -1871,7 +1881,7 @@ class App:
             if ui.button((506, y + 86 + 64 * k, 268, 52), label, primary=first, ink=not first, size=18,
                          key=(pygame.K_ESCAPE,) + BANK_KEYS if first else None):
                 chosen = what
-        ui.text("Space rolls, Enter banks, A best pick" if dice else "Space draws, L lays down, D discards, R calls a rummy", 640, y + h - 22, "ui", 15, FADED, "center")
+        ui.text("Space rolls, Enter banks, A best pick" if dice else scene.KEYS, 640, y + h - 22, "ui", 15, FADED, "center")
         if chosen == "resume":
             self.overlay = None
         elif chosen == "records":
@@ -1985,7 +1995,7 @@ class App:
 
     def show_records(self, back=None):
         self.overlay, self.back, self.sure = "records", back, False
-        self.book = "rummy" if isinstance(self.scene, (RummyTable, RummySetup)) else "dice"
+        self.book = getattr(self.scene, "KEY", "dice")
 
     book = "dice"                       # whose records are shown
 
@@ -2002,7 +2012,7 @@ class App:
         ui.box((250, 74, 780, 652), PAPER, 10)
         ui.box((250, 74, 780, 12), (150, 48, 40), 3)
         ui.text("Records", 286, 124, "handb", 30, INK)
-        self.turn_page((734, 102, 125, 42), 18)
+        self.turn_page((599, 102, 125, 42), 18)
         kinds = PAGES[self.book][1]
         for i, (kind, (title, _)) in enumerate(kinds.items()):
             y = 180 + 47 * i

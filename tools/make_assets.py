@@ -106,6 +106,19 @@ def show():
     save("crowd", (roar * .35 + claps * .8) * np.minimum(1, s / .25) * np.minimum(1, (3.6 - s) / 1.6), .5)
 
 
+def poker():
+    """Clay chips landing on each other, and knuckles on the table."""
+    def clay(pitch):
+        s = t(.07)
+        x = sum(a * np.sin(2 * np.pi * f * pitch * s) * np.exp(-s * d) for f, a, d in ((3300, .6, 110), (5200, .5, 150), (7400, .3, 210)))
+        return x + smooth(np.random.default_rng(int(pitch * 1000)).normal(size=len(s)), 2) * np.exp(-s * 330) * .8
+    save("chips", mix(.42, [(at, clay(p) * a) for at, p, a in
+                            ((0, 1, .8), (.045, 1.12, .6), (.085, .94, .9), (.13, 1.2, .5), (.19, 1.04, .7), (.27, 1.15, .35))]), .4)
+    n = t(.12)
+    rap = np.sin(2 * np.pi * 190 * n) * np.exp(-n * 42) + .5 * np.sin(2 * np.pi * 410 * n) * np.exp(-n * 70)
+    save("knock", mix(.32, [(0, rap), (.13, rap * .85)]), .55)
+
+
 def sounds():
     for i in range(6):
         save(f"clack{i}", clack(rng.uniform(0.82, 1.2), rng.uniform(.5, .9)))
@@ -123,6 +136,7 @@ def sounds():
                           enumerate((523, 659, 784, 1046, 1318))]), 0.5)
     save("final", mix(2.2, [(0, bell(392, 2.0, 2.2)), (.38, bell(392, 1.8, 2.2))]), 0.6)
     show()
+    poker()
     win = [(0, 523), (.15, 659), (.3, 784), (.45, 1046), (.75, 784), (.9, 1046), (.9, 1318), (.9, 1568)]
     save("win", mix(2.6, [(at, bell(f, 1.7, 3)) for at, f in win]), 0.6)
 
@@ -179,6 +193,6 @@ if __name__ == "__main__":
     pygame.init()
     pygame.display.set_mode((64, 64))
     OUT.mkdir(exist_ok=True)
-    steps = {"sounds": sounds, "textures": textures, "icon": icon}
+    steps = {"sounds": sounds, "textures": textures, "icon": icon, "poker": poker}
     for step in sys.argv[1:] or steps:      # e.g. "make_assets.py icon" for just one
         steps[step]()

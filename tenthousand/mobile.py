@@ -524,9 +524,9 @@ class FreeRoll(Upright, A.FreeRoll):
 # ---- setup -----------------------------------------------------------------------------
 class Home(home.Home):
     def tiles(self):
-        n, gap, top = len(home.CHOICES), 20, 142
+        n, gap, top = len(self.choices), 20, 142
         h = min(480, (self.ui.H - 330 - top - gap * (n - 1)) / n)
-        for i, choice in enumerate(home.CHOICES):
+        for i, choice in enumerate(self.choices):
             yield choice, (20, top + i * (h + gap), 680, h)
 
     def draw(self):
@@ -1387,6 +1387,8 @@ class OnlineLobby(RummyOptions, Lobby):
 
 # ---- the app -----------------------------------------------------------------------------
 class Phone(A.App):
+    go_holdem = None                    # not made for the phone yet
+
     def __init__(self, platform, size=(1080, 2340, 0, 0)):
         self.platform = platform
         self.ui = Screen(platform)
@@ -1594,7 +1596,7 @@ class Phone(A.App):
         ui.paper((20, y, 680, h))
         ui.text("Records", 50, y + 62, "handb", 44, INK)
         ui.text("set by people only", 670, y + 66, "hand", 25, FADED, "midright")
-        self.turn_page((50, y + 104, 305, 68), 29)
+        self.turn_page((50, y + 104, 200, 68), 29)
         for i, (kind, (title, _)) in enumerate(kinds.items()):
             cy = y + 188 + pitch * (i + .5)
             ui.line(50, cy + pitch / 2 - 2, 670, cy + pitch / 2 - 2, (218, 209, 186), 2)
