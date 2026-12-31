@@ -36,8 +36,8 @@ HELP = ("On your turn draw from the deck, or take the top card of the path.",
         "Play off of any run on the table. The cards count for you.",
         "Runs that nobody can add to any more are turned face down.",
         "Then discard one card. Whoever discards their last card ends the round.",
-        "What you pick up from the path you keep or play: you cannot discard it",
-        "in the same turn.",
+        "The top card taken by itself cannot be discarded in the same turn. After",
+        "digging deeper you may discard any of the other cards you picked up.",
         "No card left to discard? You float: next turn you draw from the deck,",
         "play that card if it plays, and otherwise discard it and end the round.",
         "Rummy on the board: a discard that plays on the table. Call it first,",
@@ -971,11 +971,11 @@ class RummyTable(CardTable):
         if game.floating and game.fits(game.hand[0]):
             return "It plays: put it on the table."
         if not any(map(game.can_discard, game.hand)):
-            return "You cannot discard what you just picked up, so play the rest as well."
+            return "You cannot discard the card you just picked up, so play it."
         if len(self.selected) == 1 and self.selected[0] in game.taken and not game.fits(self.selected[0]):
             return f"You just picked up the {label(self.selected[0])}, so discard another card."
         if self.selected and game.strands(self.selected):
-            return "That leaves only what you just picked up, and you cannot discard that."
+            return "That leaves only the card you just picked up, and you cannot discard that."
         return "Lay down what you like, then discard one card."
 
     def draw_controls(self, where, at, over):

@@ -103,7 +103,7 @@ def test_picking_up_from_the_path():
     assert not game.can_discard(c("9S")[0]), "first a run with the card one started with"
     assert game.targets(c("9S")) == [] and game.lay(c("4H 5H 6H"))
     assert sorted(game.hand) == sorted(c("9S JC KD 7C"))
-    assert not game.can_discard(c("KD")[0]) and game.discard(c("9S")[0]) and game.path == c("QD 9S") and game.current == 1
+    assert game.discard(c("KD")[0]) and game.path == c("QD KD") and game.current == 1, "only the first card had to be played"
     # With cards that are picked up along with it, and off of a run on the table
     assert table("4H 9S", "2S", path="6H 5H KD").can_take(0)
     assert table("9S KS", "2S", path="7H KD", runs=[(1, "4H 5H 6H")]).can_take(0)
@@ -131,21 +131,29 @@ def test_the_card_just_picked_up_is_not_discarded_again():
     game = table("4H 5H", "2S KS", path="6H")
     game.take(0)
     assert game.lay(c("4H 5H 6H")) and not game.hands[0]
-    # Of several cards picked up, all have to be kept or played
+
+
+def test_after_digging_deeper_only_the_first_card_has_to_be_played():
+    kd, jack, nine = c("KD JC 9S")
+    for card in (kd, jack, nine):
+        game = table("4H 5H 9S", "2S KS", path="6H JC KD")
+        game.take(0)
+        assert not any(map(game.can_discard, game.hand)), "first the run"
+        assert game.lay(c("4H 5H 6H")) and all(map(game.can_discard, (kd, jack, nine)))
+        assert game.discard(card) and game.current == 1 and game.path == [card]
+    # That may be the last card, which ends the round
+    game = table("4H 5H", "2S KS", path="6H KD")
+    assert game.can_take(0) and game.take(0) and game.lay(c("4H 5H 6H")) and not game.strands([kd])
+    assert game.discard(kd) and game.phase == R.OVER and game.out == 0
+    # What the server tells the others allows it, too, also those of 2.4.0 and 2.5.0
     game = table("4H 5H 9S", "2S KS", path="6H JC KD")
     game.take(0)
-    game.lay(c("4H 5H 6H"))
-    assert not game.discard(kd) and not game.discard(c("JC")[0]) and game.discard(nine)
-    # So nobody picks up what would leave them without a discard, unless the rest plays as well
-    assert not table("4H 5H", "2S KS", path="6H KD").can_take(0)
-    game = table("4H 5H", "2S KS", path="6H KD", runs=[(1, "KS KC KH")])
-    assert game.take(0) and game.lay(c("4H 5H 6H")) and not game.can_discard(kd)
-    assert AI.choose_play(game, random.Random(1), AI.MEDIUM) == ((kd,), 0) and game.lay([kd], 0) and not game.hands[0]
+    assert game.taken == ()
 
 
 @pytest.mark.parametrize("level", list(AI.LEVELS.values()), ids=list(AI.LEVELS))
-def test_computers_never_discard_what_they_picked_up(level):
-    """Nor do they ever get stuck because of that."""
+def test_computers_never_discard_the_top_card_they_picked_up(level):
+    """Nor do they ever get stuck because of that. From deeper down they may discard any but the first."""
     dug = 0
     for seed in range(14):
         rng = random.Random(seed)
@@ -163,7 +171,7 @@ def test_computers_never_discard_what_they_picked_up(level):
                 assert game.lay(*play)
             if game.current == who and game.phase == R.PLAY and game.hand:
                 card = AI.choose_discard(game, level)
-                assert card not in got and game.discard(card)
+                assert card not in (got if len(got) == 1 else got[:1]) and game.discard(card)
         assert game.phase == R.OVER
     assert dug > 5
 

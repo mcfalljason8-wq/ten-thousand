@@ -126,6 +126,18 @@ def test_nobody_can_cheat(still):
     assert room.match.step == old, "from another game"
 
 
+def test_discarding_from_a_deeper_pickup(still):
+    room, (ann, bo) = full(still, "Ann", "Bo")
+    set_up(room.match, "4H 5H 9S", "2S 3S 7H", path="6H JC KD")
+    ann.say(t="want", g=room.game_no, do="take", card=c("6H")[0])
+    ann.say(t="want", g=room.game_no, do="discard", card=c("KD")[0])
+    assert room.match.game.current == 0, "first the run"
+    ann.say(t="want", g=room.game_no, do="lay", cards=c("4H 5H 6H"), to=None)
+    assert ann.last("rummy")["view"]["picked"] == [], "so that 2.5.0 lets them, too"
+    ann.say(t="want", g=room.game_no, do="discard", card=c("KD")[0])
+    assert room.match.game.current == 1 and room.match.game.path == c("KD")
+
+
 def test_the_first_to_call_a_rummy_gets_it(still):
     room, (ann, bo, cy) = full(still, "Ann", "Bo", "Cy")
     set_up(room.match, "7H 9S KS", "2S 3D", "JC QD", runs=[(1, "4H 5H 6H")])

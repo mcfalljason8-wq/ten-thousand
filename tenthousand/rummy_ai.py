@@ -77,8 +77,8 @@ def easy_draw(game):
         if game.can_take(i):
             top = i == len(game.path) - 1
             points, left = layout(game, hand + game.path[i:], None if top else game.path[i])
-            if left and set(left) <= set(game.path[i:]):
-                continue                # none of them could be discarded
+            if left and set(left) <= set(game.locked(game.path[i:])):
+                continue                # it could not be discarded
             score = judge(points, left, danger)
             if score > best:
                 best, choice = score, i
@@ -171,7 +171,7 @@ class Mind:
         return points, hand
 
     def rate(self, hand, path, must=None, first=None, taken=()):
-        """What it comes to, one card being discarded in the end, but none that was just picked up."""
+        """What it comes to, one card being discarded in the end, but not a top card just picked up."""
         points, left = self.lay_out(hand, must, first)
         if left and set(left) <= set(taken):
             return points - 40                  # one run too many: nothing could be discarded
@@ -190,7 +190,7 @@ class Mind:
             if game.can_take(i):
                 top = game.deck and i == len(game.path) - 1
                 score = self.rate(hand + game.path[i:], game.path[:i], None if top else game.path[i],
-                                  taken=game.path[i:])
+                                  taken=game.locked(game.path[i:]))
                 if score > best:
                     best, choice = score, i
         return choice

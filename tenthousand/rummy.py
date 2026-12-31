@@ -156,7 +156,7 @@ class Rummy:
             self.phase = DRAW
             self.floating = not self.hand       # plays without cards: draws one from the deck
             self.must = None                    # the card a run has to be made with
-            self.taken = ()                     # what was picked up from the path: to be kept or played, not discarded
+            self.taken = ()                     # the top card, if it was picked up by itself: to be kept or played, not discarded
             if self.deck or self.can_play():
                 return
             self.current = (self.current + 1) % len(self.names)
@@ -190,8 +190,14 @@ class Rummy:
             return False
         if self.deck and i == len(self.path) - 1:
             return True
-        hand, picked = self.hand + self.path[i:], self.path[i:]
+        hand, picked = self.hand + self.path[i:], self.locked(self.path[i:])
         return any(self.goes_on(cards, target, hand, picked) for cards, target in plays_with(self.path[i], hand, self.runs))
+
+    @staticmethod
+    def locked(cards):
+        """Which of the cards picked up may not be discarded in the same turn: a top card taken by itself. After
+        digging deeper only the first one has to be played, and any of the others may go."""
+        return tuple(cards) if len(cards) == 1 else ()
 
     def take(self, i):
         if not self.can_take(i):
@@ -202,7 +208,7 @@ class Rummy:
         self.hand.extend(cards)
         self.shown[self.current].extend(cards)
         self.must = cards[0] if len(cards) > 1 or not self.deck else None
-        self.taken = tuple(cards)
+        self.taken = self.locked(cards)
         self.phase = PLAY
         return cards
 
@@ -212,7 +218,7 @@ class Rummy:
         return [target for target in self.fitting(cards) if self.goes_on(cards, target, self.hand, self.taken)]
 
     def strands(self, cards):
-        """They would go somewhere, but leave only cards just picked up, which may not be discarded."""
+        """They would go somewhere, but leave only the card just picked up, which may not be discarded."""
         return bool(self.fitting(cards)) and not self.targets(cards)
 
     def goes_on(self, cards, target, hand, picked, runs=None):
