@@ -494,10 +494,10 @@ def test_choosing_the_picture_next_to_my_name(touch, place):
     until(lambda: phone.scene.where == "hall" and phone.line.skins is None, phone)
     touch.go(3)
     cfg = phone.settings
-    cfg.skins, cfg.wear = {"star": ("Star", "0" * 16)}, ["star"]
+    cfg.skins, cfg.show = {"star": ("Star", "0" * 16)}, ["star"]
     phone.scene.view = "account"
-    touch.tap("Picture: as my dice")
-    assert cfg.face == "star" and "Picture: Star" in (touch.go() and touch.labels())
+    touch.tap("Avatar: none")
+    assert cfg.face == "star" and "Avatar: Star" in (touch.go() and touch.labels())
     phone.close()
 
 
@@ -570,10 +570,10 @@ def test_every_screen_stays_on_the_page(touch):
         for poker["tier"], poker["buy"], poker["limit"] in (("casual", 500, False), ("pro", 100_000, True), ("pro", 100, False)):
             check()
         lobby.view = "account"
-        phone.settings.wear, phone.settings.skins = ["star"], {"star": ("W" * 20, "0" * 16)}
+        phone.settings.show, phone.settings.skins = ["star"], {"star": ("W" * 20, "0" * 16)}
         phone.settings.face = "star"
         check()
-        phone.settings.wear, phone.settings.skins, phone.settings.face, lobby.view = [], {}, "", ""
+        phone.settings.show, phone.settings.skins, phone.settings.face, lobby.view = [], {}, "", ""
         check()
         phone.go_holdem()
         phone.series = wire

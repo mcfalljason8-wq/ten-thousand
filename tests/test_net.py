@@ -308,6 +308,48 @@ def test_pictures_for_some(world, place, tmp_path, monkeypatch):
     assert a.settings.skin == "" and not a.settings.wear
 
 
+def test_avatars(world, place, tmp_path, monkeypatch):
+    """Pictures for next to a name: apart from those for dice, put on at once, seen by others, and never on dice."""
+    import json as J
+
+    from tests.test_app import picture
+    folder = tmp_path / "skins"
+    folder.mkdir()
+    (folder / "star.png").write_bytes(picture())
+    (folder / "card.png").write_bytes(picture(100, 140))
+    star = {"name": "Star", "picture": "star.png", "for": ["Ann"]}
+    (folder / "skins.json").write_text(J.dumps({"star": star}))
+    place.server.skins = skins = S.Skins(folder)
+    monkeypatch.setattr(A, "settings_path", lambda: tmp_path / "data" / "settings.json")
+    a, b = connect(world, place)
+    until(lambda: a.settings.skin == "star" and place.server.find("ann").skin == "star", a, b)
+    assert not a.settings.show and not a.scene.can_choose and place.server.find("ann").look[2] == ""
+    # A file with something wrong in it changes nothing
+    for wrong in ({"star": star}, {"face": {**star, "picture": "card.png"}}, {"face": {**star, "for": "Ann"}}):
+        (folder / "avatars.json").write_text(J.dumps(wrong))
+        assert not skins.look() and list(skins.all) == ["star"]
+        (folder / "avatars.json").unlink()
+        skins.look()
+    (folder / "avatars.json").write_text(J.dumps({"face": {**star, "name": "Face"}, "moon": {**star, "name": "Moon"}}))
+    until(lambda: a.settings.show == ["face", "moon"] and b.line.looks.get("Ann", ("", "", ""))[2] == "face", a, b)
+    assert a.settings.face == "face" and a.settings.skin == "star" and a.settings.wear == ["star"]
+    assert not b.settings.show and b.settings.face == ""
+    until(lambda: a.ui.skins.get("face") and b.ui.skins.get("face"), a, b)
+    assert place.server.find("ann").skin == "star"
+    a.line.look(*a.settings.me[2:], "face", "", "star")         # each only where it belongs
+    until(lambda: place.server.find("ann").skin == "", a, b)
+    assert place.server.find("ann").look[2] == ""
+    a.settings.next_face()
+    assert a.settings.face_name == "Moon"
+    a.settings.save()
+    again = A.Settings()
+    assert (again.show, again.face) == (["face", "moon"], "moon")
+    a.settings.next_face()
+    assert a.settings.face == "" and a.settings.face_name == "none"
+    a.sign_out()
+    assert not a.settings.show
+
+
 def test_through_the_buttons(world, place):
     """Two PCs from the first screen to a game, with clicks and keys only."""
     a, b = world(), world()

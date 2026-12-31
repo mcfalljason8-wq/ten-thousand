@@ -138,21 +138,17 @@ class UI:
         return lines
 
     def face(self, x, y, size, look):
-        """What stands next to someone's name, with its middle at x, y: a picture they may use, or else their die.
-        look: (body, pips, picture)"""
+        """What stands next to someone's name, with its middle at x, y: their avatar, or else a die in their colors.
+        look: (body, pips, avatar)"""
         body, pips, skin = look
-        art, side = self.skins.get(skin), self.px(size)
+        art, side = self.skins.get(skin), self.px(size * 1.15)
         if not art:
-            img = dice3d.still(dice3d.FACE_UP[5], round(side * .8), body=body, pips=pips)
+            img = dice3d.still(dice3d.FACE_UP[5], self.px(size * .8), body=body, pips=pips)
         else:
             key = "face", art, side
             img = self._boxes.get(key)
             if img is None:
-                img = pygame.transform.smoothscale(art.convert_alpha(), (side, side))
-                shape = pygame.Surface((side, side), pygame.SRCALPHA)
-                pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=side // 5)
-                img.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
-                self._boxes[key] = img
+                img = self._boxes[key] = pygame.transform.smoothscale(art.convert_alpha(), (side, side))
         self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
 
     def chat(self, lines, x, bottom, width, height, size, color, faded, looks=None):
@@ -160,7 +156,7 @@ class UI:
         pitch, y, x0 = size * (1.35 if looks is None else 1.45), bottom - size * .7, x
         for name, text in reversed(lines):
             look = looks and looks.get(name)
-            room = size * 1.75 if looks is not None else 0
+            room = size * 2.3 if looks is not None else 0
             x = x0 + room
             lead = self.width(f"{name}:  ", "bold", size)
             rows = self.wrap(text, "ui", size, width - room, width - room - lead)
@@ -168,11 +164,11 @@ class UI:
             if y < bottom - height + size * .7:
                 return
             if look:
-                self.face(x0 + size * .7, y, size * 1.4, look)
+                self.face(x0 + size, y, size * 1.7, look)
             self.text(f"{name}:", x, y, "bold", size, faded)
             for k, row in enumerate(rows):
                 self.text(row, x + (0 if k else lead), y + pitch * k, "ui", size, color)
-            y -= pitch * 1.15
+            y -= pitch * 1.15 if looks is None else size * 2.05
 
     def text(self, text, x, y, font="ui", size=18, color=CREAM, anchor="midleft", alpha=255):
         key = text, font, self.px(size), tuple(color)

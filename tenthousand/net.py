@@ -177,12 +177,12 @@ class Online:
         self.trouble = ""                       # why there is no connection right now
         self.tell("")
         self.games, self.can = {"dice"}, set()  # what the server knows, and what else it does
-        self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, ours for cards)
+        self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, for cards, next to our name)
         self.large = {}                         # those that also come large: {skin: digest}
         self.pictures = deque()                 # (skin, picture, whether it is the large one) that have arrived
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
-        self.looks = {}                         # name -> (body, pips, picture): what stands next to it
+        self.looks = {}                         # name -> (body, pips, avatar): what stands next to it
         self.purse = None                       # our chips for the pro tables, as the server tells it (purses.py)
         self.arrived = deque(maxlen=5)          # who has just come online
         self.met = None                         # name -> when they were last seen online; None before we know anyone
@@ -353,11 +353,11 @@ class Online:
                 self.changed = msg["ok"] is True
         elif kind == "skins":
             skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) 
-                     for s, (name, digest) in {**msg["skins"], **msg.get("backs", {})}.items()}
+                     for s, (name, digest) in {**msg["skins"], **msg.get("backs", {}), **msg.get("faces", {})}.items()}
             skins = {s: about for s, about in skins.items() if s and re.fullmatch("[0-9a-f]{16}", about[1])}
             self.large = {s: digest for s, digest in msg.get("large", {}).items()
                           if s in skins and re.fullmatch("[0-9a-f]{16}", str(digest))}
-            self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold"))
+            self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold", "show"))
         elif kind == "skin":
             self.pictures.append((read_skin(msg["id"]), base64.b64decode(msg["data"]), msg.get("large") is True))
         elif kind == "invite":

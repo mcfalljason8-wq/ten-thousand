@@ -65,39 +65,45 @@ class Skins:
     """What is in the folder "skins" beside the server. skins.json there says who may use what:
     {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody".
     A square picture is for dice, one shaped like a card is for the back of cards. With "large": "star-large.webp"
-    there is also a large one, for when the players are introduced and for the podium."""
+    there is also a large one, for when the players are introduced and for the podium.
+    avatars.json is the same for what stands next to someone's name: those pictures are square, and for nothing else."""
     def __init__(self, folder=None):
-        self.path = folder and folder / "skins.json"
-        self.all, self.seen = {}, None          # skin -> (name, digest, PNG, what for, accounts or None for everybody)
+        self.files = [(folder / "skins.json", None), (folder / "avatars.json", "face")] if folder else []
+        self.all, self.seen = {}, []            # skin -> (name, digest, PNG, what for, accounts or None for everybody)
         self.large = {}                         # skin -> (digest, picture)
         self.look()
 
     def look(self):
         """Read it again if it changed. True if it did."""
-        try:
-            stamp = self.path and self.path.stat().st_mtime_ns
-        except OSError:
-            stamp = None
+        stamp = []
+        for path, _ in self.files:
+            with contextlib.suppress(OSError):
+                stamp.append((path, path.stat().st_mtime_ns))
         if stamp == self.seen:
             return False
-        self.seen, found, large = stamp, {}, {}
-        try:
-            for skin, about in json.loads(self.path.read_text("utf-8-sig")).items() if stamp else ():
-                data = (self.path.parent / about["picture"]).read_bytes()
-                digest, who = read_picture(data), about["for"]
-                if read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list):
-                    raise ValueError(f"{skin!r} needs a PNG 32 to 512 pixels wide, square or shaped like a card, and a list of names")
-                found[skin] = (str(about.get("name", skin))[:20], digest, data, picture_for(data),
-                               None if who == "everybody" else {key_of(str(name)) for name in who})
-                if "large" in about:
-                    data = (self.path.parent / about["large"]).read_bytes()
-                    if not read_large(data):
-                        raise ValueError(f"the large picture of {skin!r} has to be a PNG or WebP, 64 to 1600 pixels wide "
-                                         "and high, of 700 kB at most")
-                    large[skin] = read_large(data), data
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-            log.error("skins.json is not usable, so nothing changed: %s", e)
-            return False
+        there, found, large = [path for path, _ in stamp], {}, {}
+        self.seen = stamp
+        for path, only in self.files:
+            try:
+                for skin, about in json.loads(path.read_text("utf-8-sig")).items() if path in there else ():
+                    data = (path.parent / about["picture"]).read_bytes()
+                    digest, who, use = read_picture(data), about["for"], picture_for(data)
+                    if read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list) or only and use != "dice":
+                        raise ValueError(f"{skin!r} needs a PNG 32 to 512 pixels wide, square{'' if only else ' or shaped like a card'}, "
+                                         "and a list of names")
+                    if skin in found:
+                        raise ValueError(f"{skin!r} is in skins.json as well")
+                    found[skin] = (str(about.get("name", skin))[:20], digest, data, only or use,
+                                   None if who == "everybody" else {key_of(str(name)) for name in who})
+                    if "large" in about:
+                        data = (path.parent / about["large"]).read_bytes()
+                        if not read_large(data):
+                            raise ValueError(f"the large picture of {skin!r} has to be a PNG or WebP, 64 to 1600 pixels wide "
+                                             "and high, of 700 kB at most")
+                        large[skin] = read_large(data), data
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                log.error("%s is not usable, so nothing changed: %s", path.name, e)
+                return False
         self.all, self.large = found, large
         return True
 
@@ -108,12 +114,13 @@ class Skins:
         """They get the pictures they asked for, if they may have them."""
         person.skin, person.back = (wish if wish in self.allowed(person.key, use) else ""
                                     for wish, use in zip(person.wish, ("dice", "cards")))
-        person.face = person.face if person.face in self.allowed(person.key) else ""
+        person.face = person.face if person.face in self.allowed(person.key, "face") else ""
 
     def tell(self, person):
         self.dress(person)
-        dice, cards = ({s: about[:2] for s, about in self.all.items() if about[3] == use} for use in ("dice", "cards"))
-        person.send(t="skins", large={s: digest for s, (digest, _) in self.large.items()}, skins=dice, wear=self.allowed(person.key), backs=cards, hold=self.allowed(person.key, "cards"))
+        dice, cards, faces = ({s: about[:2] for s, about in self.all.items() if about[3] == use} for use in ("dice", "cards", "face"))
+        person.send(t="skins", large={s: digest for s, (digest, _) in self.large.items()}, skins=dice, wear=self.allowed(person.key),
+                    backs=cards, hold=self.allowed(person.key, "cards"), faces=faces, show=self.allowed(person.key, "face"))
 
 
 # ---- people ----------------------------------------------------------------------------
@@ -125,7 +132,7 @@ class Person:
         self.device, self.address = device, address
         self.games, self.can = {"dice"}, set()  # what their version can play, and what else it does
         self.wish = "", ""                      # the pictures they want on their dice and cards
-        self.face = ""                          # and the one next to their name, or "" for that of their dice
+        self.face = ""                          # and the avatar next to their name, or "" for a plain die
         self.skin = self.back = ""              # and what they get
         self.here = True                        # False while their phone is in a pocket
         self.room = None
@@ -145,8 +152,8 @@ class Person:
 
     @property
     def look(self):
-        """What stands next to their name: [body, pips, picture of a die, back of the cards]."""
-        return [self.body, self.pips, self.face or self.skin, self.back]
+        """What stands next to their name: [body, pips, avatar, back of the cards]."""
+        return [self.body, self.pips, self.face, self.back]
 
     @property
     def state(self):

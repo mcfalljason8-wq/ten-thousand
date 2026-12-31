@@ -79,7 +79,8 @@ class Settings:
         self.large = {}                 # those we also have large: {skin: digest}
         self.wear, self.hold = [], []   # those we may use on our dice, and on the back of our cards
         self.skin = self.back = ""      # and the ones we do use
-        self.face = ""                  # the one next to our name, or "" for the one on our dice
+        self.show = []                  # our avatars: pictures for next to our name, and for nothing else
+        self.face = ""                  # and the one we use, or "" for a plain die in our colors
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -115,9 +116,10 @@ class Settings:
             self.large = {s: str(digest) for s, digest in pictures.get("large", {}).items() if s in self.skins}
             self.wear = [s for s in pictures.get("wear", []) if s in self.skins]
             self.hold = [s for s in pictures.get("hold", []) if s in self.skins]
+            self.show = [s for s in pictures.get("show", []) if s in self.skins]
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
             self.back = pictures["back"] if pictures.get("back") in self.hold else ""
-            self.face = pictures["face"] if pictures.get("face") in self.wear else ""
+            self.face = pictures["face"] if pictures.get("face") in self.show else ""
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -128,7 +130,7 @@ class Settings:
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem,
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
-                           "hold": self.hold, "back": self.back, "face": self.face},
+                           "hold": self.hold, "back": self.back, "show": self.show, "face": self.face},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -163,13 +165,13 @@ class Settings:
         return self.skins[self.back][0] if self.back else "classic"
 
     def next_face(self):
-        """Another picture next to our name: one of those for our dice, or whatever is on them."""
-        choices = ["", *self.wear]
+        """Another avatar next to our name, or none."""
+        choices = ["", *self.show]
         self.face = choices[(choices.index(self.face) + 1) % len(choices)]
 
     @property
     def face_name(self):
-        return self.skins[self.face][0] if self.face else "as my dice"
+        return self.skins[self.face][0] if self.face else "none"
 
     @property
     def look(self):
@@ -2043,7 +2045,7 @@ class App:
         x, _, w, _ = PAD
         for i, (name, cpu, body, pips, here) in enumerate(wire.players):
             cy = top + 38 * i
-            ui.face(x + 38, cy, 30, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, wire.wearing[i])))
+            ui.face(x + 38, cy, 30, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, "")))
             ui.text(name, x + 62, cy - 2, "handb", 18, INK)
             sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
             what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"

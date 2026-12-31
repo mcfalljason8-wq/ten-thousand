@@ -261,6 +261,7 @@ def picture_for(place, name):
     (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png",
                                                           "large": f"{skin}-large.png", "for": [name]}
                                                    for skin in ("arrow", "arrow-cards")}))
+    (folder / "avatars.json").write_text(json.dumps({"arrow-face": {"name": "Arrow", "picture": "arrow.png", "for": [name]}}))
     place.server.skins = S.Skins(folder)
 
 
@@ -310,9 +311,11 @@ def main():
     adb("shell", "am", "start", "-W", "-n", f"{APP}/.MainActivity")
     adb("shell", "run-as", APP, "sh", "-c", "'mkdir -p files; touch files/watch'")
     wait(lambda seen: "Pick a game" in seen, "the first screen", 90)
-    rest(5)                             # let a slow emulator settle
-    press("wait")                       # its own programs may be too slow for it, and say so on top of ours
     shot("home")
+    for _ in range(6):                  # its own programs may be too slow for a cold emulator, and say so on top of ours
+        rest(5)
+        if not press("wait"):
+            break
     tap("10,000")
     wait(lambda seen: "Start game" in seen, "the setup of 10,000")
     shot("setup")
@@ -432,6 +435,7 @@ def main():
     wait(lambda seen: "hello phone" in seen, "the chat")
     type_in("Say something", "hello", "chatting")
     wait(lambda seen: ("Zoe", "hello") in pc.scene.wire.chat, "the phone's answer")
+    drawn("^I\t.*\tarrow-face$", "the avatar next to the name")
     shot("joined")
     pc.scene.wire.say(t="start")
     wait(lambda seen: isinstance(pc.scene, A.Table), "the game")

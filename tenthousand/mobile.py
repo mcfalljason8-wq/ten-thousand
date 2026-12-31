@@ -120,8 +120,11 @@ class Screen(UI):
                  self.ink(body), self.ink(pips), int(dim), self.skins.get(skin) or "")
 
     def face(self, x, y, size, look):
-        """What stands next to someone's name."""
-        self.die(x, y, size * .85, dice3d.FACE_UP[5], *look)
+        """What stands next to someone's name: their avatar, or a die in their colors."""
+        if self.skins.get(look[2]):
+            self.picture("dice", look[2], x, y, size * 1.15)
+        else:
+            self.die(x, y, size * .85, dice3d.FACE_UP[5], *look[:2])
 
     def card(self, x, y, w, card, share=1.0, dim=False, back=""):
         """A playing card with its top left corner at x, y; card None is the back, with the picture called
@@ -1561,8 +1564,8 @@ class OnlineLobby(RummyOptions, Lobby):
             for i, line in enumerate(lines):
                 ui.text(line, 30, ui.H - 190 + 36 * (i - (len(lines) - 1) / 2), "bold", 27, BRASS)
 
-    def draw_face(self, x, y, name, body, pips, skin=""):
-        self.ui.face(x, y, 54, self.wire.looks.get(name, (body, pips, skin)))
+    def draw_face(self, x, y, name, body, pips):
+        self.ui.face(x, y, 54, self.wire.looks.get(name, (body, pips, "")))
 
     def box(self, label, y, thing, name, limit, hint="", color=INK):
         """A labelled text box for thing.name; passwords as dots."""
@@ -1638,7 +1641,7 @@ class OnlineLobby(RummyOptions, Lobby):
             ui.tray((20, 900, 680, 160))
             ui.face(102, 980, 96, self.my_look)
             ui.text("Next to your name", 176, 946, "ui", 25, PALE)
-            if ui.button((176, 970, 494, 68), f"Picture: {cfg.face_name}", size=28):
+            if ui.button((176, 970, 494, 68), f"Avatar: {cfg.face_name}", size=28):
                 self.choose_face()
         if ui.button((20, 654, 680, 96), "Change password", bool(self.password and self.other) and self.wire.on, True, 34):
             self.change_password()
@@ -1768,10 +1771,10 @@ class OnlineLobby(RummyOptions, Lobby):
                 if cpu:
                     ui.face(74, y, 54, (body, pips, ""))
                 else:
-                    self.draw_face(74, y, name, body, pips, wire.wearing[i])
+                    self.draw_face(74, y, name, body, pips)
                 ui.text(name, 116, y, "handb", 33, INK)
                 ui.line(44, y + 35, 676, y + 35, PAPER_LINE, 2)
-                if i == wire.you and self.can_choose and ui.button((350, y - 30, 150, 60), "Picture", wire.on, size=26, ink=True):
+                if i == wire.you and self.can_choose and ui.button((350, y - 30, 150, 60), "Avatar", wire.on, size=26, ink=True):
                     self.choose_face()
                 ui.text(self.seat_note(i), 590 if wire.runs else 670, y, "ui", 26, FADED, "midright")
                 if wire.runs and i != wire.you and ui.button((606, y - 31, 68, 62), "×", wire.on, size=36, ink=True):
@@ -2023,7 +2026,7 @@ class Phone(A.App):
         ui, scene, wire = self.ui, self.scene, self.scene.wire
         for i, (name, cpu, body, pips, here) in enumerate(wire.players):
             y = top + 66 * i
-            ui.face(74, y, 50, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, wire.wearing[i])))
+            ui.face(74, y, 50, (body, pips, "") if cpu else wire.looks.get(name, (body, pips, "")))
             ui.text(name, 114, y, "handb", 32, INK)
             sure, may = scene.kick == i, wire.runs and here and not cpu and i != wire.you
             what = "computer" if cpu else "you" if i == wire.you else "" if here else "away"

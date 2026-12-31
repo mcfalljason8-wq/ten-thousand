@@ -93,8 +93,14 @@ a card, 5 by 7, is for the back of cards:
 With `"large": "star-large.webp"` an entry can name a second, large picture (PNG or WebP, up to 1600 pixels wide and high and
 700 kB). It is shown when the players are introduced before a game and on the podium after it, and need not be square.
 
-Saving `skins.json` is enough for the server to read it again. Players choose a picture where they choose the colors of
-their dice, or next to their name before a game of Rummy, and everyone at the table sees it.
+Avatars, the pictures next to someone's name in the lobby, in the chat and in the list of players, have a file of their own,
+`avatars.json`, in the same folder and written the same way. They are square, best with a transparent background and hardly
+any empty margin, as they are shown small. They are never put on dice, and pictures for dice are never avatars. Each
+picture needs an id of its own across both files. Without an avatar a plain die in one's own colors stands there.
+
+Saving `skins.json` or `avatars.json` is enough for the server to read them again. Players choose a picture where they choose
+the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an
+avatar under Account, in the lobby or in the room before a game.
 
 Too many wrong passwords or codes, from one address or for one name, are refused for ten minutes.
 

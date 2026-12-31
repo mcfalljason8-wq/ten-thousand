@@ -322,9 +322,9 @@ def test_pictures_and_talk_from_anywhere(still):
     ann.say(t="create", game="dice", rules={}, alone=1)
     ann.say(t="hall", text="Anyone there?")
     assert bo.last("says")["line"] == ["Ann", "Anyone there?"] and not ann.last("chat")
-    still.skins.all = {"star": ("Star", "0" * 16, b"", "dice", None), "moon": ("Moon", "1" * 16, b"", "dice", {"bo"})}
+    still.skins.all = {"star": ("Star", "0" * 16, b"", "dice", None), "moon": ("Moon", "1" * 16, b"", "face", {"bo"})}
     ann.say(t="look", body=[1, 2, 3], pips=[4, 5, 6], skin="star", back="", face="moon")
-    assert ann.person.look[2] == "star", "the moon is not hers"
+    assert ann.person.skin == "star" and ann.person.look[2] == "", "the moon is not hers, and what is on her dice stays there"
     bo.say(t="look", body=[1, 2, 3], pips=[4, 5, 6], skin="star", back="", face="moon")
     assert ann.last("hall")["looks"]["Bo"] == [[1, 2, 3], [4, 5, 6], "moon", ""]
 

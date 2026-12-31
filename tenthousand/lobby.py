@@ -303,14 +303,14 @@ class Lobby(RummyOptions):
         options.app, options.ui = self.app, self.ui
         return options
 
-    def draw_face(self, x, y, name, body, pips, skin=""):
+    def draw_face(self, x, y, name, body, pips):
         """What stands next to a name."""
-        self.ui.face(x, y, 40, self.wire.looks.get(name, (body, pips, skin)))
+        self.ui.face(x, y, 40, self.wire.looks.get(name, (body, pips, "")))
 
     @property
     def can_choose(self):
-        """Whether I have pictures to choose from for the place next to my name."""
-        return bool(self.app.settings.wear) and "hall" in self.wire.can
+        """Whether I have avatars to choose from."""
+        return bool(self.app.settings.show) and "hall" in self.wire.can
 
     def choose_face(self):
         cfg = self.app.settings
@@ -398,7 +398,7 @@ class Lobby(RummyOptions):
             ui.text("Next to your name", 680, 494, "display", 26)
             ui.line(680, 520, 1180, 520, RULE, 2)
             ui.face(712, 572, 64, self.my_look)
-            if ui.button((766, 547, 260, 50), f"Picture: {cfg.face_name}", size=18):
+            if ui.button((766, 547, 260, 50), f"Avatar: {cfg.face_name}", size=18):
                 self.choose_face()
         ui.text("This PC", 680, 214, "display", 26)
         ui.line(680, 246, 1180, 246, RULE, 2)
@@ -415,7 +415,7 @@ class Lobby(RummyOptions):
     @property
     def my_look(self):
         cfg = self.app.settings
-        return cfg.me[2], cfg.me[3], cfg.face or cfg.skin
+        return cfg.me[2], cfg.me[3], cfg.face
 
     def draw_people(self):
         """The left page: who is online, each with a button to invite them."""
@@ -455,8 +455,8 @@ class Lobby(RummyOptions):
         self.draw_people()
         if self.can_choose:
             ui.face(112, 652, 44, self.my_look)
-            ui.text("next to your name", 144, 651, "ui", 17, FADED)
-            if ui.button((388, 632, 180, 40), "Another picture", size=16, ink=True):
+            ui.text("your avatar", 144, 651, "ui", 17, FADED)
+            if ui.button((388, 632, 180, 40), "Another avatar", size=16, ink=True):
                 self.choose_face()
         ui.text("Games", 680, 214, "display", 26)
         ui.line(680, 246, 1180, 246, RULE, 2)
@@ -497,9 +497,9 @@ class Lobby(RummyOptions):
                 if cpu:
                     ui.face(112, y, 40, (body, pips, ""))
                 else:
-                    self.draw_face(112, y, name, body, pips, wire.wearing[i])
+                    self.draw_face(112, y, name, body, pips)
                 ui.text(name, 144, y - 2, "handb", 21, INK)
-                if i == wire.you and self.can_choose and ui.button((300, y - 19, 130, 38), "Picture", wire.on, size=16, ink=True):
+                if i == wire.you and self.can_choose and ui.button((300, y - 19, 130, 38), "Avatar", wire.on, size=16, ink=True):
                     self.choose_face()
                 ui.line(92, y + 26, 568, y + 26, PAPER_LINE)
                 ui.text(self.seat_note(i), 490 if wire.runs else 568, y, "ui", 17, FADED, "midright")

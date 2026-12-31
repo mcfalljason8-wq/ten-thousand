@@ -180,7 +180,7 @@ def test_pictures_on_dice(app):
     said = []
 
     class Line:
-        skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], []), A.net.deque(), []
+        skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], [], []), A.net.deque(), []
         holding, large, purse, looks = [], {}, None, {}
         look = staticmethod(lambda *what: said.append(what))
         say = staticmethod(lambda **what: said.append(what))
@@ -212,7 +212,7 @@ def test_pictures_on_dice(app):
     step(again, click=(444, 568))
     assert again.settings.skin == "", "the others have none to choose from"
     # Not allowed any more
-    line.skins = {}, [], []
+    line.skins = {}, [], [], []
     app.ui.skins.keep_up(line)
     assert cfg.skin == "" and app.ui.skins.get("star") is None
 

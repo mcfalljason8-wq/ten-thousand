@@ -1,4 +1,4 @@
-"""Pictures on dice and on the back of cards. The server says who may use which ones and hands them out; this device
+"""Pictures on dice, on the back of cards and next to names. The server says who may use which ones and hands them out; this device
 keeps them, so that they also work without a connection. None of them are part of the game itself."""
 from .net import read_large, read_picture
 
@@ -10,7 +10,7 @@ class Skins:
         self.pictures = {}                      # skin -> its picture
         self.large = {}                         # skin -> its large picture
         self.asked = {}                         # (line, skin) we are waiting for
-        for skin in settings.wear + settings.hold:
+        for skin in settings.wear + settings.hold + settings.show:
             self.get(skin)
 
     def path(self, skin):
@@ -43,7 +43,7 @@ class Skins:
         """Every frame while signed in: what the server says about them, and what we still need."""
         cfg = self.settings
         if line.skins is not None:
-            skins, wear, hold = line.skins
+            skins, wear, hold, show = line.skins
             line.skins = None
             for skin in [s for s in self.pictures if skins.get(s) != cfg.skins.get(s)]:
                 del self.pictures[skin]
@@ -51,11 +51,11 @@ class Skins:
                 del self.large[skin]
             if cfg.skin not in wear:            # a new one goes on at once
                 cfg.skin = next((s for s in wear if s not in cfg.wear), "")
-            if cfg.face not in wear:
-                cfg.face = ""
+            if cfg.face not in show:
+                cfg.face = next((s for s in show if s not in cfg.show), "")
             if cfg.back not in hold:
                 cfg.back = next((s for s in hold if s not in cfg.hold), "")
-            cfg.skins, cfg.wear, cfg.hold, cfg.large = skins, wear, hold, line.large
+            cfg.skins, cfg.wear, cfg.hold, cfg.show, cfg.large = skins, wear, hold, show, line.large
             cfg.save()
             line.look(*cfg.look)
         while line.pictures:
@@ -69,7 +69,7 @@ class Skins:
                     pass
         news = (line.purse or {}).get("news") or {"ranking": []}
         faces = {look[2] for look in line.looks.values()} | {skin for row in news["ranking"] for skin in row[4:]}
-        for skin in {*cfg.wear, *cfg.hold, *line.wearing, *line.holding, *faces} & set(cfg.skins):
+        for skin in {*cfg.wear, *cfg.hold, *cfg.show, *line.wearing, *line.holding, *faces} & set(cfg.skins):
             if self.asked.get(skin) != (line, cfg.skins[skin]) and self.get(skin) is None:
                 self.asked[skin] = line, cfg.skins[skin]
                 line.say(t="skin", id=skin)
@@ -80,4 +80,4 @@ class Skins:
     def forget(self):
         """Signed out: they belong to the account."""
         cfg = self.settings
-        cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.face = [], "", [], "", ""
+        cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.show, cfg.face = [], "", [], "", [], ""
