@@ -425,7 +425,8 @@ def test_holdem_phone_against_pc(world, place, monkeypatch, pro):
     def play(*who):
         for a in who or (phone, pc):
             if a.scene.mine:
-                a.scene.act(H.CALL if a.scene.game.to_call else H.CHECK)
+                due = a.scene.game.to_call      # not so much that both are out of chips before the end
+                a.scene.act(H.FOLD if due > 20 else H.CALL if due else H.CHECK)
         return t.game.hand_no > 2 or t.game.winners
     until(play, phone, pc, seconds=30, dt=.3)
     if not pro:
