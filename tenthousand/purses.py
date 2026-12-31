@@ -19,6 +19,23 @@ KEPT = 60                                       # months
 log = logging.getLogger("tenthousand")
 
 
+def put_away(path, data):
+    """Write a file so that there is always a whole one, whatever happens."""
+    new = path.with_name(path.name + ".new")
+    try:
+        new.write_text(json.dumps(data, indent=1, ensure_ascii=False), "utf-8")
+        for left in range(9, -1, -1):           # a virus scanner may have it open for a moment
+            try:
+                os.replace(new, path)
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(.02)
+    except OSError:
+        log.exception("could not write %s", path.name)
+
+
 class Purses:
     def __init__(self, path=None, today=date.today, daily=DAILY):
         self.path, self.today, self.daily = path and Path(path), today, daily
@@ -41,21 +58,8 @@ class Purses:
                 "won": 0, "pot": 0, "told": ""}
 
     def save(self):
-        if not self.path:
-            return
-        new = self.path.with_name(self.path.name + ".new")
-        try:
-            new.write_text(json.dumps({"month": self.month, "people": self.people, "past": self.past}, indent=1, ensure_ascii=False), "utf-8")
-            for left in range(9, -1, -1):       # a virus scanner may have it open for a moment
-                try:
-                    os.replace(new, self.path)
-                    break
-                except PermissionError:
-                    if not left:
-                        raise
-                    time.sleep(.02)
-        except OSError:
-            log.exception("could not write purses.json")
+        if self.path:
+            put_away(self.path, {"month": self.month, "people": self.people, "past": self.past})
 
     # -- days and months --
     @property

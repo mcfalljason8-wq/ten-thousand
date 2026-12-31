@@ -100,7 +100,10 @@ class Home:
             app.toggle_full()
             return
         release = app.updater.release
-        if release and ui.button((402, 726, 210, 48), f"Update to {release[0]}", size=18):
+        if ui.button((402, 726, 160, 48), "Rewards", size=18):
+            app.go_rewards()
+            return
+        if release and ui.button((574, 726, 210, 48), f"Update to {release[0]}", size=18):
             app.overlay = "update"
         ui.text(f"v{VERSION}", 1080, 750, "ui", 16, SOFT, "midright")
         if ui.button((1102, 726, 120, 48), "Quit", size=18):
@@ -116,7 +119,7 @@ class Home:
         for r, at in die_faces():
             cx, cy = ui.pt(x + at * size * .92, y + abs(at) * size * .08)
             ui.screen.blit(shade, shade.get_rect(center=(round(cx + side * .06), round(cy + side * .12))))
-            img = dice3d.still(r, side, body=body, pips=pips, skin=ui.skins.get(self.app.settings.skin))
+            img = dice3d.still(r, side, body=body, pips=pips)
             ui.screen.blit(img, img.get_rect(center=(round(cx), round(cy))))
 
     def draw_card(self, card, x, y, w, turn):

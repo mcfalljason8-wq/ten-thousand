@@ -572,7 +572,9 @@ class Home(home.Home):
         if ui.button((50, y + 80, 620, 86), "Play online", True, True, 36):
             cfg.save()
             app.go_lobby()
-        elif ui.button((20, ui.H - 104, 680, 80), f"Sound: {'on' if cfg.sound else 'off'}", size=28):
+        elif ui.button((20, ui.H - 104, 333, 80), "Rewards", size=28):
+            app.go_rewards()
+        elif ui.button((367, ui.H - 104, 333, 80), f"Sound: {'on' if cfg.sound else 'off'}", size=28):
             cfg.sound = not cfg.sound
             cfg.save()
 
@@ -582,7 +584,7 @@ class Home(home.Home):
         for r, at in home.die_faces():
             cx, cy = x + at * size * .92, y + abs(at) * size * .08
             self.ui.shadow(cx + side * .06, cy + side * .12, side, 1)
-            self.ui.die(cx, cy, side, r, body, pips, self.app.settings.skin)
+            self.ui.die(cx, cy, side, r, body, pips)
 
     def draw_rummy(self, x, y, size):
         w = size * .72
@@ -1905,6 +1907,9 @@ class Phone(A.App):
 
     def draw_overlay(self, dt):
         ui = self.ui
+        if self.overlay == "prize":
+            self.draw_prize(dt)
+            return
         ui.shade(150)
         if self.overlay == "dice":
             self.scene.draw_picker(dt)

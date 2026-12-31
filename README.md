@@ -98,7 +98,18 @@ Avatars, the pictures next to someone's name in the lobby, in the chat and in th
 any empty margin, as they are shown small. They are never put on dice, and pictures for dice are never avatars. Each
 picture needs an id of its own across both files. Without an avatar a plain die in one's own colors stands there.
 
-Saving `skins.json` or `avatars.json` is enough for the server to read them again. Players choose a picture where they choose
+Sets of pictures can be won: one for each level of each game, for whoever beats the computer at that level once while signed
+in. `rewards.json`, in the same folder, names the pictures of each set. `cards` are for the back of cards, `dice` for dice
+and `face` stands next to a name; any of them may be missing, and each can have a large one as well:
+
+    {"rummy": {"easy": {"cards": "e-cards.png", "dice": "e.png", "face": "e-face.png", "dice-large": "e-large.webp"},
+               "hard": {"cards": "h-cards.png"}}}
+
+The games are `dice` (that is 10,000), `rummy` and `holdem`, the levels `easy`, `medium` and `hard`. Who has won what is in
+`wins.json` beside the server. Wins count as well while a set has no pictures yet: whoever won it gets them once they are there.
+Players see their sets under Rewards, on the first screen.
+
+Saving `skins.json`, `avatars.json` or `rewards.json` is enough for the server to read them again. Players choose a picture where they choose
 the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an
 avatar under Account, in the lobby or in the room before a game.
 

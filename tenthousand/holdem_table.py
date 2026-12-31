@@ -663,6 +663,8 @@ class HoldemTable(CardTable):
             self.record("h_low", self.lowest, me, f"started with {game.chips:,}")
             if self.bots and not self.wire and self.app.line:       # online the server knows
                 self.app.line.say(t="won", game="holdem", level=self.level.name.lower())
+            if self.bots and not self.wire:
+                self.app.beat("holdem", self.level.name.lower())
             if self.bots and self.level:
                 self.record("h_level", list(ai.LEVELS.values()).index(self.level) + 1, me, rest)
 

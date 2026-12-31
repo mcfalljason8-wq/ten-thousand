@@ -32,10 +32,11 @@ from .accounts import Accounts, Refused, key_of, read_user
 from .holdem_match import HoldemMatch
 from .holdem_match import read_rules as read_holdem
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PIP, PROTOCOL, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
+from .net import IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
 from .purses import DAILY, Purses
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
+from .wins import Wins
 
 MAX_PEOPLE, MAX_ROOMS, MAX_WATCHERS = 60, 20, 20
 MAX_MESSAGE = 4_096
@@ -56,6 +57,9 @@ WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy em
 log = logging.getLogger("tenthousand")
 
 
+SHORT = {"dice": "10,000", "rummy": "Rummy", "holdem": "Hold ’Em"}
+
+
 def clean(text, limit):
     return "".join(c for c in str(text) if c.isprintable()).strip()[:limit]
 
@@ -66,9 +70,12 @@ class Skins:
     {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]}}, or "for": "everybody".
     A square picture is for dice, one shaped like a card is for the back of cards. With "large": "star-large.webp"
     there is also a large one, for when the players are introduced and for the podium.
-    avatars.json is the same for what stands next to someone's name: those pictures are square, and for nothing else."""
-    def __init__(self, folder=None):
-        self.files = [(folder / "skins.json", None), (folder / "avatars.json", "face")] if folder else []
+    avatars.json is the same for what stands next to someone's name: those pictures are square, and for nothing else.
+    rewards.json has the sets that are won by beating the computer:
+    {"rummy": {"easy": {"dice": "e.png", "cards": "e-cards.png", "face": "e-face.png", "dice-large": "e.webp"}}}"""
+    def __init__(self, folder=None, wins=None):
+        self.files = [(folder / "skins.json", None), (folder / "avatars.json", "face"), (folder / "rewards.json", "won")] if folder else []
+        self.wins = wins or Wins()
         self.all, self.seen = {}, []            # skin -> (name, digest, PNG, what for, accounts or None for everybody)
         self.large = {}                         # skin -> (digest, picture)
         self.look()
@@ -85,16 +92,21 @@ class Skins:
         self.seen = stamp
         for path, only in self.files:
             try:
-                for skin, about in json.loads(path.read_text("utf-8-sig")).items() if path in there else ():
+                entries = json.loads(path.read_text("utf-8-sig")).items() if path in there else ()
+                for skin, about in self.pieces(entries) if only == "won" else entries:
                     data = (path.parent / about["picture"]).read_bytes()
                     digest, who, use = read_picture(data), about["for"], picture_for(data)
-                    if read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list) or only and use != "dice":
+                    if only == "won":           # what it is for is known
+                        if not digest or (use == "cards") != (about["use"] == "cards"):
+                            raise ValueError(f"the picture {about['picture']} does not have the right shape or size")
+                        use = about["use"]
+                    elif read_skin(skin) != skin or not digest or who != "everybody" and not isinstance(who, list) or only and use != "dice":
                         raise ValueError(f"{skin!r} needs a PNG 32 to 512 pixels wide, square{'' if only else ' or shaped like a card'}, "
                                          "and a list of names")
                     if skin in found:
-                        raise ValueError(f"{skin!r} is in skins.json as well")
-                    found[skin] = (str(about.get("name", skin))[:20], digest, data, only or use,
-                                   None if who == "everybody" else {key_of(str(name)) for name in who})
+                        raise ValueError(f"{skin!r} is there twice")
+                    found[skin] = (str(about.get("name", skin))[:20], digest, data, use if only == "won" else only or use,
+                                   None if who == "everybody" else who if only == "won" else {key_of(str(name)) for name in who})
                     if "large" in about:
                         data = (path.parent / about["large"]).read_bytes()
                         if not read_large(data):
@@ -107,6 +119,23 @@ class Skins:
         self.all, self.large = found, large
         return True
 
+    def pieces(self, games):
+        """The pictures of the sets, as if each stood by itself. They are for whoever has won the set."""
+        for game, levels in games:
+            for level, about in levels.items():
+                if f"{game}-{level}" not in SETS:
+                    raise ValueError(f"there is nothing called {game}, {level}")
+                for use in PARTS:
+                    if use in about:
+                        large = {"large": about[use + "-large"]} if use + "-large" in about else {}
+                        yield f"{game}-{level}-{use}", {"picture": about[use], "use": use, "for": self.wins.won[f"{game}-{level}"],
+                                                        "name": about.get("name", f"{SHORT[game]} {level}"), **large}
+
+    @property
+    def sets(self):
+        """Those there are pictures for."""
+        return [s for s in SETS if any(f"{s}-{use}" in self.all for use in PARTS)]
+
     def allowed(self, key, use="dice"):
         return [skin for skin, (_, _, _, what, who) in self.all.items() if what == use and (who is None or key in who)]
 
@@ -118,6 +147,8 @@ class Skins:
 
     def tell(self, person):
         self.dress(person)
+        if "sets" in person.can:                # before the pictures: whoever knows about sets decides when to put them on
+            person.send(t="sets", there=self.sets, won=self.wins.of(person.key), news=self.wins.news(person.key, self.sets))
         dice, cards, faces = ({s: about[:2] for s, about in self.all.items() if about[3] == use} for use in ("dice", "cards", "face"))
         person.send(t="skins", large={s: digest for s, (digest, _) in self.large.items()}, skins=dice, wear=self.allowed(person.key),
                     backs=cards, hold=self.allowed(person.key, "cards"), faces=faces, show=self.allowed(person.key, "face"))
@@ -187,6 +218,8 @@ class Seat:
 # ---- a room ------------------------------------------------------------------------------
 class Room:
     game, title = "dice", "10,000"
+    win = None                              # set by the server: a person here has beaten computers
+    settled = False                         # that has been seen to
 
     def __init__(self, number, rules, clock=time.monotonic, rng=None):
         self.id, self.rules, self.clock, self.rng = number, rules, clock, rng
@@ -405,7 +438,7 @@ class Room:
             self.show()
             return
         self.game_no += 1
-        self.log = []
+        self.log, self.settled = [], False
         self.begin()
         for i, s in enumerate(self.seats):
             if s.person:
@@ -419,6 +452,16 @@ class Room:
             if self.game != "dice":
                 self.match.ready += show_time(len(self.seats))[1] * PACE["show"]
         self.throw_by = self.ready + THROW
+
+    def settle(self):
+        """Once a game has been won: a person who has beaten computers gets the set for it."""
+        winners = self.match.game.winners
+        if self.settled or not winners:
+            return
+        self.settled = True
+        i = self.match.game.players.index(winners[0]) if self.game == "dice" else winners[0]
+        if len(winners) == 1 and self.seats[i].person and not self.seats[i].cpu and any(s.key is None for s in self.seats):
+            self.win(self.seats[i].person, self.game, self.rules.level)
 
     def want(self, person, seat, msg):
         match = self.match
@@ -440,6 +483,8 @@ class Room:
         now = self.clock()              # quick moves add up, but nobody waits longer than this
         self.ready = min(now + 10, max(self.ready, now) + PACE[move] + PACE["bust"] * bust)
         self.throw_by = self.ready + THROW
+        if self.match.over:
+            self.settle()
 
     def throw(self, seat):
         """Someone's die in the roll-off. Versions that do not know this see all of them at the end."""
@@ -526,6 +571,8 @@ class RummyRoom(Room):
                 s.person.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
         for watcher in self.watchers:
             watcher.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(None))
+        if self.game == "rummy":
+            self.settle()
 
     def play_on(self, now):
         event = self.match.tick(self.computers)
@@ -617,6 +664,7 @@ class HoldemRoom(RummyRoom):
                 self.get_up(won, game.stacks[won])
         elif self.seats[won].person and any(s.key is None for s in self.seats):
             self.prize(self.seats[won].person, self.rules.level)
+            self.settle()
 
     def get_up(self, i, chips):
         """These chips go home into the purse."""
@@ -675,9 +723,9 @@ ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom)}
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None):
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None, wins=None):
         self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
-        self.skins = Skins(skins)
+        self.skins = Skins(skins, wins)
         self.purses = purses or Purses()
         self.conf, self.conf_seen = conf, None  # server.json, where the chips of a day can be changed
         self.day = self.purses.today()
@@ -734,6 +782,12 @@ class Server:
         elif kind == "won":                     # a casual game on their own device
             if msg.get("game") == "holdem" and "holdem" in person.games:
                 self.prize(person, str(msg.get("level")))
+                self.win(person, "holdem", str(msg.get("level")))
+        elif kind == "beat":                    # the same for the sets, in any game; said again until we know it
+            if not self.win(person, str(msg.get("game")), str(msg.get("level"))):
+                self.skins.tell(person)
+        elif kind == "shown":
+            self.skins.wins.tell(person.key, str(msg.get("set")))
         elif kind == "invite":
             self.invite(person, msg)
         elif kind == "decline":
@@ -775,6 +829,17 @@ class Server:
         if person and "holdem" in person.games:
             self.purses.come(key, person.name, person.look)
             person.send(t="purse", **self.purses.about(key))
+
+    def win(self, person, game, level):
+        """They have beaten computers of this level. True if that is new."""
+        s = self.skins.wins.add(person.key, game, level)
+        if not s:
+            return False
+        log.info("%s won %s against %s computers", person.name, game, level)
+        self.skins.tell(person)
+        if s in self.skins.sets and "sets" not in person.can:
+            person.send(t="note", why=f"You beat {level} computers and won new pictures: {SHORT[game]}, {level}!")
+        return True
 
     def prize(self, person, level):
         self.purses.come(person.key, person.name, person.look)
@@ -819,6 +884,7 @@ class Server:
         kind = ROOMS.get(str(msg.get("game")), Room)
         rules = kind.read_rules(msg["rules"] if isinstance(msg.get("rules"), dict) else {})
         room = kind(self.next_room, rules, self.clock, self.rng)
+        room.win = self.win
         if kind is HoldemRoom:
             room.purses, room.tell_purse, room.prize = self.purses, self.tell_purse, self.prize
             if rules.pro and self.purses.has(person.key) < rules.chips:
@@ -920,7 +986,7 @@ class Server:
         person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back"))
         person.face = read_skin(msg.get("face"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro"], name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets"], name=name, token=token)
         self.skins.tell(person)
         self.tell_purse(key)
         person.send(t="said", lines=list(self.chat))
@@ -1080,9 +1146,14 @@ async def forever(port, listen, code, accounts):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         log.error("purses.json is not usable: %s", e)
         sys.exit(1)
+    try:
+        wins = Wins(accounts.with_name("wins.json"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log.error("wins.json is not usable: %s", e)
+        sys.exit(1)
     if purses.month_over:                       # it changed while the server was off
         purses.new_month()
-    server = Server(code, accounts=accounts, skins=accounts.with_name("skins"), purses=purses, conf=conf)
+    server = Server(code, accounts=accounts, skins=accounts.with_name("skins"), purses=purses, conf=conf, wins=wins)
     server.check_conf()
     async with server.run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)

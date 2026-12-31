@@ -25,7 +25,8 @@ from .holdem import CHIPS, RISES
 from .holdem_match import BUYS, STAKES
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
-from .show import Entry, Podium, Versus, ranked
+from .rewards import Rewards
+from .show import Entry, Podium, Prize, Versus, ranked
 from .skins import Skins
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT,
                  SOFT, UI, H, Playing, W)
@@ -81,6 +82,8 @@ class Settings:
         self.skin = self.back = ""      # and the ones we do use
         self.show = []                  # our avatars: pictures for next to our name, and for nothing else
         self.face = ""                  # and the one we use, or "" for a plain die in our colors
+        self.sets, self.won = [], []    # the sets there are pictures for, and those we have won
+        self.owed = []                  # [account, set]: won, but the server does not know yet
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -120,6 +123,8 @@ class Settings:
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
             self.back = pictures["back"] if pictures.get("back") in self.hold else ""
             self.face = pictures["face"] if pictures.get("face") in self.show else ""
+            self.sets, self.won = ([s for s in net.SETS if s in pictures.get(name, [])] for name in ("sets", "won"))
+            self.owed = [[str(name), s] for name, s in pictures.get("owed", []) if s in net.SETS]
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -130,7 +135,8 @@ class Settings:
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem,
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
-                           "hold": self.hold, "back": self.back, "show": self.show, "face": self.face},
+                           "hold": self.hold, "back": self.back, "show": self.show, "face": self.face,
+                           "sets": self.sets, "won": self.won, "owed": self.owed},
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -172,6 +178,18 @@ class Settings:
     @property
     def face_name(self):
         return self.skins[self.face][0] if self.face else "none"
+
+    def pieces(self, s):
+        """[(what for, picture)] of a set, as far as they have been made."""
+        return [(use, f"{s}-{use}") for use in net.PARTS if f"{s}-{use}" in self.skins]
+
+    WORN = {"cards": "back", "dice": "skin", "face": "face"}        # what for -> where we keep which one we use
+
+    def wears(self, use, skin):
+        return getattr(self, self.WORN[use]) == skin
+
+    def put_on(self, use, skin):
+        setattr(self, self.WORN[use], skin)
 
     @property
     def look(self):
@@ -337,6 +355,7 @@ class Table(Playing):
         setup = wire or app.settings
         players = [Player(p[0].strip() or f"Player {i + 1}", p[1]) for i, p in enumerate(setup.players)]
         self.paints = [(p[2], p[3], skin) for p, skin in zip(setup.players, setup.wearing)]
+        self.mine = next((i for i, p in enumerate(app.settings.players) if p is app.settings.me), None)     # when we play here
         self.needed = None              # face wanted while chasing a straight
         self.bots = any(p.cpu for p in players)     # someone to beat who is not a person
         self.before = {k: app.records.value(k) for k in KINDS}
@@ -918,7 +937,10 @@ class Table(Playing):
             self.record("margin", margin, winner, f"{winner.total:,} to {second.total:,}")
             self.record("close", margin, winner, f"{winner.total:,} to {second.total:,}")
             self.record("quick", len(winner.history), winner, f"with {winner.total:,}")
-            if self.bots and (not self.wire or self.wire.owns(self.game.players.index(winner))):
+            i = self.game.players.index(winner)
+            if self.bots and not self.wire and i == self.mine:
+                self.app.beat("dice", self.rules.level)
+            if self.bots and (not self.wire or self.wire.owns(i)):
                 self.record("level", RANKS.index(self.rules.level) + 1, winner, f"{winner.total:,} to {second.total:,}")
         winners = self.game.winners
         self.podium = Podium(self.app, ranked([e._replace(score=f"{p.total:,}") for e, p in zip(self.entries, self.game.players)],
@@ -1668,6 +1690,46 @@ class App:
         else:
             self.intro.draw(dt)
 
+    # -- the sets that can be won --
+    def beat(self, game, level):
+        """We won against computers here. It counts for the account that is signed in."""
+        cfg, s = self.settings, f"{game}-{level}"
+        if cfg.token and s not in cfg.won and [cfg.user, s] not in cfg.owed:
+            cfg.owed.append([cfg.user, s])
+            cfg.save()
+            if self.line and self.line.on:
+                self.ui.skins.claim(self.line, s)
+
+    def go_rewards(self):
+        self.overlay, self.scene = None, Rewards(self)
+
+    prize = None                        # the show about a set we have won
+
+    def offer_prize(self):
+        """Show a set that was won, once its pictures are here and no game is going on."""
+        news, scene = self.ui.skins.news, self.scene
+        if (not news or self.overlay or self.intro or isinstance(scene, Playing) and scene.mode != "over"
+                or getattr(scene, "podium", None) and not scene.podium.done or getattr(scene, "stage", None)):
+            return
+        pieces = self.settings.pieces(news[0])
+        if pieces and all(self.ui.skins.get(skin) for _, skin in pieces):
+            self.prize, self.overlay = Prize(self, news[0], pieces), "prize"
+
+    def draw_prize(self, dt):
+        chosen = self.prize.draw(dt)
+        if chosen is None:
+            return
+        cfg, s = self.settings, self.prize.set
+        if chosen:
+            for use, skin in self.prize.pieces:
+                cfg.put_on(use, skin)
+            cfg.save()
+        self.ui.skins.news = [n for n in self.ui.skins.news if n != s]
+        if self.line:
+            self.line.look(*cfg.look)
+            self.line.say(t="shown", set=s)
+        self.prize = self.overlay = None
+
     def go_rummy(self):
         self.overlay, self.scene = None, RummySetup(self)
 
@@ -1859,7 +1921,7 @@ class App:
             for _, (x, y, w, h) in self.scene.tiles():
                 self.tray((x, y, w, h), (x + 14, y + 14, w - 28, h - 28))
             self.paper((58, 600, 1164, 104))
-        else:
+        elif kind != "wood":
             self.paper((58, 170, 542, 530))
             self.tray((632, 162, 590, 540), (650, 180, 554, 504))
         ui.screen = real
@@ -1916,6 +1978,9 @@ class App:
     # -- overlays --------------------------------------------------------------------
     def draw_overlay(self, dt):
         ui = self.ui
+        if self.overlay == "prize":
+            self.draw_prize(dt)
+            return
         if self.overlay == "chat":
             ui.shade(70)
             self.draw_chat()
@@ -2232,6 +2297,7 @@ class App:
             self.updater.asked = True
             self.scene.focus = None
             self.overlay = "update"
+        self.offer_prize()
         self.offer_invite()
         self.draw_notice(dt)
 

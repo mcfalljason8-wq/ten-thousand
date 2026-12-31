@@ -727,6 +727,8 @@ class RummyTable(CardTable):
             self.record("r_margin", total - second, p, rest)
         self.record("r_close", total - second, p, rest + (", sudden death" if game.champion is not None else ""))
         self.record("r_quick", len(game.rounds), p, goal)
+        if self.bots and p == self.ME and not self.wire:
+            self.app.beat("rummy", self.level.name.lower())
         if self.bots and p == self.ME:
             self.record("r_level", list(ai.LEVELS.values()).index(self.level) + 1, p, rest)
 

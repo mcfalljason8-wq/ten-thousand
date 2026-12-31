@@ -248,7 +248,7 @@ class UI:
         key = kind, art, self.px(w)
         img = self._pictures.get(key)
         if img is None:
-            if len(self._pictures) > 24:
+            if len(self._pictures) > 40:
                 self._pictures.clear()
             if kind == "cards":
                 from .rummy_table import Art

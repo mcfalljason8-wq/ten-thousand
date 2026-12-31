@@ -22,8 +22,10 @@ from .rummy_match import read_rules as read_rummy
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
 GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em"}      # older versions only know the first ones
-CAN = ["throw", "show"]     # what this version does beyond that: everyone throws their own die in the roll-off,
-                            # and the players are introduced before a game
+SETS = {f"{game}-{level}": (game, level) for game in GAMES for level in LEVELS}         # what there is to win: one for each level of each game
+PARTS = "cards", "dice", "face"         # of a set: "holdem-easy-cards" is a picture like any other
+CAN = ["throw", "show", "sets"]     # what this version does beyond that: everyone throws their own die in the roll-off,
+                            # the players are introduced before a game, and it knows about sets
 AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
 LARGE = 700_000         # and for the large one of it, which is shown before and after a game
@@ -177,6 +179,7 @@ class Online:
         self.trouble = ""                       # why there is no connection right now
         self.tell("")
         self.games, self.can = {"dice"}, set()  # what the server knows, and what else it does
+        self.sets = None                        # news about sets: (those there are, those we have won, those we have not been told about)
         self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, for cards, next to our name)
         self.large = {}                         # those that also come large: {skin: digest}
         self.pictures = deque()                 # (skin, picture, whether it is the large one) that have arrived
@@ -351,6 +354,8 @@ class Online:
             self.tell(read_text(msg["why"], 200))
             if kind == "changed":
                 self.changed = msg["ok"] is True
+        elif kind == "sets":
+            self.sets = tuple([s for s in SETS if s in msg[which]] for which in ("there", "won", "news"))
         elif kind == "skins":
             skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) 
                      for s, (name, digest) in {**msg["skins"], **msg.get("backs", {}), **msg.get("faces", {})}.items()}

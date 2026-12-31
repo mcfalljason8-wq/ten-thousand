@@ -6,8 +6,10 @@ import math
 import random
 from collections import namedtuple
 
+import pygame
+
 from . import dice3d
-from .net import show_time
+from .net import GAMES, SETS, show_time
 from .ui import BRASS, CREAM, SOFT
 
 CORNERS = (("red", (204, 48, 42)), ("blue", (48, 104, 214)), ("green", (44, 150, 88)),
@@ -278,6 +280,77 @@ class Versus(Stage):
         if a:
             self.plate(w / 2, h - (44 if wide else 62), min(w - 30, ui.width(self.ready, "display", 52 if wide else 60) + 90), 66 if wide else 84, a)
             self.big_text(self.ready, w / 2, h - (44 if wide else 62), (52 if wide else 60) * (1 + .03 * math.sin(self.t * 9)), GOLD, w - 60, a)
+
+
+class Prize(Stage):
+    """A set of pictures that was won lands, one piece after the other."""
+    USES = {"cards": "For the back of your cards", "dice": "For your dice", "face": "For next to your name"}
+
+    def __init__(self, app, which, pieces):
+        super().__init__(app, [])
+        self.set, self.pieces = which, pieces
+        game, self.level = SETS[which]
+        self.title = GAMES[game]
+        self.cue(0, lambda: self.sounds.play("drums", .8))
+        self.at = [.9 + .55 * k for k in range(len(pieces))]
+        for k, at in enumerate(self.at):
+            self.cue(at, lambda: self.sounds.play("whoosh", .6))
+            self.cue(at + .24, lambda k=k: self.slam(*self.spots[k][:2], self.color, .7))
+        self.end = self.at[-1] + .8
+        self.cue(self.at[-1] + .4, lambda: self.sounds.play("fanfare"))
+
+    @property
+    def color(self):
+        return METAL[{"easy": 3, "medium": 2, "hard": 1}[self.level]]
+
+    @property
+    def spots(self):
+        """[(x, y, size, where its caption is)]"""
+        w, h, wide = self.page
+        n = len(self.pieces)
+        if wide:
+            return [(640 + (k - (n - 1) / 2) * 380, 400, 330, 600) for k in range(n)]
+        if n < 3:
+            return [(w / 2 + (k - (n - 1) / 2) * 340, h * .45, 310, h * .45 + 230) for k in range(n)]
+        size = min(400, (h - 660) / 2)
+        top = 270 + size / 2
+        return [(w / 2, top, size, top + size / 2 + 30)] + [(x, top + size + 90, min(size, 320), top + size * 1.5 + 100) for x in (190, 530)]
+
+    def draw(self, dt):
+        """True to put the set on, False not to, None while nothing was decided."""
+        self.advance(dt)
+        self.shaken(self.paint)
+        self.after()
+        ui, (w, h, wide) = self.ui, self.page
+        if self.t < self.end:
+            if ui.click or ui.keys:             # they want to see it all at once
+                self.t, self.cues = self.end, []
+                self.sounds.play("fanfare")
+                ui.click, ui.keys = None, []
+            return None
+        yes, no = ((400, 700, 280, 60), (696, 700, 184, 60)) if wide else ((30, h - 130, 400, 96), (446, h - 130, 244, 96))
+        size = 21 if wide else 32
+        if ui.button(yes, "Put them on", True, True, size, (pygame.K_RETURN, pygame.K_KP_ENTER)):
+            return True
+        return False if ui.button(no, "Not now", size=size - 2, key=(pygame.K_ESCAPE,)) else None
+
+    def paint(self):
+        ui, (w, h, wide) = self.ui, self.page
+        self.rays(w / 2, h * .48, self.color)
+        self.big_text("You won a new set!", w / 2, 84 if wide else 100, 76 if wide else 78, GOLD, w - 60, 255, (110, 30, 16))
+        ui.text(f"{self.title}: you beat {self.level} computers", w / 2, 156 if wide else 184, "bold", 24 if wide else 30, WHITE, "center")
+        for (use, skin), at, (x, y, size, below) in zip(self.pieces, self.at, self.spots):
+            t = self.t - at
+            if t <= 0:
+                continue
+            fall = min(1, t / .24)
+            ui.glow(x, y, size * .8, self.color, .5 * fall)
+            wide_ = size * (.68 if use == "cards" else 1)
+            ui.picture("cards" if use == "cards" else "dice", skin, x, y + 5 * math.sin(self.t * 1.7 + at * 4) * (fall == 1), wide_,
+                       between(2.2, 1, fall * fall), (1 - fall) * 14 + 1.5 * math.sin(self.t * 1.3 + at * 5) * (fall == 1), int(255 * min(1, fall * 1.6)))
+            ui.text(self.USES[use], x, below, "ui", 20 if wide else 26, CREAM, "center", int(255 * min(1, max(0, (t - .3) / .2))))
+        ui.text("You can change them at any time under Rewards.", w / 2, 660 if wide else h - 166, "ui", 18 if wide else 26, SOFT, "center")
+        self.sparks()
 
 
 class Podium(Stage):

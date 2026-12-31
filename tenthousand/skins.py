@@ -1,6 +1,12 @@
 """Pictures on dice, on the back of cards and next to names. The server says who may use which ones and hands them out; this device
 keeps them, so that they also work without a connection. None of them are part of the game itself."""
-from .net import read_large, read_picture
+from .net import SETS, read_large, read_picture
+
+
+def set_of(skin):
+    """The set a picture belongs to, or None if it is not one of those that are won."""
+    s = skin.rpartition("-")[0]
+    return s if s in SETS else None
 
 
 class Skins:
@@ -10,6 +16,7 @@ class Skins:
         self.pictures = {}                      # skin -> its picture
         self.large = {}                         # skin -> its large picture
         self.asked = {}                         # (line, skin) we are waiting for
+        self.news = []                          # sets we have won and have not been shown yet
         for skin in settings.wear + settings.hold + settings.show:
             self.get(skin)
 
@@ -42,6 +49,13 @@ class Skins:
     def keep_up(self, line):
         """Every frame while signed in: what the server says about them, and what we still need."""
         cfg = self.settings
+        if line.sets is not None:
+            (cfg.sets, cfg.won, self.news), line.sets = line.sets, None
+            cfg.owed = [[name, s] for name, s in cfg.owed if name != line.name or s not in cfg.won]
+            cfg.save()
+            for name, s in cfg.owed:            # won while there was no connection
+                if name == line.name:
+                    self.claim(line, s)
         if line.skins is not None:
             skins, wear, hold, show = line.skins
             line.skins = None
@@ -49,12 +63,12 @@ class Skins:
                 del self.pictures[skin]
             for skin in [s for s in self.large if line.large.get(s) != cfg.large.get(s)]:
                 del self.large[skin]
-            if cfg.skin not in wear:            # a new one goes on at once
-                cfg.skin = next((s for s in wear if s not in cfg.wear), "")
+            if cfg.skin not in wear:            # a new one goes on at once, unless it was won: that is asked
+                cfg.skin = next((s for s in wear if s not in cfg.wear and not set_of(s)), "")
             if cfg.face not in show:
-                cfg.face = next((s for s in show if s not in cfg.show), "")
+                cfg.face = next((s for s in show if s not in cfg.show and not set_of(s)), "")
             if cfg.back not in hold:
-                cfg.back = next((s for s in hold if s not in cfg.hold), "")
+                cfg.back = next((s for s in hold if s not in cfg.hold and not set_of(s)), "")
             cfg.skins, cfg.wear, cfg.hold, cfg.show, cfg.large = skins, wear, hold, show, line.large
             cfg.save()
             line.look(*cfg.look)
@@ -77,7 +91,14 @@ class Skins:
                 self.asked[skin + "+"] = line, cfg.large[skin]
                 line.say(t="skin", id=skin, large=True)
 
+    @staticmethod
+    def claim(line, s):
+        if "sets" in line.can:
+            game, level = SETS[s]
+            line.say(t="beat", game=game, level=level)
+
     def forget(self):
         """Signed out: they belong to the account."""
         cfg = self.settings
+        cfg.won, self.news = [], []
         cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.show, cfg.face = [], "", [], "", [], ""

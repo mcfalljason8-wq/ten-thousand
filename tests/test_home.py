@@ -95,3 +95,18 @@ def test_by_finger(touch):  # noqa: F811
     left = len(touch.platform.log)
     touch.go(1, "back")
     assert len(touch.platform.log) == left + 1, "Back on the first screen leaves the app"
+
+
+def test_the_menu_shows_plain_dice(app, touch, monkeypatch):  # noqa: F811
+    """Whatever picture I play with."""
+    seen = []
+    monkeypatch.setattr(home.dice3d, "still", lambda *_, skin=None, **__: seen.append(skin) or pygame.Surface((4, 4)))
+    for a in (app, touch.phone):
+        a.settings.skins, a.settings.wear, a.settings.skin = {"star": ("Star", "0" * 16)}, ["star"], "star"
+    app.ui.skins.pictures["star"] = pygame.Surface((64, 64))
+    touch.phone.ui.skins.pictures["star"] = "star"
+    tick(app)
+    assert seen == [None] * 3
+    touch.phone.go_home()
+    dice = [line.split("\t") for line in touch.go().split("\n") if line.startswith("D\t")]
+    assert len(dice) == 3 and all(d[-1] == "" for d in dice)

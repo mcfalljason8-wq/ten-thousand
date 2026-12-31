@@ -45,8 +45,18 @@ def rest(seconds):
         time.sleep(.01)
 
 
-def screen():
-    text = adb("exec-out", "run-as", APP, "cat", "files/frame.txt")
+def frame():
+    """What was drawn last. The app empties the file before it writes it again, so ask until it is all there."""
+    for _ in range(20):
+        text = adb("exec-out", "run-as", APP, "cat", "files/frame.txt")
+        if text.count("\n") > 3:
+            break
+        time.sleep(.05)
+    return text
+
+
+def screen(text=None):
+    text = text or frame()
     labels = {}
     for line in text.split("\n")[1:]:
         kind, *a = line.split("\t")
@@ -78,7 +88,7 @@ def wait(check, what, seconds=40):
 
 def drawn(pattern, what, seconds=40):
     """Wait until something like this is drawn."""
-    wait(lambda seen: re.search(pattern, adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), re.M), what, seconds)
+    wait(lambda seen: re.search(pattern, frame(), re.M), what, seconds)
 
 
 def tap(label, seconds=40):
@@ -159,8 +169,8 @@ def play_rummy(seconds, stop=lambda: False):
     """Draw, try to lay down, discard: enough to keep a game of Rummy going."""
     end, k, shots = time.monotonic() + seconds, 0, set()
     while time.monotonic() < end and not stop():
-        text, seen = adb("exec-out", "run-as", APP, "cat", "files/frame.txt"), None
-        seen = screen()[1]
+        text = frame()
+        seen = screen(text)[1]
         live = [t for t, (_, _, on) in seen.items() if on]
         k += 1
         if "Next round" in live or "Play again" in live:
@@ -182,6 +192,8 @@ def play_rummy(seconds, stop=lambda: False):
         elif any(t.startswith("Lay down what") or t.startswith("It plays") for t in seen):
             # My cards are the lowest on screen; select another one each time
             cards = [list(map(float, line.split("\t")[1:4])) for line in text.split("\n") if line.startswith("C\t")]
+            if not cards:                   # only half of it was written yet
+                continue
             low = max(c[1] for c in cards)
             mine = sorted((c for c in cards if c[1] > low - c[2] * .9 and c[2] > .8 * max(d[2] for d in cards)), key=lambda c: c[0])
             x, y, w = mine[k % len(mine)]
@@ -262,6 +274,8 @@ def picture_for(place, name):
                                                           "large": f"{skin}-large.png", "for": [name]}
                                                    for skin in ("arrow", "arrow-cards")}))
     (folder / "avatars.json").write_text(json.dumps({"arrow-face": {"name": "Arrow", "picture": "arrow.png", "for": [name]}}))
+    (folder / "rewards.json").write_text(json.dumps({"holdem": {"hard": {
+        "cards": "arrow-cards.png", "dice": "arrow.png", "face": "arrow.png", "cards-large": "arrow-cards-large.png", "dice-large": "arrow-large.png"}}}))
     place.server.skins = S.Skins(folder)
 
 
@@ -562,6 +576,22 @@ def main():
     rest(3)
     shot("watching")
     tap("Stop watching")
+
+    print("winning a set", flush=True)
+    wait(lambda seen: "New game" in seen, "the lobby again")
+    place.loop.call_soon_threadsafe(lambda: place.server.win(place.server.find("zoe"), "holdem", "hard"))
+    wait(lambda seen: "You won a new set!" in seen and "Put them on" in seen, "the new set")
+    drawn("^I\t.*\tcards\tholdem-hard-cards", "the card in the show")
+    shot("won-a-set")
+    tap("Put them on")
+    wait(lambda seen: place.server.find("zoe").look[2:] == ["holdem-hard-face", "holdem-hard-cards"], "it to be worn")
+    tap("Back")
+    tap("Rewards")
+    wait(lambda seen: "Take off" in seen, "the page with the sets")
+    shot("rewards")
+    tap("Take off")
+    wait(lambda seen: "Use all" in seen and place.server.find("zoe").look[2] == "", "it to be taken off")
+    tap("Back")
     pc.close()
     PC.clear()
     update_itself(Path("newer/app-debug.apk").read_bytes())
