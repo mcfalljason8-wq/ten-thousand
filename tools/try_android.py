@@ -390,6 +390,7 @@ def press(*wanted):
 
 def leave_dominoes():
     """From a game alone back to the first screen."""
+    wait(lambda seen: "Scores" in seen or "Play again" in seen, "the table")        # before that, Back only ends the introduction
     if "Play again" not in screen()[1]:
         if "Menu" not in screen()[1]:
             adb("shell", "input", "keyevent", "4")
