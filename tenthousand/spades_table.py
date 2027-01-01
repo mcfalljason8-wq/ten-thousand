@@ -6,6 +6,7 @@ import pygame
 from . import spades as S
 from . import spades_ai as ai
 from .rummy_table import FELT, NAMES, PAD, PALE, RULE, TALL, TRAY, Art, CardTable, RummySetup, Sprite
+from .spades_match import CARDS, Seen, SpadesRules, number
 from .show import Podium, Versus, ranked
 from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, H
 
@@ -44,6 +45,16 @@ for _line in HELP:
 PARTNER = "your partner"
 
 
+def rules_of(cfg):
+    """The settings as rules for a game online."""
+    return SpadesRules(cfg["target"], cfg["level"], cfg["jokers"])
+
+
+def about_rules(rules):
+    """'to 500 with jokers, easy computers'"""
+    return f"to {rules.target:,}{' with jokers' if rules.jokers else ''}, {rules.level} computers"
+
+
 def bid_name(n, blind=False):
     return "blind nil" if blind else "nil" if n == 0 else f"{n}"
 
@@ -51,6 +62,7 @@ def bid_name(n, blind=False):
 # ---- before the game ----------------------------------------------------------------------
 class SpadesOptions:
     """What to play to, the computers and the jokers, on the right page."""
+    affordable = True
     typed = None                                    # the target while it is being typed
 
     @property
@@ -96,7 +108,6 @@ class SpadesSetup(SpadesOptions, RummySetup):
     KEY, TITLE = "spades", "Spades"
     LINE = "Say how many tricks you will take, and take them together with your partner."
     MOST = LEAST = S.PLAYERS
-    ONLINE = False
 
     @property
     def players(self):
@@ -147,20 +158,44 @@ class SpadesTable(CardTable):
         self.broken = 0                             # records of the whole game
         self.new_hand()
 
+    @classmethod
+    def online(cls, app, wire):
+        """The table of the room we are in, from what the server just said about it."""
+        t = cls.__new__(cls)
+        t.app, t.ui, t.sounds, t.wire, t.ME = app, app.ui, app.sounds, wire, wire.you
+        pygame.key.set_repeat()
+        t.rng, t.level, t.art, t.broken = random.Random(), ai.LEVELS[wire.rules.level], Art(t.ui), 0
+        t.people = [] if wire.watching else [i for i, p in enumerate(wire.players) if not p[1]]     # nothing for my record book if I only watch
+        t.bots = any(p[1] for p in wire.players)
+        t.game = Seen([p[0] for p in wire.players], wire.rules, None if wire.watching else wire.you)
+        t.game.take_in(wire.view, fresh=True)
+        t.new_hand()
+        if wire.step:                               # it was under way already
+            t.age, t.wait, t.news = 9.0, 0, []
+            t.place()
+            for s in t.sprites.values():
+                s.arrive()
+            if t.game.phase == S.OVER:
+                t.mode = "over"
+        return t
+
     def new_hand(self):
         game = self.game
         self.mode, self.picked, self.number = "play", None, None        # the card and the bid chosen with the keys or a click
         self.news, self.toast = [], None
         self.shown, self.swept = [], []             # the last trick while it is still seen, and cards on their way: [card, player]
-        self.sprites = {c: Sprite(*self.middle, self.MID) for hand in game.hands for c in hand}
-        # How my hand is sorted, until the next one: without clubs the spades go between the red suits.
-        clubs = self.ME < 0 or any(S.suit(c) == S.CLUBS for c in game.hands[self.ME])
-        self.order = (S.SPADES, S.HEARTS, S.CLUBS, S.DIAMONDS) if clubs else (S.HEARTS, S.SPADES, S.DIAMONDS, S.CLUBS)
+        self.sprites = {c: Sprite(*self.middle, self.MID) for c in (*(c for hand in game.hands for c in hand), *(c for _, c in game.trick))}
+        self.sort_suits()
         order = [game.hands[(game.dealer + 1 + k) % 4][i] for i in range(S.TRICKS) for k in range(4) if i < len(game.hands[(game.dealer + 1 + k) % 4])]
         for k, card in enumerate(order):
             self.sprites[card].delay = .3 + .035 * k
         self.age, self.wait = 0.0, .3 + .035 * len(order) + .5
         self.tell(f"{self.name(game.dealer)} {'deal' if game.dealer == self.ME else 'deals'}.")
+
+    def sort_suits(self):
+        """How my hand is sorted, until the next one: without clubs the spades go between the red suits."""
+        clubs = self.ME < 0 or any(S.suit(c) == S.CLUBS for c in self.game.hands[self.ME])
+        self.order = (S.SPADES, S.HEARTS, S.CLUBS, S.DIAMONDS) if clubs else (S.HEARTS, S.SPADES, S.DIAMONDS, S.CLUBS)
 
     # -- little helpers --
     @property
@@ -257,6 +292,27 @@ class SpadesTable(CardTable):
         if game.phase == S.OVER:
             self.wait = 2.2
             self.ended()
+
+    def follow(self, event, view):
+        """Someone did something. The view says how things stand after it."""
+        do, who, game, broken = event["do"], event["who"], self.game, self.game.broken
+        was = game.take_in(view, event, do == "next")
+        self.asked = 0
+        if do == "next":
+            self.new_hand()
+            return
+        for card, before in was.items():            # turned over: it goes on from where it was
+            self.sprites[card] = self.sprites.pop(before, None) or Sprite(*self.middle, self.MID)
+        for card in (c for hand in game.hands for c in hand):
+            self.sprites.setdefault(card, Sprite(*self.middle, self.MID))
+        if do == "look":
+            if who == self.ME:
+                self.sort_suits()
+                self.sounds.play("pick")
+        elif do == "bid":
+            self.bid_made(number(who, S.PLAYERS), number(event["n"], S.TRICKS + 1), event["blind"] is True)
+        elif do == "play":
+            self.played(number(who, S.PLAYERS), event["card"], number(event["taker"], S.PLAYERS, least=-1), not broken and game.broken)
 
     def sweep(self):
         """The last trick goes to whoever took it."""
@@ -405,7 +461,7 @@ class SpadesTable(CardTable):
 
     @staticmethod
     def face_of(card, sprite):
-        return None if sprite.face <= .5 else card if card < 54 else sprite.card
+        return None if sprite.face <= .5 else card if card < CARDS else sprite.card
 
     # -- painting --
     def backdrop(self):

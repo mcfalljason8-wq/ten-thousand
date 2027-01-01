@@ -41,6 +41,9 @@ from .net import (BANNERS, IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, most_
 from .purses import DAILY, Purses
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
+from .spades import PLAYERS as FOUR
+from .spades_match import SpadesMatch
+from .spades_match import read_rules as read_spades
 from .wins import Wins
 
 MAX_PEOPLE, MAX_ROOMS, MAX_WATCHERS = 60, 20, 20
@@ -268,6 +271,7 @@ class Seat:
 # ---- a room ------------------------------------------------------------------------------
 class Room:
     game, title = "dice", "10,000"
+    least = 2                               # seats it takes to start
     win = None                              # set by the server: a person here has beaten computers
     settled = False                         # that has been seen to
     extra = {}                              # what else there is to know about the table
@@ -451,7 +455,7 @@ class Room:
     def manage(self, kind, msg):
         """Things only the room's owner may do."""
         idle = self.match is None or self.match.over
-        if kind == "start" and idle and len(self.seats) > 1:
+        if kind == "start" and idle and len(self.seats) >= self.least:
             self.start()
         elif kind == "stop" and self.match:
             self.match = None
@@ -517,7 +521,7 @@ class Room:
             return
         self.settled = True
         won = [self.match.game.players.index(p) for p in winners] if self.game == "dice" else winners
-        if len(won) == 1 or self.game == "domino" and any(s.key is None for i, s in enumerate(self.seats) if i not in won):
+        if len(won) == 1 or self.game in ("domino", "spades") and any(s.key is None for i, s in enumerate(self.seats) if i not in won):
             for i in won:
                 if self.seats[i].person and not self.seats[i].cpu and any(s.key is None for s in self.seats):
                     self.win(self.seats[i].person, self.game, self.rules.level)
@@ -630,13 +634,20 @@ class RummyRoom(Room):
                 s.person.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
         for watcher in self.watchers:
             watcher.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(None))
-        if self.game in ("rummy", "domino"):
+        if self.game in ("rummy", "domino", "spades"):
             self.settle()
 
     def play_on(self, now):
         event = self.match.tick(self.computers)
         if event:
             self.publish(event)
+
+    def swap(self):
+        """Partners sit across from each other: whoever runs the room gets the next one."""
+        if self.match is None and len(self.seats) == 4:
+            me = self.seats.pop(self.owner)
+            self.seats = [me, *self.seats[1:], self.seats[0]]
+            self.show()
 
 
 class DominoRoom(RummyRoom):
@@ -667,10 +678,31 @@ class DominoRoom(RummyRoom):
             if kind == "rules" and self.match is None:
                 self.lender = self.seats[self.owner].key
             super().manage(kind, msg)
-        elif self.match is None and len(self.seats) == 4:       # partners sit across: whoever runs the room gets the next one
-            me = self.seats.pop(self.owner)
-            self.seats = [me, *self.seats[1:], self.seats[0]]
-            self.show()
+        else:
+            self.swap()
+
+
+class SpadesRoom(RummyRoom):
+    """Always for four: computers take the seats that are empty when it starts."""
+    game, title, least = "spades", "Spades", 1
+    read_rules = staticmethod(read_spades)
+
+    def begin(self):
+        self.match = SpadesMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
+
+    def start(self):
+        """Whoever left gives their seat to a computer, so that the others keep their partners."""
+        seats, self.seats = self.seats, [s for s in self.seats if s.person or s.key is None]
+        for i, s in enumerate(seats):
+            if s not in self.seats:
+                self.add("Computer", IVORY, PIP)
+                self.seats.insert(i, self.seats.pop())
+        while len(self.seats) < FOUR:
+            self.add("Computer", IVORY, PIP)
+        super().start()
+
+    def manage(self, kind, msg):
+        self.swap() if kind == "swap" else super().manage(kind, msg)
 
 
 class HoldemRoom(RummyRoom):
@@ -811,7 +843,7 @@ class HoldemRoom(RummyRoom):
         return super().finished
 
 
-ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom, DominoRoom)}
+ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom, DominoRoom, SpadesRoom)}
 
 
 # ---- the whole place -------------------------------------------------------------------------

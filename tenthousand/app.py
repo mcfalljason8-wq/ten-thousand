@@ -28,7 +28,7 @@ from .domino import KINDS as DOMINOES
 from .emojis import Emojis, Folder
 from .emotes import Emotes
 from .domino_table import CLASSIC, DominoSetup, DominoTable
-from .spades_table import SpadesSetup
+from .spades_table import SpadesSetup, SpadesTable
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .rewards import Rewards
@@ -1625,7 +1625,7 @@ class App:
         self.overlay, self.scene = None, Setup(self)
 
     series = None                       # the connection whose pro series popped up already
-    TABLES = {"rummy": RummyTable, "holdem": HoldemTable, "domino": DominoTable}       # those that come from the server as a view of the cards
+    TABLES = {"rummy": RummyTable, "holdem": HoldemTable, "domino": DominoTable, "spades": SpadesTable}       # those that come from the server as a view of the cards
     PLAYS = tuple(net.GAMES)            # what this device can play online
 
     def go_table(self, wire=None):

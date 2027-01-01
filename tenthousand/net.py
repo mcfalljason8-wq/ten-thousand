@@ -19,10 +19,12 @@ from . import domino_match
 from .holdem_match import read_rules as read_holdem
 from .rules import LEVELS, Rules
 from .rummy_match import read_rules as read_rummy
+from .spades import PLAYERS as FOUR
+from .spades_match import read_rules as read_spades
 
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
-GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em", "domino": "Dominoes"}      # older versions only know the first ones
+GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em", "domino": "Dominoes", "spades": "Spades"}      # older versions only know the first ones
 REWARDED = "dice", "rummy", "holdem", "domino", "spades"         # those with sets to win
 SETS = {f"{game}-{level}": (game, level) for game in REWARDED for level in LEVELS}         # what there is to win: one for each level of each game
 WITH_BONE = "domino", "spades"           # those whose sets all have a back for dominoes
@@ -130,12 +132,12 @@ def read_rules(data):
 
 def read_any(game, data):
     """The rules of whatever game."""
-    return {"rummy": read_rummy, "holdem": read_holdem, "domino": domino_match.read_rules}.get(game, read_rules)(data)
+    return {"rummy": read_rummy, "holdem": read_holdem, "domino": domino_match.read_rules, "spades": read_spades}.get(game, read_rules)(data)
 
 
 def most_players(game, rules):
     """How many can sit at a table for that."""
-    return domino_match.most(rules) if game == "domino" else MAX_PLAYERS
+    return domino_match.most(rules) if game == "domino" else FOUR if game == "spades" else MAX_PLAYERS
 
 
 def read_dice(value, top=5, low=0):
@@ -429,7 +431,7 @@ class Online:
                 self.unread += 1
         elif kind == "sel":
             self.sels.append(msg)
-        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy", "holdem", "domino", "watchers"):
+        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy", "holdem", "domino", "spades", "watchers"):
             if kind == "start" and ("log" in msg or "view" in msg):        # holds everything that was still waiting
                 self.stream.clear()
             self.stream.append(msg)

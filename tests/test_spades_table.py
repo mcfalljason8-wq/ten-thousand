@@ -52,7 +52,7 @@ def my_turn(s, hand, trick=(), broken=True):
 def test_setup(app):
     app.go_spades()
     s = app.scene
-    assert len(s.players) == 4 and s.role(2) == "your partner" and not s.ONLINE
+    assert len(s.players) == 4 and s.role(2) == "your partner" and s.ONLINE
     tick(app, click=(1146, 644))                            # jokers
     tick(app, click=(740 + 169 * 2, 534))                   # hard
     tick(app, click=(740, 366))                             # to 200
