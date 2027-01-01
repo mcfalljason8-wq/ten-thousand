@@ -15,14 +15,16 @@ import time
 from collections import deque
 from dataclasses import asdict, fields
 
+from . import domino_match
 from .holdem_match import read_rules as read_holdem
 from .rules import LEVELS, Rules
 from .rummy_match import read_rules as read_rummy
 
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
-GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em"}      # older versions only know the first ones
-SETS = {f"{game}-{level}": (game, level) for game in GAMES for level in LEVELS}         # what there is to win: one for each level of each game
+GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em", "domino": "Dominoes"}      # older versions only know the first ones
+REWARDED = "dice", "rummy", "holdem"    # those with sets to win
+SETS = {f"{game}-{level}": (game, level) for game in REWARDED for level in LEVELS}         # what there is to win: one for each level of each game
 PARTS = "cards", "dice", "face"         # of a set: "holdem-easy-cards" is a picture like any other
 CAN = ["throw", "show", "sets"]     # what this version does beyond that: everyone throws their own die in the roll-off,
                             # the players are introduced before a game, and it knows about sets
@@ -111,7 +113,12 @@ def read_rules(data):
 
 def read_any(game, data):
     """The rules of whatever game."""
-    return {"rummy": read_rummy, "holdem": read_holdem}.get(game, read_rules)(data)
+    return {"rummy": read_rummy, "holdem": read_holdem, "domino": domino_match.read_rules}.get(game, read_rules)(data)
+
+
+def most_players(game, rules):
+    """How many can sit at a table for that."""
+    return domino_match.most(rules) if game == "domino" else MAX_PLAYERS
 
 
 def read_dice(value, top=5, low=0):
@@ -387,7 +394,7 @@ class Online:
                 self.unread += 1
         elif kind == "sel":
             self.sels.append(msg)
-        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy", "holdem", "watchers"):
+        elif kind in ("lobby", "start", "act", "off", "cpu", "back", "away", "owner", "redo", "rummy", "holdem", "domino", "watchers"):
             if kind == "start" and ("log" in msg or "view" in msg):        # holds everything that was still waiting
                 self.stream.clear()
             self.stream.append(msg)
@@ -458,6 +465,10 @@ class Online:
     def runs(self):
         """Whether this player runs the room."""
         return self.room is not None and self.you == self.owner and not self.watching
+
+    @property
+    def full(self):
+        return len(self.players) >= most_players(self.game, self.rules)
 
     @property
     def runner(self):

@@ -385,6 +385,9 @@ class CardTable(Playing):
             self.asked = 3.0
             self.wire.play(move, **what)
 
+    def refused(self):
+        """The server did not allow what I asked for."""
+
     def listen(self):
         """Handle what has arrived from the server."""
         wire = self.wire
@@ -406,6 +409,7 @@ class CardTable(Playing):
                     return
                 if kind == "redo":
                     self.asked = 0
+                    self.refused()
                 elif kind not in ("owner", "watchers"):
                     self.someone_moved(kind, msg)
         except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError):

@@ -29,10 +29,12 @@ from websockets.exceptions import ConnectionClosed
 
 from . import VERSION
 from .accounts import Accounts, Refused, key_of, read_user
+from .domino_match import DominoMatch
+from .domino_match import read_rules as read_domino
 from .holdem_match import HoldemMatch
 from .holdem_match import read_rules as read_holdem
 from .match import MOVES, Match
-from .net import IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
+from .net import IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, most_players, picture_for, read_color, read_dice, read_large, read_picture, read_rules, read_skin, show_time
 from .purses import DAILY, Purses
 from .rummy_match import RummyMatch
 from .rummy_match import read_rules as read_rummy
@@ -236,6 +238,10 @@ class Room:
         return [s.person for s in self.seats if s.person]
 
     @property
+    def full(self):
+        return len(self.seats) >= most_players(self.game, self.rules)
+
+    @property
     def owner(self):
         """The person who has been here longest runs the room."""
         return next((i for i, s in enumerate(self.seats) if s.person), None)
@@ -303,7 +309,7 @@ class Room:
             return "You are already in that game." if mine.person else None
         if self.match:
             return "That game has already started."
-        if len(self.seats) >= MAX_PLAYERS:
+        if self.full:
             return "That game is full."
         return None
 
@@ -414,9 +420,11 @@ class Room:
                 self.seats.pop(i)
                 self.show()
         elif self.match is None and kind == "rules":
-            self.rules = self.read_rules(msg["rules"])
-            self.show()
-        elif self.match is None and kind == "computer" and len(self.seats) < MAX_PLAYERS:
+            rules = self.read_rules(msg["rules"])
+            if len(self.seats) <= most_players(self.game, rules):
+                self.rules = rules
+                self.show()
+        elif self.match is None and kind == "computer" and not self.full:
             self.add("Computer", read_color(msg.get("body"), IVORY), read_color(msg.get("pips"), PIP))
             self.show()
 
@@ -580,6 +588,22 @@ class RummyRoom(Room):
             self.publish(event)
 
 
+class DominoRoom(RummyRoom):
+    game, title = "domino", "Dominoes"
+    read_rules = staticmethod(read_domino)
+
+    def begin(self):
+        self.match = DominoMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
+
+    def manage(self, kind, msg):
+        if kind != "swap":
+            super().manage(kind, msg)
+        elif self.match is None and len(self.seats) == 4:       # partners sit across: whoever runs the room gets the next one
+            me = self.seats.pop(self.owner)
+            self.seats = [me, *self.seats[1:], self.seats[0]]
+            self.show()
+
+
 class HoldemRoom(RummyRoom):
     game, title = "holdem", "Texas Hold ’Em"
     read_rules = staticmethod(read_holdem)
@@ -718,7 +742,7 @@ class HoldemRoom(RummyRoom):
         return super().finished
 
 
-ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom)}
+ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom, DominoRoom)}
 
 
 # ---- the whole place -------------------------------------------------------------------------
@@ -760,7 +784,7 @@ class Server:
                 "room": r.id, "game": r.game, "names": [s.name for s in r.seats],
                 "playing": r.match is not None, "pro": getattr(r.rules, "pro", False),
                 "watch": r.match is not None and bool(r.people) and r.game in p.games,
-                "open": r.match is None and len(r.seats) < MAX_PLAYERS,
+                "open": r.match is None and not r.full,
                 "mine": any(s.key == p.key and s.person is None for s in r.seats)} for r in self.rooms.values()])
 
     def hear(self, person, msg):
@@ -894,7 +918,7 @@ class Server:
         self.next_room += 1
         room.enter(person)
         alone = msg.get("alone")                # with so many computers, and off we go
-        if type(alone) is int and 0 < alone < MAX_PLAYERS and msg.get("t") == "create":
+        if type(alone) is int and 0 < alone < most_players(room.game, rules) and msg.get("t") == "create":
             names = [clean(n, 12) for n in msg.get("names", [])[:alone] if isinstance(n, str) and clean(n, 12)]
             for k in range(alone):
                 room.add(names[k] if k < len(names) else "Computer", IVORY, PIP)
@@ -935,7 +959,7 @@ class Server:
             why = f"{guest.name} is already here."
         elif room and room.match:
             why = "This game has already started."
-        elif room and len(room.seats) >= MAX_PLAYERS:
+        elif room and room.full:
             why = "This game is full."
         elif (room.game if room else msg.get("game", "dice")) not in guest.games:
             why = f"{guest.name} has to update the game first to play this."

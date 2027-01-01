@@ -4,10 +4,10 @@ import random
 
 import pygame
 
-from . import dice3d
 from . import domino as D
 from . import domino_ai as ai
 from .colors import Picker, contrast
+from .domino_match import CLASSIC, DominoRules, Seen, number
 from .rummy_table import FELT, PAD, PALE, RULE, TRAY, CardTable, RummySetup
 from .show import Entry, Podium, Versus, ranked
 from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, H
@@ -18,7 +18,6 @@ YARD = (52, 553)                                    # the boneyard, in a row at 
 HAND = (30, 712, 920)                               # my tiles: left, middle, width
 SMALL, HELD, BIG = 17, 15, 50
 GOLD = (206, 160, 84)
-CLASSIC = dice3d.IVORY, dice3d.PIP, (128, 34, 36)    # tiles, pips and backs
 SPOTS = {0: (), 1: ((1, 1),), 2: ((0, 0), (2, 2)), 3: ((0, 0), (1, 1), (2, 2)), 4: ((0, 0), (0, 2), (2, 0), (2, 2)),
          5: ((0, 0), (0, 2), (1, 1), (2, 0), (2, 2)), 6: ((0, 0), (0, 1), (0, 2), (2, 0), (2, 1), (2, 2))}
 HELP = ("The highest double starts. Lay a tile so that the touching numbers match.",
@@ -59,6 +58,17 @@ def about(cfg):
     """'All Fives to 100, partners, muggins'"""
     kind = D.KINDS[cfg["kind"]]
     return f"{kind.name} to {cfg['target']:,}" + (", partners" if cfg["partners"] else "") + (", muggins" if cfg["muggins"] and kind.fives else "")
+
+
+def rules_of(settings):
+    """The settings as rules for a game online, with my set of tiles."""
+    cfg = settings.domino
+    return DominoRules(cfg["kind"], cfg["target"], cfg["level"], cfg["partners"], cfg["muggins"], tuple(settings.tiles[2:]))
+
+
+def about_rules(rules):
+    """'All Fives to 100, partners, easy computers'"""
+    return about({k: getattr(rules, k) for k in ("kind", "target", "partners", "muggins")}) + f", {rules.level} computers"
 
 
 # ---- the tiles ----------------------------------------------------------------------------
@@ -227,49 +237,22 @@ def fits(found, w, h):
 
 
 # ---- before the game ----------------------------------------------------------------------
-class DominoSetup(Picker, RummySetup):
-    KEY, TITLE = "domino", "Dominoes"
-    LINE = "Match the ends, watch what the others cannot play, and get rid of your tiles."
-    ONLINE = False
-    PAINT = (2, "Tiles"), (3, "Pips"), (4, "Backs")
-    CLASSIC, painting = CLASSIC, "Your dominoes"
-    bones = None
+class DominoOptions:
+    """Which game, what to play to, the computers and the house rules, on the right page."""
+    typed = None                                    # the target while it is being typed
+    affordable = True
 
     @property
-    def most(self):
-        return max(D.KINDS[self.cfg["kind"]].tiles)
+    def cfg(self):
+        return self.app.settings.domino
 
     @property
-    def players(self):
-        return super().players[:self.most]
+    def four(self):
+        """Whether there can be partners."""
+        return 4 in D.KINDS[self.cfg["kind"]].tiles
 
-    def role(self, i):
-        if i == 0:
-            return "you"
-        return "your partner" if i == 2 and self.cfg["partners"] and len(self.players) == 4 else "computer"
-
-    # -- the colors of my set --
-    @property
-    def painted(self):
-        return self.app.settings.tiles
-
-    def show_bones(self, *tiles):
-        """[(tile or None for a back, x, y, width, turn)]"""
-        self.bones = self.bones or Bones(self.ui)
-        self.bones.paint = self.painted[2:]
-        for tile, x, y, w, turn in tiles:
-            self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1)
-
-    def show_painted(self, player):
-        sway = 5 * math.sin(self.turn * 1.4)
-        self.show_bones((None, 500, 330, 72, -14 - sway), (D.TILES.index((5, 6)), 396, 372, 84, 8 + sway))
-
-    def draw_mine(self, y):
-        self.show_bones((27, 530, y, 21, 0), (None, 555, y, 21, 0))
-        if self.ui.button((340, y - 21, 160, 42), "Colors", size=16, ink=True):
-            self.show_part(2)
-            self.app.overlay = "dice"
-        return True
+    def set_target(self, points):
+        self.cfg["target"] = max(10, min(10_000, points))
 
     def draw_options(self):
         ui, cfg = self.ui, self.cfg
@@ -302,7 +285,7 @@ class DominoSetup(Picker, RummySetup):
                 cfg["level"] = level
             if cfg["level"] == level:
                 ui.text(line, 680, 578, "ui", 17, PALE)
-        four = len(self.players) == 4
+        four = self.four
         ui.text("Partners", 680, 614, "display", 22, alpha=255 if four else 120)
         ui.text("Two against two." if four else "For four players.", 790, 615, "ui", 16, PALE)
         cfg["partners"] = ui.toggle(1126, 614, cfg["partners"], four)
@@ -310,8 +293,53 @@ class DominoSetup(Picker, RummySetup):
         ui.text("Forget to call your points, and others may." if kind.fives else "For All Fives, and Fives and Threes.", 790, 653, "ui", 16, PALE)
         cfg["muggins"] = ui.toggle(1126, 652, cfg["muggins"], kind.fives)
 
-    def set_target(self, points):
-        self.cfg["target"] = max(10, min(10_000, points))
+
+class DominoSetup(DominoOptions, Picker, RummySetup):
+    KEY, TITLE = "domino", "Dominoes"
+    LINE = "Match the ends, watch what the others cannot play, and get rid of your tiles."
+    PAINT = (2, "Tiles"), (3, "Pips"), (4, "Backs")
+    CLASSIC, painting = CLASSIC, "Your dominoes"
+    bones = None
+
+    @property
+    def most(self):
+        return max(D.KINDS[self.cfg["kind"]].tiles)
+
+    @property
+    def four(self):
+        return len(self.players) == 4
+
+    @property
+    def players(self):
+        return super().players[:self.most]
+
+    def role(self, i):
+        if i == 0:
+            return "you"
+        return "your partner" if i == 2 and self.cfg["partners"] and len(self.players) == 4 else "computer"
+
+    # -- the colors of my set --
+    @property
+    def painted(self):
+        return self.app.settings.tiles
+
+    def show_bones(self, *tiles):
+        """[(tile or None for a back, x, y, width, turn)]"""
+        self.bones = self.bones or Bones(self.ui)
+        self.bones.paint = self.painted[2:]
+        for tile, x, y, w, turn in tiles:
+            self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1)
+
+    def show_painted(self, player):
+        sway = 5 * math.sin(self.turn * 1.4)
+        self.show_bones((None, 500, 330, 72, -14 - sway), (D.TILES.index((5, 6)), 396, 372, 84, 8 + sway))
+
+    def draw_mine(self, y):
+        self.show_bones((27, 530, y, 21, 0), (None, 555, y, 21, 0))
+        if self.ui.button((340, y - 21, 160, 42), "Colors", size=16, ink=True):
+            self.show_part(2)
+            self.app.overlay = "dice"
+        return True
 
     def table(self, players):
         cfg = self.cfg
@@ -349,6 +377,27 @@ class DominoTable(CardTable):
         self.broken = 0                             # records of the whole game
         self.new_hand()
 
+    @classmethod
+    def online(cls, app, wire):
+        """The table of the room we are in, from what the server just said about it. The set is that of whoever opened it."""
+        t = cls.__new__(cls)
+        t.app, t.ui, t.sounds, t.wire, t.ME = app, app.ui, app.sounds, wire, wire.you
+        pygame.key.set_repeat()
+        t.rng, t.level, t.bones, t.broken = random.Random(), ai.LEVELS[wire.rules.level], Bones(t.ui, wire.rules.colors), 0
+        t.people = [] if wire.watching else [i for i, p in enumerate(wire.players) if not p[1]]     # nothing for my record book if I only watch
+        t.bots = any(p[1] for p in wire.players)
+        t.game = Seen([p[0] for p in wire.players], wire.rules, None if wire.watching else wire.you)
+        t.game.take_in(wire.view, fresh=True)
+        t.new_hand()
+        if wire.step:                               # it was under way already
+            t.age, t.wait, t.dealing, t.news = 9.0, 0, [], []
+            t.place()
+            for bone in t.sprites.values():
+                bone.arrive()
+            if t.game.phase == D.OVER:
+                t.mode = "over"
+        return t
+
     def new_hand(self):
         game = self.game
         self.mode, self.picked, self.drag = "play", None, None      # the tile I picked, and where I hold it
@@ -357,12 +406,13 @@ class DominoTable(CardTable):
         x, y, w, h = BOARD
         mid, spread = (x + w / 2, y + h / 2 + 10), random.Random(self.rng.random())
         self.heap = [(spread.uniform(.25, 1), spread.uniform(0, 2 * math.pi), spread.uniform(-1.6, 1.6)) for _ in range(28)]
-        self.sprites = [Bone(*mid, 30) for _ in range(28)]
+        self.sprites = {t: Bone(*mid, 30) for t in (*range(28), *game.yard, *(t for hand in game.hands for t in hand))}
         self.age = 0.0
         self.shake()
-        for bone in self.sprites:
+        for bone in self.sprites.values():
             bone.arrive()
-        order = [game.hands[(game.starter + k) % len(game.names)][i] for i in range(len(game.hands[0])) for k in range(len(game.names))]
+        hands = [game.hands[(game.starter + k) % len(game.names)] for k in range(len(game.names))]
+        order = [hand[i] for i in range(max(map(len, hands))) for hand in hands if i < len(hand)]
         for k, tile in enumerate([*order, *game.yard]):
             self.sprites[tile].delay = self.MIX + .05 * k
         self.wait = self.MIX + .05 * 28 + .7
@@ -373,7 +423,9 @@ class DominoTable(CardTable):
     def shake(self):
         """The tiles face down, going round under a flat hand."""
         x, y, w, h = BOARD
-        for bone, (r, a, spin) in zip(self.sprites, self.heap):
+        game = self.game
+        for tile, (r, a, spin) in zip((*game.yard, *(t for hand in game.hands for t in hand)), self.heap):
+            bone = self.sprites[tile]
             if bone.delay > 0 or not self.age:
                 a += self.age * 2.6 * (1.4 - r) * min(1, max(0, self.MIX - self.age) * 2 + .1)
                 bone.x, bone.y = x + w / 2 + math.cos(a) * r * 250, y + h / 2 + 10 + math.sin(a) * r * 150
@@ -382,7 +434,13 @@ class DominoTable(CardTable):
     # -- little helpers --
     @property
     def mine(self):
-        return self.game.phase == D.PLAY and self.game.current == self.ME and self.wait <= 0 and self.mode == "play"
+        return (self.game.phase == D.PLAY and self.game.current == self.ME and self.wait <= 0 and self.mode == "play"
+                and (not self.wire or self.wire.on and self.asked <= 0))
+
+    @property
+    def mates(self):
+        """Me, and my partner if I have one."""
+        return self.game.side(self.ME) if self.ME >= 0 else []
 
     def side_name(self, p):
         """Whoever shares the points of p."""
@@ -399,48 +457,65 @@ class DominoTable(CardTable):
         x, y, w, h = self.plates()[p]
         return x + w / 2, y + h / 2
 
-    # -- moves: mine, and those of the computers --
+    # -- moves, by anyone --
+    # Each does something in the game and then tells about it. Online the server does the
+    # first and tells every device, which then only does the second.
     def act_play(self, tile, side):
+        if self.wire:
+            self.ask("play", tile=tile, side=side)
+            return True
         game, who = self.game, self.game.current
-        was_me, before = who == self.ME, list(game.totals)
         points = game.play(tile, side)
         if points is None:
             return False
-        self.picked, self.did[who] = None, ""
         self.callers = []
+        if game.muggins and game.phase == D.PLAY:
+            if game.called and who != self.ME and self.rng.random() < self.level.honest:
+                self.callers.append([self.rng.uniform(.5, 1.0), who])
+            if game.missed:
+                self.callers += [[self.rng.uniform(*self.level.calls), k] for k in range(len(game.names))
+                                 if k != self.ME and k not in game.side(game.missed[0]) and self.rng.random() < self.level.notice]
+        self.played(who, tile, points)
+        return True
+
+    def played(self, who, tile, points):
+        game = self.game
+        self.picked, self.did[who] = None, ""
         self.sounds.clack(.9 if D.is_double(tile) else .6)
         self.tell(f"{self.name(who)} played the {label(tile)}.")
         self.place()
         if points and not game.muggins:
             self.scored(who, points)
-        self.wait = (2.6 if was_me else 2.0) if game.muggins else 1.15 if points else .8
-        if game.muggins and game.phase == D.PLAY:
-            if game.called and not was_me and self.rng.random() < self.level.honest:
-                self.callers.append([self.rng.uniform(.5, 1.0), who])
-            if game.missed:
-                self.callers += [[self.rng.uniform(*self.level.calls), k] for k in range(len(game.names))
-                                 if k != self.ME and k not in game.side(game.missed[0]) and self.rng.random() < self.level.notice]
+        self.wait = (2.6 if who == self.ME else 2.0) if game.muggins else 1.15 if points else .8
         if game.phase == D.OVER:
-            self.ended(before)
-        return True
+            self.ended()
 
     def scored(self, who, points):
-        x, y = self.seat(who)
-        bone = self.sprites[self.game.last].goal
-        self.float(f"+{points}", *(bone[:2] if self.game.last is not None else (x, y)))
+        self.float(f"+{points}", *self.sprites[self.game.last].goal[:2])
         self.sounds.play("bank")
         self.tell(f"{self.name(who)} scored {points}.")
         self.record("d_play", points, who, f"with the {label(self.game.last)}")
 
+    counting = False                                # I have asked the server for points
+
     def act_call(self, p):
         """Someone calls points."""
-        game, before = self.game, list(self.game.totals)
-        found = game.call(p)
-        if found is None:
-            if p == self.ME:
-                self.say("There is nothing to count for you.", 1.6)
+        if self.wire:
+            if self.wire.on:
+                self.counting = True
+                self.wire.play("call")
             return
-        whose, points = found
+        found = self.game.call(p)
+        if found:
+            self.counted(p, *found)
+        elif p == self.ME:
+            self.nothing()
+
+    def nothing(self):
+        self.say("There is nothing to count for you.", 1.6)
+
+    def counted(self, p, whose, points):
+        game = self.game
         if whose == p:
             self.scored(p, points)
         else:
@@ -450,31 +525,69 @@ class DominoTable(CardTable):
             self.sounds.play("ring", .7)
             self.callers = []
         if game.phase == D.OVER:
-            self.ended(before)
+            self.ended()
 
     def act_draw(self, i=None):
-        who = self.game.current
-        tile = self.game.draw(i)
-        if tile is None:
+        if self.wire:
+            self.ask("draw", i=i)
             return
+        who = self.game.current
+        if self.game.draw(i) is not None:
+            self.drew(who)
+
+    def drew(self, who):
         self.sounds.play("pick")
         self.did[who] = "draws"
         self.tell(f"{self.name(who)} drew a tile.")
         self.wait = .35 if who == self.ME else .6
 
     def act_knock(self):
-        who, before = self.game.current, list(self.game.totals)
-        if not self.game.knock():
+        if self.wire:
+            self.ask("knock")
             return
+        who = self.game.current
+        if self.game.knock():
+            self.knocked(who)
+
+    def knocked(self, who):
         self.sounds.play("knock")
         self.did[who] = "knocks"
         self.float("knock knock", *self.seat(who), CREAM)
         self.tell(f"{self.name(who)} {'knock' if who == self.ME else 'knocks'}.")
         self.wait = 1.0
         if self.game.phase == D.OVER:
-            self.ended(before)
+            self.ended()
 
-    def ended(self, before):
+    # -- online --
+    def follow(self, event, view):
+        """Someone did something. The view says how things stand after it."""
+        do, who, game = event["do"], event["who"], self.game
+        fresh = do == "next"
+        was = game.take_in(view, event, fresh)
+        if do != "call" or who == self.ME:
+            self.asked, self.counting = 0, False
+        if fresh:
+            self.new_hand()
+            return
+        for tile, before in was.items():            # turned over: it goes on from where it was
+            self.sprites[tile] = self.sprites.pop(before, None) or self.sprites[tile]
+        for tile in (*game.yard, *(t for hand in game.hands for t in hand)):
+            self.sprites.setdefault(tile, Bone(YARD[0], YARD[1] + SMALL, SMALL))
+        if do == "play":
+            self.played(who, event["tile"], int(event["points"]))
+        elif do == "draw":
+            self.drew(who)
+        elif do == "knock":
+            self.knocked(who)
+        elif do == "call":
+            self.counted(who, number(event["whose"], len(game.names)), int(event["points"]))
+
+    def refused(self):
+        if self.counting:
+            self.counting = False
+            self.nothing()
+
+    def ended(self):
         """The hand is over: keep the records."""
         game = self.game
         self.wait, self.picked, self.callers = 2.0, None, []
@@ -514,6 +627,11 @@ class DominoTable(CardTable):
             self.act_knock()
 
     def update(self, dt):
+        if self.wire:
+            self.asked = max(0, self.asked - dt)
+            self.listen()
+            if self.app.scene is not self:
+                return
         if not self.age:                            # not before: the players may still be introduced
             self.sounds.play("bones")
         self.age += dt
@@ -523,7 +641,7 @@ class DominoTable(CardTable):
             self.dealing.pop(0)
             if len(self.dealing) % 2:
                 self.sounds.clack(.15)
-        for bone in self.sprites:
+        for bone in self.sprites.values():
             bone.update(dt)
         for f in self.floats:
             f[3] += dt
@@ -548,15 +666,16 @@ class DominoTable(CardTable):
             self.mode = "over"
             if not self.game.winners:
                 self.sounds.play("bank")
-        elif self.game.current != self.ME:
+        elif self.game.current != self.ME and not self.wire:
             self.think()
 
     # -- where everything goes --
     def plates(self):
         """player -> their place at the top of the felt."""
         n, me = len(self.game.names), self.ME
-        w = (FELT[2] - 14) / (n - 1)
-        return {(me + 1 + k) % n: (FELT[0] + 7 + w * k + 3, FELT[1] + 6, w - 6, 62) for k in range(n - 1)}
+        others = n - (me >= 0)
+        w = (FELT[2] - 14) / others
+        return {(me + 1 + k) % n: (FELT[0] + 7 + w * k + 3, FELT[1] + 6, w - 6, 62) for k in range(others)}
 
     def laid(self, tile=None, side=None):
         """(size, {tile: (x, y, turn)}) for the line, with one more tile if one is given."""
@@ -595,7 +714,7 @@ class DominoTable(CardTable):
 
     def hand_spots(self):
         """[(tile, x, y, width)] of mine, with their middle."""
-        hand = sorted(self.game.hands[self.ME], key=lambda t: D.TILES[t])
+        hand = sorted(self.game.hands[self.ME], key=lambda t: D.TILES[t]) if self.ME >= 0 else []
         step = min(BIG + 12, HAND[2] / max(1, len(hand)))
         w = min(BIG, step * .92)
         x = HAND[0] + HAND[2] / 2 - step * (len(hand) - 1) / 2
@@ -645,7 +764,7 @@ class DominoTable(CardTable):
         for p, r in self.plates().items():
             now = p == game.current and game.phase == D.PLAY and self.mode == "play"
             ui.box(r, FELT_DARK, 10, BRASS if now else (12, 46, 45), 2, 200)
-            mate = p in game.side(self.ME)
+            mate = p in self.mates
             note = f"{self.did.get(p) or ('your partner' if mate else '')}"
             name = ui.fit(game.names[p], "bold", 16, r[2] - 60)
             ui.text(name, r[0] + 12, r[1] + 14, "bold", 16, BRASS if now else CREAM)
@@ -676,7 +795,7 @@ class DominoTable(CardTable):
             if hot or len(targets) == 1:
                 self.bones.draw(self.picked, x, y, size, turn, 1, 190, False)
         on = self.table[1]
-        free = {t for t, _ in game.moves()} if self.mine else None
+        mine, free = game.hands[self.ME] if self.ME >= 0 else [], {t for t, _ in game.moves()} if self.mine else None
         rest = []
         for t in (*game.yard, *(t for h in game.hands for t in h), *on):
             bone = self.sprites[t]
@@ -687,7 +806,7 @@ class DominoTable(CardTable):
                 w = bone.w
                 a, b = (w, w / 2) if round(bone.turn) % 180 else (w / 2, w)
                 ui.box((bone.x - a - 2, bone.y - b - 2, 2 * a + 4, 2 * b + 4), BRASS, 6)
-            self.paint(t, 120 if free is not None and t in game.hands[self.ME] and t not in free else 255)
+            self.paint(t, 120 if free is not None and t in mine and t not in free else 255)
         for t in rest:
             self.paint(t)
 
@@ -738,6 +857,8 @@ class DominoTable(CardTable):
     def main_button(self):
         """(label, usable, what it does) of the large button."""
         game = self.game
+        if self.ME < 0:
+            return "Stop watching", True, self.quit_game
         if self.mine and game.can_draw:
             return "Take a tile", True, self.act_draw
         if self.mine and game.can_knock:
@@ -753,7 +874,7 @@ class DominoTable(CardTable):
             ui.box((492 - w / 2, 124, w, 46), BRASS, 23, (122, 84, 34), 2)
             ui.text(text, 492, 146, "bold", 20, DARK, "center")
         ui.text(self.hint(), 32, 634, "bold", 18, BRASS if self.mine else SOFT)
-        if game.hands[self.ME]:
+        if self.ME >= 0 and game.hands[self.ME]:
             ui.text(f"{game.left([self.ME])} pips in your hand", 948, 634, "ui", 16, SOFT, "midright")
         for i, line in enumerate(self.news):
             ui.text(ui.fit(line, "ui", 15, 282), 982, 634 + 24 * i, "ui", 15, SOFT, alpha=110 + 145 * (i + 1) // len(self.news))
@@ -763,7 +884,7 @@ class DominoTable(CardTable):
         if ui.button((980, 502, 282, 50), text, usable, True, 20, (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER)):
             act()
             return
-        if game.muggins and ui.button((980, 562, 282, 48), "Count my points!", game.phase == D.PLAY, size=18, key=(pygame.K_c,)):
+        if game.muggins and self.ME >= 0 and ui.button((980, 562, 282, 48), "Count my points!", game.phase == D.PLAY, size=18, key=(pygame.K_c,)):
             self.act_call(self.ME)
             return
         keys = [("Rules", "scoring"), ("Menu", "menu")]
@@ -837,18 +958,22 @@ class DominoTable(CardTable):
     @property
     def entries(self):
         """Everyone with a tile of their own; I with my picture, if I wear one."""
-        cfg, note = self.app.settings, f"{self.level.name.lower()} computer"
+        cfg, wire, note = self.app.settings, self.wire, f"{self.level.name.lower()} computer"
         doubles = [t for t in range(27, -1, -1) if D.is_double(t)]
-        mates = self.game.side(self.ME)
-        return [Entry(name, "" if i == self.ME else f"{note}, your partner" if i in mates else note,
-                      "dice" if i == self.ME and cfg.skin else "tile", cfg.skin if i == self.ME and cfg.skin else "",
-                      (cfg.me[2], cfg.me[3]) if i == self.ME and cfg.skin else (doubles[i], tuple(cfg.tiles[2:]) if i == self.ME else CLASSIC))
-                for i, name in enumerate(self.game.names)]
+        found = []
+        for i, name in enumerate(self.game.names):
+            cpu, body, pips = wire.players[i][1:4] if wire else (i != self.ME, *cfg.me[2:4])
+            skin = cfg.skin if i == self.ME else wire.wearing[i] if wire else ""
+            words = ", ".join(w for w in (note if cpu else "", "your partner" if i in self.mates and i != self.ME else "") if w)
+            found.append(Entry(name, words, "dice", skin, (body, pips)) if skin else
+                         Entry(name, words, "tile", "", (doubles[i], tuple(self.bones.paint) if wire or i == self.ME else CLASSIC)))
+        return found
 
     def versus(self):
         game = self.game
         what = f"{game.rules.name} to {game.target:,}" + (" · partners" if game.partners else "") + (" · muggins" if game.muggins else "")
-        return Versus(self.app, self.entries, "Dominoes", f"{what} · {self.level.name.lower()} computers", "Shuffle the bones!")
+        computers = f" · {self.level.name.lower()} computers" if self.bots else ""
+        return Versus(self.app, self.entries, "Dominoes", what + computers, "Shuffle the bones!")
 
     @property
     def title(self):
@@ -916,30 +1041,46 @@ class DominoTable(CardTable):
             ui.text(self.praise, x + 320, cy, "handb", 18, RED, "center")
         if ui.button((x + 30, y + h - 72, 180, 50), self.leave_label, ink=True, size=18):
             self.leave_result()
+        elif not self.decides:
+            ui.text(f"Waiting for {self.wire.runner}…", x + 604, y + h - 47, "bold", 18, FADED, "midright")
         elif ui.button((x + 410, y + h - 72, 200, 50), "Play again" if game.winners else "Next hand", primary=True, key=(pygame.K_RETURN, pygame.K_SPACE)):
             self.play_again() if game.winners else self.next_hand()
 
     def next_hand(self):
-        self.game.deal()
-        self.new_hand()
+        if self.wire:
+            self.ask("next")
+        else:
+            self.game.deal()
+            self.new_hand()
 
     def play_again(self):
+        if self.wire:
+            self.wire.say(t="start")                # the answer brings everyone to a new table
+            return
         g = self.game
-        self.app.scene = DominoTable(self.app, g.names, g.target, g.kind, self.level.name.lower(), g.partners, g.muggins)
+        self.app.scene = type(self)(self.app, g.names, g.target, g.kind, self.level.name.lower(), g.partners, g.muggins)
         self.app.introduce()
 
     @property
     def leave_label(self):
-        return "Change setup" if self.game.winners else "Menu"
+        over = bool(self.game.winners)
+        return "Menu" if not over else "Change setup" if not self.wire else "Back to room" if self.decides else "Leave"
 
     def leave_result(self):
-        if self.game.winners:
-            self.quit_game()
-        else:
+        if not self.game.winners:
             self.app.overlay = "menu"
+        elif self.wire and self.decides:
+            self.end_for_all()
+        else:
+            self.quit_game()
 
     def draw_help(self):
         draw_help(self.app)
 
     def quit_game(self):
-        self.app.go_domino()
+        """Leave the table. Online the others play on."""
+        if self.wire:
+            self.wire.leave()
+            self.app.go_lobby()
+        else:
+            self.app.go_domino()

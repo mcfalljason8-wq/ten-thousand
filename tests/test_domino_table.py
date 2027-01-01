@@ -38,7 +38,7 @@ def set_up(s, mine, theirs, yard=()):
     g.opener = max(x for x in g.hands[0] if D.is_double(x))
     s.wait, s.age, s.dealing = 0, 9, []
     s.place()
-    for bone in s.sprites:
+    for bone in s.sprites.values():
         bone.arrive()
 
 

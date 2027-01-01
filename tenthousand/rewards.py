@@ -4,7 +4,7 @@ to one's name. The server keeps who has won what (wins.py).
 Drawn with what the PC (ui.UI) and the phone (mobile.Screen) can do alike, like show.py."""
 import pygame
 
-from .net import GAMES, PARTS, SETS
+from .net import GAMES, PARTS, REWARDED, SETS
 from .rules import LEVELS
 from .show import METAL
 from .ui import BRASS, FELT_DARK, SOFT
@@ -37,7 +37,7 @@ class Rewards:
         if self.tall:
             h = min(330, (self.tall - 400) / 3)
             return [(f"{self.game}-{level}", (20, 260 + (h + 10) * k, 680, h)) for k, level in enumerate(LEVELS)]
-        return [(f"{game}-{level}", (58 + 392 * i, 184 + 178 * k, 380, 168)) for i, game in enumerate(GAMES) for k, level in enumerate(LEVELS)]
+        return [(f"{game}-{level}", (58 + 392 * i, 184 + 178 * k, 380, 168)) for i, game in enumerate(REWARDED) for k, level in enumerate(LEVELS)]
 
     @property
     def hint(self):

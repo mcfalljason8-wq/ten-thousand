@@ -4,7 +4,7 @@ import time
 import pygame
 
 from . import ai, dice3d, net
-from . import holdem_match, holdem_table
+from . import domino_table, holdem_match, holdem_table
 from .holdem_table import HoldemOptions
 from .rummy_table import RummyOptions, about, draw_help, rules_of
 from .ui import BRASS, CREAM, FADED, INK, PAPER_LINE, SOFT
@@ -15,11 +15,12 @@ ENTER = (pygame.K_RETURN, pygame.K_KP_ENTER)
 IVORY = net.IVORY, net.PIP
 STATES = {"lobby": "in the lobby", "waiting": "setting up a game", "playing": "playing", "watching": "watching a game", "away": "away"}
 CHOICES = (("dice", "10,000", "Six dice. Push your luck."), ("rummy", "Rummy", "Lay down runs, and play off of everyone’s."),
-           ("holdem", "Texas Hold ’Em", "Two cards, five to share. Casual, or pro with your purse."))
+           ("holdem", "Texas Hold ’Em", "Two cards, five to share. Casual, or pro with your purse."),
+           ("domino", "Dominoes", "Match the ends, and count the fives."))
 
 
 class Lobby(RummyOptions):
-    POKER = HoldemOptions
+    POKER, BONES = HoldemOptions, domino_table.DominoOptions
     guest = None                        # who to invite to the game that is being chosen
 
     def __init__(self, app, note=""):
@@ -103,7 +104,8 @@ class Lobby(RummyOptions):
         """(rules, game) for a new game."""
         cfg = self.app.settings
         game = self.game
-        return (rules_of(cfg.rummy) if game == "rummy" else holdem_table.rules_of(cfg.holdem) if game == "holdem" else cfg.rules), game
+        return (rules_of(cfg.rummy) if game == "rummy" else holdem_table.rules_of(cfg.holdem) if game == "holdem"
+                else domino_table.rules_of(cfg) if game == "domino" else cfg.rules), game
 
     @property
     def game(self):
@@ -137,7 +139,7 @@ class Lobby(RummyOptions):
     def draw_help(self):
         """The rules of the card games, in a room for one."""
         game = self.wire and self.wire.room is not None and self.wire.game
-        found = {"rummy": draw_help, "holdem": holdem_table.draw_help}.get(game)
+        found = {"rummy": draw_help, "holdem": holdem_table.draw_help, "domino": domino_table.draw_help}.get(game)
         return (lambda: found(self.app)) if found else None
 
     def add_computer(self):
@@ -216,7 +218,7 @@ class Lobby(RummyOptions):
         wire = self.wire
         asked = time.monotonic() - wire.asked.get(person["name"], -99) < 10
         return ("Asked" if asked else "Invite",
-                wire.on and not asked and person["state"] != "playing" and len(wire.players) < net.MAX_PLAYERS)
+                wire.on and not asked and person["state"] != "playing" and not (wire.room is not None and wire.full))
 
     def page(self, name, items, n):
         """The part of a list that fits, and whether there is more."""
@@ -239,7 +241,7 @@ class Lobby(RummyOptions):
         ui.screen.blit(self.app.backdrop("setup"), (0, 0))
         ui.text("Play online", 58, 74, "display", 56, CREAM)
         where = self.where
-        ui.text(f"{net.GAMES[self.wire.game]} {self.about}" if where == "room" else f"The lobby is always open. You are signed in as {self.app.settings.user}." if where != "door"
+        ui.text(f"{net.GAMES[self.wire.game]}{':' * (self.wire.game == 'domino')} {self.about}" if where == "room" else f"The lobby is always open. You are signed in as {self.app.settings.user}." if where != "door"
                 else "Everyone plays at the same table, on PCs and phones, wherever they are.", 62, 128, "ui", 19, SOFT)
         getattr(self, f"draw_{where}")()
         if self.app.scene is self and self.message and self.where == where:
@@ -264,6 +266,8 @@ class Lobby(RummyOptions):
             return about(wire.rules)
         if wire.game == "holdem":
             return holdem_match.about(wire.rules)
+        if wire.game == "domino":
+            return domino_table.about_rules(wire.rules)
         return ("with house rules" if wire.rules.house else "with the usual rules") + f", {wire.rules.level} computers"
 
     def draw_new(self):
@@ -272,14 +276,17 @@ class Lobby(RummyOptions):
         ui.text("What would you like to play?", 92, 262, "ui", 19, INK)
         chosen, options = self.game, None
         for k, (game, title, line) in enumerate(c for c in CHOICES if c[0] in self.wire.games):
-            y = 296 + 118 * k
-            if ui.button((92, y, 476, 64), title, primary=chosen == game, ink=chosen != game, size=24):
+            y = 290 + 96 * k
+            if ui.button((92, y, 476, 54), title, primary=chosen == game, ink=chosen != game, size=23):
                 cfg.game = game
-            ui.text(line, 330, y + 84, "ui", 17, FADED, "center")
+            ui.text(line, 330, y + 72, "ui", 16, FADED, "center")
         if chosen == "rummy":
             self.draw_options()
         elif chosen == "holdem":
             options = self.poker
+            options.draw_options()
+        elif chosen == "domino":
+            options = self.bones
             options.draw_options()
         else:
             ui.text("House rules", 680, 214, "display", 26)
@@ -290,7 +297,7 @@ class Lobby(RummyOptions):
             ui.line(680, 376, 1180, 376, RULE, 2)
             self.draw_levels(680, 394, 158, 46, 11, 18)
             ui.text(ai.STYLES[cfg.rules.level], 680, 466, "ui", 17, PALE)
-        ready = self.typed is None and (not options or options.affordable)
+        ready = self.typed is None and (not options or options.affordable and options.typed is None)
         if ui.button((982, 716, 240, 60), "Invite and open" if self.guest else "Open game", self.wire.on and ready, True, 21):
             self.new_game()
         elif ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
@@ -302,6 +309,24 @@ class Lobby(RummyOptions):
         options = self.POKER()
         options.app, options.ui = self.app, self.ui
         return options
+
+    _bones = None
+
+    @property
+    def bones(self):
+        """The choices for a game of Dominoes."""
+        self._bones = self._bones or self.BONES()       # kept: a target may be half typed
+        self._bones.app, self._bones.ui = self.app, self.ui
+        return self._bones
+
+    @property
+    def sides(self):
+        """[name and name] of those who will play together, or nothing."""
+        wire = self.wire
+        if wire.game != "domino" or not wire.rules.partners or len(wire.players) != 4:
+            return []
+        names = [p[0] for p in wire.players]
+        return [f"{names[k]} and {names[k + 2]}" for k in (0, 1)]
 
     def draw_face(self, x, y, name, body, pips):
         """What stands next to a name."""
@@ -505,7 +530,13 @@ class Lobby(RummyOptions):
                 ui.text(self.seat_note(i), 490 if wire.runs else 568, y, "ui", 17, FADED, "midright")
                 if wire.runs and i != wire.you and ui.button((506, y - 20, 62, 40), "×", wire.on, size=22, ink=True):
                     wire.say(t="kick", seat=i)
-            if n < net.MAX_PLAYERS:
+            if self.sides:
+                ui.text("Partners", 92, 512, "handb", 22, INK)
+                for k, pair in enumerate(self.sides):
+                    ui.text(ui.fit(pair, "hand", 19, 290), 92, 544 + 28 * k, "hand", 19, INK)
+                if wire.runs and ui.button((400, 530, 168, 44), "Change partners", wire.on, size=17, ink=True):
+                    wire.say(t="swap")
+            if not wire.full:
                 if ui.button((92, 632, 220, 46), "Invite someone", wire.on, size=18, ink=True):
                     self.view = "people"
                 elif wire.runs and ui.button((324, 632, 220, 46), "Add computer", wire.on, size=18, ink=True):
