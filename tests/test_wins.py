@@ -307,7 +307,12 @@ def test_winning_at_dominoes(world, ready, phone, tmp_path):  # noqa: F811
     a.go_domino()
     a.scene.start(a.scene.players)
     a.intro = None
-    assert a.scene.bones.back == "domino-easy-bone"
+    assert a.scene.bones.back == "domino-easy-bone" and a.settings.skin == "domino-easy-dice"
+    assert [(e.kind, e.skin) for e in a.scene.entries] == [("bone", "domino-easy-bone")] + [("tile", "")] * 3
+    a.introduce()
+    for _ in range(60):
+        tick(a)
+    a.intro = None
     tick(a)
     if phone:
         assert any(line.startswith("M\t") and line.endswith("\tdomino-easy-bone") for line in a.ui.out)
@@ -336,9 +341,10 @@ def test_the_back_of_the_set_on_the_table(world, ready, tmp_path):  # noqa: F811
     apps[0].settings.put_on("bone", "domino-hard-bone")
     apps[0].line.look(*apps[0].settings.look)
     until(lambda: place.server.find("ann").bone, *apps)
-    assert place.room.extra == {"bone": ""}, "not in the middle of a game"
+    assert place.room.extra == {"bone": "", "tops": ["domino-hard-bone", "", ""]}, "not in the middle of a game"
     apps[0].line.say(t="stop")
     until(lambda: all(getattr(a.scene, "where", "") == "room" for a in apps), *apps)
     apps[0].line.say(t="start")
     until(lambda: all(isinstance(a.scene, DominoTable) and a.scene.bones.back == "domino-hard-bone" for a in apps), *apps)
     until(lambda: all(a.ui.skins.get("domino-hard-bone") for a in apps), *apps)
+    assert all([(e.kind, e.skin) for e in a.scene.entries] == [("bone", "domino-hard-bone"), ("tile", ""), ("tile", "")] for a in apps)

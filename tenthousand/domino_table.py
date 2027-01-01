@@ -994,15 +994,15 @@ class DominoTable(CardTable):
     # -- the show, and after a hand --
     @property
     def entries(self):
-        """Everyone with a tile of their own; I with my picture, if I wear one."""
+        """Everyone with a tile of their own; or with the picture they have on the back of theirs."""
         cfg, wire, note = self.app.settings, self.wire, f"{self.level.name.lower()} computer"
         doubles = [t for t in range(27, -1, -1) if D.is_double(t)]
         found = []
         for i, name in enumerate(self.game.names):
-            cpu, body, pips = wire.players[i][1:4] if wire else (i != self.ME, *cfg.me[2:4])
-            skin = cfg.skin if i == self.ME else wire.wearing[i] if wire else ""
+            cpu = wire.players[i][1] if wire else i != self.ME
+            skin = cfg.top if i == self.ME else wire.tops[i] if wire else ""
             words = ", ".join(w for w in (note if cpu else "", "your partner" if i in self.mates and i != self.ME else "") if w)
-            found.append(Entry(name, words, "dice", skin, (body, pips)) if skin else
+            found.append(Entry(name, words, "bone", skin, None) if skin else
                          Entry(name, words, "tile", "", (doubles[i], tuple(self.bones.paint) if wire or i == self.ME else CLASSIC)))
         return found
 

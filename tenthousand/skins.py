@@ -126,7 +126,7 @@ class Skins:
                 self.keep(path, data)
         news = (line.purse or {}).get("news") or {"ranking": []}
         faces = {look[2] for look in line.looks.values()} | {skin for row in news["ranking"] for skin in row[4:]}
-        for skin in {*cfg.wear, *cfg.hold, *cfg.show, *cfg.tops, line.bone, *line.wearing, *line.holding, *faces} & set(cfg.skins):
+        for skin in {*cfg.wear, *cfg.hold, *cfg.show, *cfg.tops, line.bone, *line.tops, *line.wearing, *line.holding, *faces} & set(cfg.skins):
             if self.asked.get(skin) != (line, cfg.skins[skin]) and self.get(skin) is None:
                 self.asked[skin] = line, cfg.skins[skin]
                 line.say(t="skin", id=skin)

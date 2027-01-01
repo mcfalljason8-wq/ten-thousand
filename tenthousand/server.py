@@ -646,7 +646,8 @@ class DominoRoom(RummyRoom):
 
     @property
     def extra(self):
-        return {"bone": self.bone if self.match else self.lent}
+        return {"bone": self.bone if self.match else self.lent,         # and what each of them has on the back of their own
+                "tops": [s.person.bone if s.person else "" for s in self.seats]}
 
     @property
     def lent(self):

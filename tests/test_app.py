@@ -182,7 +182,7 @@ def test_pictures_on_dice(app):
     class Line:
         skins, pictures, wearing = ({"star": ("Star", read_picture(data))}, ["star"], [], [], []), A.net.deque(), []
         holding, large, purse, looks, sets = [], {}, None, {}, None
-        banners, prints, bone, can = None, A.net.deque(), "", set()
+        banners, prints, bone, tops, can = None, A.net.deque(), "", [], set()
         look = staticmethod(lambda *what: said.append(what))
         say = staticmethod(lambda **what: said.append(what))
     line = Line()

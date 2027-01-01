@@ -242,6 +242,7 @@ class Online:
         self.room, self.players, self.rules = None, [], Rules()
         self.wearing, self.holding = [], []     # per seat: the picture on their dice, and on the back of their cards
         self.bone = ""                          # the picture on the back of the dominoes on the table
+        self.tops = []                          # per seat: the one on the back of their own
         self.thrown = []                        # [seat, die] in the roll-off
         self.game, self.view, self.step = "dice", None, 0     # view: the cards, in Rummy
         self.you = self.owner = -1
@@ -470,7 +471,8 @@ class Online:
             self.players, self.you, self.owner = players, you, owner
             self.wearing = [read_skin(p[5]) if len(p) > 5 else "" for p in msg["players"]]
             self.holding = [read_skin(p[6]) if len(p) > 6 else "" for p in msg["players"]]
-            self.bone = read_skin(msg.get("bone"))
+            self.bone, tops = read_skin(msg.get("bone")), list(msg.get("tops", []))[:len(players)]
+            self.tops = [read_skin(s) for s in tops] + [""] * (len(players) - len(tops))
             self.thrown = [[int(seat), read_dice([face], 6, 1)[0]] for seat, face in msg.get("off", [])]
             self.game_no, self.room = int(msg["g"]), int(msg["room"])
         elif kind == "watchers":

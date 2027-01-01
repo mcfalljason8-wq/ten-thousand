@@ -19,7 +19,7 @@ PLACES = {1: "1st", 2: "2nd", 3: "3rd"}
 NIGHT, GOLD, WHITE = (15, 11, 20), (255, 214, 110), (255, 250, 236)
 CONFETTI = (BRASS, CREAM, (206, 78, 62), (62, 152, 144), (120, 134, 200))
 
-# kind: "dice" or "cards"; skin: the picture on them; paint: body and pips of the dice without one.
+# kind: "dice", "cards" or "bone", the back of a domino; skin: the picture on them; paint: body and pips of the dice without one.
 Entry = namedtuple("Entry", "name note kind skin paint score place", defaults=("", 0))
 
 
@@ -118,7 +118,7 @@ class Stage:
             r = dice3d.rot((.35, 1, .3), self.t * 1.5 + len(p.name))
             ui.big_die(x, y, size * .56, dice3d.mul(r, dice3d.FACE_UP[5]), *p.paint)
         else:
-            ui.picture(p.kind, p.skin, x, y, base * (1 if p.kind == "dice" else .72), size / base, turn, alpha)
+            ui.picture(p.kind, p.skin, x, y, base * {"dice": 1, "bone": .5}.get(p.kind, .72), size / base, turn, alpha)
 
     def big_text(self, text, x, y, size, color, width, alpha=255, under=(24, 10, 14)):
         """Fits the width, with a dark edge below."""
