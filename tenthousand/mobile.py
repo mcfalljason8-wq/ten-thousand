@@ -2418,7 +2418,7 @@ class Phone(A.App):
         ui.paper((20, y, 680, h))
         ui.text("Records", 50, y + 62, "handb", 44, INK)
         ui.text("set by people only", 670, y + 66, "hand", 25, FADED, "midright")
-        self.turn_page((50, y + 104, 147, 68), 25)
+        self.turn_page((50, y + 104, 116, 68), 21)
         for i, (kind, (title, _)) in enumerate(kinds.items()):
             cy = y + 188 + pitch * (i + .5)
             ui.line(50, cy + pitch / 2 - 2, 670, cy + pitch / 2 - 2, (218, 209, 186), 2)

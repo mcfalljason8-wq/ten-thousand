@@ -25,6 +25,7 @@ from .holdem_match import BUYS, STAKES
 from .colors import SWATCHES, Picker, contrast  # noqa: F401
 from .domino import KINDS as DOMINOES
 from .domino_table import CLASSIC, DominoSetup, DominoTable
+from .spades_table import SpadesSetup
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .rewards import Rewards
@@ -67,6 +68,7 @@ class Settings:
         self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy",
                        "tier": "casual", "buy": 500, "small": 5, "big": 10, "stake": 0, "limit": False}
         self.domino = {"kind": "fives", "target": 100, "computers": 1, "level": "easy", "partners": False, "muggins": False}
+        self.spades = {"target": 500, "level": "easy", "jokers": False}
         self.tiles = ["Dominoes", False, *CLASSIC]      # the colors of our set: tiles, pips and backs
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
@@ -109,6 +111,10 @@ class Settings:
                                   ("partners", (False, True)), ("muggins", (False, True))):
                 if bones.get(name) in choices:
                     self.domino[name] = type(self.domino[name])(bones[name])
+            tricks = data.get("spades", {})
+            for name, choices in (("target", range(50, 10_001)), ("level", list(LEVELS)), ("jokers", (False, True))):
+                if tricks.get(name) in choices:
+                    self.spades[name] = type(self.spades[name])(tricks[name])
             self.tiles[2:] = (read_color(color, old) for color, old in zip([*data.get("tiles", []), None, None, None], CLASSIC))
             online = data.get("online", {})
             fit_stakes(self.holdem)
@@ -137,7 +143,7 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino, "tiles": self.tiles[2:],
+                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino, "spades": self.spades, "tiles": self.tiles[2:],
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back, "show": self.show, "face": self.face, "tops": self.tops, "top": self.top,
                            "sets": self.sets, "won": self.won, "owed": self.owed},
@@ -1702,6 +1708,9 @@ class App:
     def go_domino(self):
         self.overlay, self.scene = None, DominoSetup(self)
 
+    def go_spades(self):
+        self.overlay, self.scene = None, SpadesSetup(self)
+
     def go_lobby(self, note=""):
         self.overlay, self.scene = None, Lobby(self, note)
 
@@ -2165,7 +2174,7 @@ class App:
         ui.box((250, 74, 780, 652), PAPER, 10)
         ui.box((250, 74, 780, 12), (150, 48, 40), 3)
         ui.text("Records", 286, 124, "handb", 30, INK)
-        self.turn_page((560, 102, 101, 42), 17)
+        self.turn_page((412, 102, 108, 42), 17)
         kinds = PAGES[self.book][1]
         for i, (kind, (title, _)) in enumerate(kinds.items()):
             y = 180 + 47 * i

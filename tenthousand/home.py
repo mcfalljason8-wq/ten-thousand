@@ -15,8 +15,9 @@ CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
            Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
            Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"),
            Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"),
-           Choice("spades", "Spades", "Coming soon", ""), Choice("war", "War", "Coming soon", ""))
+           Choice("spades", "Spades", "Bid, and take what you bid.", "go_spades"), Choice("war", "War", "Coming soon", ""))
 SHAPE = 16 / 9
+TRIAL = not VERSION[-1].isdigit()         # a copy for trying things out: also what the server still keeps closed
 
 
 class Home:
@@ -50,7 +51,7 @@ class Home:
 
     def soon(self, choice):
         """Whether it cannot be played yet."""
-        return not choice.go or self.ui.skins.soon(choice.key)
+        return not hasattr(self.app, choice.go or "-") or not TRIAL and self.ui.skins.soon(choice.key)
 
     def open(self, choice):
         if self.soon(choice):

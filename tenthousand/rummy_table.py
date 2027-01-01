@@ -146,7 +146,32 @@ class Art:
             img = pygame.transform.smoothscale(img, (round(most), img.get_height()))
         s.blit(img, img.get_rect(center=(round(x), round(y))))
 
+    def joker(self, s, big, W, T):
+        """The two highest spades of a deck with jokers: a fool's cap, in colors for the big one."""
+        ink = RED_SUIT if big else BLACK_SUIT
+        horns = ((198, 40, 44), (222, 166, 58), (48, 96, 176)) if big else ((70, 72, 82), (130, 132, 142), (70, 72, 82))
+        corner = pygame.Surface((W, T), pygame.SRCALPHA)
+        for k, letter in enumerate("JOKER"):
+            self.write(corner, letter, "bold", W * .105, W * .13, W * (.14 + .135 * k), ink)
+        draw_suit(corner, 0, W * .13, W * .86, W * .15, BLACK_SUIT)
+        s.blit(corner, (0, 0))
+        s.blit(pygame.transform.rotate(corner, 180), (0, 0))
+
+        def at(x, y):
+            return W * (.5 + x), T * .47 + W * y
+        side = (-.19, .17), (-.2, .05), (-.3, -.01), (-.21, -.12), (-.08, -.05), (0, .17)
+        for points, tip, color in ((side, (-.3, -.01), horns[0]), ([(-x, y) for x, y in side], (.3, -.01), horns[2]),
+                                   (((-.1, .17), (-.08, -.04), (0, -.25), (.08, -.04), (.1, .17)), (0, -.25), horns[1])):
+            pygame.draw.polygon(s, color, [at(*p) for p in points])
+            pygame.draw.circle(s, (222, 166, 58) if big else (150, 152, 160), at(*tip), W * .042)
+        band = pygame.Rect(*at(-.19, .15), W * .38, W * .075)
+        pygame.draw.rect(s, ink, band, border_radius=round(W * .03))
+        self.write(s, "BIG" if big else "LITTLE", "bold", W * .1, W * .5, T * .47 + W * .33, ink)
+
     def paint(self, s, card, W, T):
+        if card >= 52:
+            self.joker(s, card == 53, W, T)
+            return
         suit, r = R.suit(card), R.rank(card)
         color = RED_SUIT if suit in (1, 3) else BLACK_SUIT
         corner = pygame.Surface((W, T), pygame.SRCALPHA)
@@ -246,7 +271,7 @@ class RummyOptions:
 class RummySetup(RummyOptions):
     KEY, TITLE = "rummy", "Rummy"           # KEY: which settings and records
     LINE = "Lay down runs, play off of everyone’s, and get rid of your last card."
-    MOST = R.MOST
+    MOST, LEAST = R.MOST, 2                 # players
     ONLINE = True                           # whether it can be played online
     wire = art = None
 
@@ -286,7 +311,7 @@ class RummySetup(RummyOptions):
             if not (i == 0 and self.draw_mine(y)):
                 ui.text(self.role(i), 470, y, "ui", 17, FADED, "midright")
             ui.line(92, y + 27, 568, y + 27, PAPER_LINE)
-            if i == len(players) - 1 > 1 and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
+            if i == len(players) - 1 >= self.LEAST and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
                 cfg["computers"] = len(players) - 2
         if len(players) < self.most and ui.button((92, 632, 200, 46), "Add computer", size=18, ink=True):
             cfg["computers"] = len(players)

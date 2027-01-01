@@ -75,6 +75,7 @@ def test_who_is_told(tmp_path):
 @pytest.mark.parametrize("phone", [False, True])
 def test_on_the_first_screen(world, place, tmp_path, monkeypatch, phone):  # noqa: F811
     monkeypatch.setattr(A, "settings_path", lambda: tmp_path / "data" / "settings.json")
+    monkeypatch.setattr("tenthousand.home.TRIAL", False)
     folder = tmp_path / "banners"
     place.server.banners = S.Banners(folder)
     a = Touch().phone if phone else world()
@@ -94,8 +95,8 @@ def test_on_the_first_screen(world, place, tmp_path, monkeypatch, phone):  # noq
         x, y, w, h = next(r for c, r in a.scene.tiles() if c.key == game)
         tick(a, click=(x + w / 2, y + h / 2))
 
-    choose("spades")
-    assert a.notice[0] == "Spades is coming soon" and isinstance(a.scene, A.Home), "it does not exist yet"
+    choose("war")
+    assert a.notice[0] == "War is coming soon" and isinstance(a.scene, A.Home), "it does not exist yet"
     ours = shown("rummy")
     enter(a, place, "Ann")
     until(lambda: a.line and a.line.on, a)

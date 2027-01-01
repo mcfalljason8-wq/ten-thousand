@@ -6,6 +6,7 @@ from tenthousand import app as A
 from tenthousand import home
 from tenthousand import mobile as M
 from tenthousand import domino_table as DT
+from tenthousand import spades_table as ST
 from tenthousand import holdem_table as HT
 from tenthousand import rummy_table as T
 from tenthousand.lobby import Lobby
@@ -20,7 +21,7 @@ def app(tmp_path, monkeypatch):
 
 
 def test_every_game_opens_and_comes_back(app):
-    screens = {"dice": A.Setup, "rummy": T.RummySetup, "holdem": HT.HoldemSetup, "domino": DT.DominoSetup}
+    screens = {"dice": A.Setup, "rummy": T.RummySetup, "holdem": HT.HoldemSetup, "domino": DT.DominoSetup, "spades": ST.SpadesSetup}
     assert isinstance(app.scene, A.Home) and set(screens) == {c.key for c in home.CHOICES if c.go}
     for i, (choice, (x, y, w, h)) in enumerate(list(app.scene.tiles())):
         if not choice.go:                       # coming soon

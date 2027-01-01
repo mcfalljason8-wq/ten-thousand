@@ -35,20 +35,27 @@ DOMINO = {"d_level": ("Hardest computer beaten", False),
           "d_margin": ("Biggest winning margin", False),
           "d_close": ("Closest win", True),
           "d_quick": ("Quickest win", True)}
-KINDS = {**DICE, **RUMMY, **HOLDEM, **DOMINO}
+SPADES = {"s_level": ("Hardest computer beaten", False),
+          "s_win": ("Highest win", False),
+          "s_margin": ("Biggest winning margin", False),
+          "s_close": ("Closest win", True),
+          "s_quick": ("Quickest win", True),
+          "s_hand": ("Best hand", False),
+          "s_bid": ("Highest bid made together", False)}
+KINDS = {**DICE, **RUMMY, **HOLDEM, **DOMINO, **SPADES}
 PAGES = {"dice": ("10,000", DICE), "rummy": ("Rummy", RUMMY), "holdem": ("Hold ’Em", HOLDEM),
-         "domino": ("Dominoes", DOMINO)}
+         "domino": ("Dominoes", DOMINO), "spades": ("Spades", SPADES)}
 NAMES = ("No pair", "One pair", "Two pairs", "Three of a kind", "Straight", "Flush", "Full house", "Four of a kind", "Straight flush")
 LEVELS = "easy", "medium", "hard"       # their records are 1, 2 and 3
 
 
 def shown(kind, value):
     """A record in words."""
-    if kind in ("level", "r_level", "h_level", "d_level"):
+    if kind in ("level", "r_level", "h_level", "d_level", "s_level"):
         return LEVELS[max(1, min(3, value)) - 1].title()
     if kind == "h_hand":
         return NAMES[max(0, min(8, value // 15 ** 5))] if value // 15 ** 4 != 8 * 15 + 14 else "Royal flush"
-    unit = {"quick": "turn", "r_quick": "round", "r_take": "card", "h_quick": "hand", "h_row": "hand", "d_quick": "hand"}.get(kind)
+    unit = {"quick": "turn", "r_quick": "round", "r_take": "card", "h_quick": "hand", "h_row": "hand", "d_quick": "hand", "s_quick": "hand", "s_bid": "trick"}.get(kind)
     return f"{value:,}" + (f" {unit}{'' if value == 1 else 's'}" if unit else "")
 
 
