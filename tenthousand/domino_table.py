@@ -366,7 +366,6 @@ class DominoTable(CardTable):
         for k, tile in enumerate([*order, *game.yard]):
             self.sprites[tile].delay = self.MIX + .05 * k
         self.wait = self.MIX + .05 * 28 + .7
-        self.sounds.play("bones")
         self.dealing = [self.MIX + .05 * k for k in range(len(order))]
         self.tell(f"{self.name(game.starter)} {'start' if game.starter == self.ME else 'starts'} with the {label(game.opener)}."
                   if not game.rules.fives else f"{self.name(game.starter)} {'have' if game.starter == self.ME else 'has'} the highest double.")
@@ -515,6 +514,8 @@ class DominoTable(CardTable):
             self.act_knock()
 
     def update(self, dt):
+        if not self.age:                            # not before: the players may still be introduced
+            self.sounds.play("bones")
         self.age += dt
         if self.age < self.MIX + 1.6:
             self.shake()

@@ -260,6 +260,25 @@ def test_colors(app):
     assert cfg.tiles[2:] == list(T.CLASSIC)
 
 
+def test_the_shuffle_is_heard_when_it_is_seen(app, monkeypatch):
+    monkeypatch.setattr(A.App, "SHOW", True)
+    heard = []
+    monkeypatch.setattr(app.sounds, "play", lambda name, volume=1: heard.append(name))
+    app.go_domino()
+    app.scene.start(app.scene.players)
+    for _ in range(20):
+        tick(app, dt=.05)
+    assert app.intro and "bones" not in heard and app.scene.age == 0
+    tick(app, keys=[pygame.K_SPACE])                        # skips the show
+    for _ in range(3):
+        tick(app, dt=.05)
+    assert not app.intro and heard.count("bones") == 1 and 0 < app.scene.age < .5
+    app.scene.next_hand()
+    for _ in range(3):
+        tick(app, dt=.05)
+    assert heard.count("bones") == 2
+
+
 def test_records(app):
     s = table(app, "fives", target=20)
     set_up(s, [(5, 5), (6, 1)], [(5, 4), (4, 4)], [(0, 0), (1, 1), (2, 2)])
