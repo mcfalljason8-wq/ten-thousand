@@ -605,9 +605,9 @@ def main():
     shot("holdem")
     if "Play again" not in screen()[1]:
         adb("shell", "input", "keyevent", "4")
-        tap("End game, change setup")
-    else:
-        tap("Change setup")
+        rest(2)
+    # the game may have ended just now
+    tap("Change setup" if "Change setup" in screen()[1] else "End game, change setup")
     tap("Back")
 
     print("finding the server", flush=True)

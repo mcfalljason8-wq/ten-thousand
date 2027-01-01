@@ -377,7 +377,7 @@ def test_a_whole_game_with_someone_watching(world, place, quick):
     room, r = place.room, random.Random(2)
     assert c.scene.ME == -1 and not c.scene.mine
     until(lambda: a.line.watchers == ["Cy"], a, b, c)
-    end, checks = time.monotonic() + 40, 0
+    end, checks = time.monotonic() + 120, 0     # how long it takes is luck
     while not all(x.scene.mode == "over" for x in (a, b, c)):
         assert time.monotonic() < end
         tick(a, b, c, dt=.3)
