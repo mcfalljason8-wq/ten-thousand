@@ -373,16 +373,16 @@ public class GameView extends View {
         Bitmap back = a[15].isEmpty() ? null : dice.skins.get(a[15]);
         if (back != null) {
             float x = h - rim, y = w - rim;
-            if (back != topOf) {
-                topOf = back;
-                top = new BitmapShader(back, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            if (back != tileBackOf) {
+                tileBackOf = back;
+                tileBack = new BitmapShader(back, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             }
             Matrix fit = new Matrix();
             fit.setScale(2 * x / back.getWidth(), 2 * y / back.getHeight());
             fit.postTranslate(-x, -y);
-            top.setLocalMatrix(fit);
+            tileBack.setLocalMatrix(fit);
             plate(c, h, w, r, 0xff1e1614, alpha);
-            banner.setShader(top);
+            banner.setShader(tileBack);
             banner.setAlpha(alpha);
             c.drawRoundRect(-x, -y, x, y, r - rim / 2, r - rim / 2, banner);
             banner.setAlpha(255);
@@ -421,8 +421,8 @@ public class GameView extends View {
         c.restore();
     }
 
-    private Bitmap topOf;               // the picture on the back of the dominoes, and how it is painted
-    private BitmapShader top;
+    private Bitmap tileBackOf;          // the picture on the back of the dominoes, and how it is painted
+    private BitmapShader tileBack;
     private static final int[][] SPOTS = {{}, {4}, {0, 8}, {0, 4, 8}, {0, 2, 6, 8}, {0, 2, 4, 6, 8}, {0, 1, 2, 6, 7, 8}};
 
     private void plate(Canvas c, float halfWidth, float halfHeight, float r, int color, int alpha) {
