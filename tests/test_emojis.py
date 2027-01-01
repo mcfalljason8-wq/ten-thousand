@@ -244,7 +244,7 @@ def test_only_on_that_day_and_for_good(still, tmp_path):
     # Only Ann can send it
     for kind in ("hall", "chat"):
         bo.say(t=kind, text=" :Queen - 2027: ")
-        assert "short time" in bo.last("note")["why"] and not any(m["t"] == "says" for m in ann.got)
+        assert "not one of yours" in bo.last("note")["why"] and not any(m["t"] == "says" for m in ann.got)
     ann.say(t="hall", text=":Queen - 2027:")
     assert bo.last("says")["line"] == ["Ann", ":Queen - 2027:"]
     bo.say(t="hall", text=":Happy Ace:")
@@ -257,6 +257,26 @@ def test_only_on_that_day_and_for_good(still, tmp_path):
     ann.say(t="shown", emoji="queen-2027")
     again = Gifts(tmp_path / "gifts.json")
     assert again.got == {"queen-2027": {"ann": "2027-01-01"}} and again.told == {"ann": ["queen-2027"]} and not again.news("ann", still.emojis.limited)
+
+
+def test_only_for_some_accounts(still, tmp_path):
+    make(tmp_path, name="Signature")
+    (tmp_path / "Signature" / "Only for.txt").write_text("Only for: ANN, Bo.")
+    still.emojis = E.Folder(make(tmp_path))
+    assert still.emojis.only == {"signature": {"ann", "bo"}}
+    ann, cy, older = (able(still, name, *can) for name, can in (("Ann", ("emojis", "gifts")), ("Cy", ("emojis", "gifts")), ("Di", ("emojis",))))
+    assert ann.last("gifts")["locked"] == [] and ann.last("gifts")["news"] == []
+    assert cy.last("gifts")["locked"] == ["signature"] and "signature" in cy.last("emojis")["all"]
+    assert list(older.last("emojis")["all"]) == ["happy-ace"]
+    cy.say(t="hall", text=":Signature:")
+    assert "not one of yours" in cy.last("note")["why"] and not any(m["t"] == "says" for m in ann.got)
+    ann.say(t="hall", text=":Signature:")
+    assert cy.last("says")["line"] == ["Ann", ":Signature:"]
+    (tmp_path / "Signature" / "Only for.txt").write_text("Only for: Cy")
+    still.check_skins()
+    assert ann.last("gifts")["locked"] == ["signature"] and cy.last("gifts")["locked"] == []
+    (tmp_path / "Signature" / "Only for.txt").write_text("Only for:")
+    assert still.emojis.look() and list(still.emojis.all) == ["happy-ace"], "rather nobody than everybody"
 
 
 def test_older_versions_get_it_as_well(still, tmp_path):

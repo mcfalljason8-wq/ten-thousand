@@ -4,6 +4,7 @@
                               README.txt                may say "Frame size: 256 x 256", "Frames: 12" and "Frame duration: 200 ms"
 One that is only given out on certain days has a line there like "Limited edition unlock: January 1, 2027", or with two days, the
 first and the last. Whoever is signed in then may use it from then on (gifts.py), and everyone else sees it when they do.
+With a line like "Only for: Ann, Bo" only these accounts can use it.
 In the chat an emoji is a line with nothing but :its name:, and that is what older versions show.
 The server hands them out in parts; a device keeps them. No drawing in here."""
 import base64
@@ -16,6 +17,7 @@ import time
 from collections import namedtuple
 from datetime import date
 
+from .accounts import key_of
 from .gifts import in_words
 from .net import read_text, size_of
 
@@ -77,6 +79,18 @@ def read_days(folder):
     return None
 
 
+def read_owners(folder):
+    """The keys of the accounts that the emoji in this folder is for, None if it is for everyone, or a ValueError."""
+    for path in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".txt"):
+        line = re.search(r"^\W*only for\b[^:\n]*:(.*)$", path.read_text("utf-8-sig", "replace"), re.IGNORECASE | re.MULTILINE)
+        if line:
+            names = {key_of(name.strip(" .\r\t")) for name in line[1].split(",")} - {""}
+            if not names:
+                raise ValueError("it does not say who it is for")
+            return names
+    return None
+
+
 def read_folder(folder):
     """(key, About, sheet, sound) of the emoji in this folder, or a ValueError that says what is wrong."""
     files = sorted(p for p in folder.iterdir() if p.is_file())
@@ -112,6 +126,7 @@ class Folder:
     def __init__(self, folder=None):
         self.folder, self.seen, self.all, self.data = folder, None, {}, {}      # data: key -> {"sheet": bytes, "sound": bytes}
         self.limited = {}                       # key -> the first and the last day it is given out
+        self.only = {}                          # key -> the accounts it is for, and nobody else
         self.look()
 
     def look(self):
@@ -123,10 +138,10 @@ class Folder:
             folders, stamp = [], []
         if stamp == self.seen:
             return False
-        self.seen, found, data, limited = stamp, {}, {}, {}
+        self.seen, found, data, limited, only = stamp, {}, {}, {}, {}
         for folder in folders[:MOST]:
             try:
-                days, (key, about, sheet, sound) = read_days(folder), read_folder(folder)
+                days, owners, (key, about, sheet, sound) = read_days(folder), read_owners(folder), read_folder(folder)
             except (OSError, ValueError) as e:
                 log.error("the emoji %s is not usable: %s", folder.name, e)
                 if isinstance(e, OSError):      # still being copied
@@ -135,25 +150,31 @@ class Folder:
             found[key], data[key] = about, {"sheet": sheet, "sound": sound}
             if days:
                 limited[key] = days
-        if (found, limited) == (self.all, self.limited):
+            if owners:
+                only[key] = owners
+        if (found, limited, only) == (self.all, self.limited, self.only):
             return False
-        self.all, self.data, self.limited = found, data, limited
+        self.all, self.data, self.limited, self.only = found, data, limited, only
         log.info("emojis: %s", ", ".join(about.name for about in found.values()) or "none")
         return True
 
     def tell(self, person, gifts):
         if "emojis" not in person.can:
             return
-        locked = [key for key in self.limited if not gifts.has(person.key, key)]
+        locked = [key for key in self.all if not self.may(person.key, key, gifts)]
         if "gifts" in person.can:
             person.send(t="gifts", locked=locked, news=[[key, in_words(self.limited[key])] for key in gifts.news(person.key, self.limited)])
             person.send(t="emojis", all=self.all)
         else:                                   # it would offer them all
             person.send(t="emojis", all={key: about for key, about in self.all.items() if key not in locked})
 
-    def locked(self, text, key, gifts):
+    def may(self, who, key, gifts):
+        """Whether this account can use it."""
+        return (key not in self.limited or gifts.has(who, key)) and who in self.only.get(key, (who,))
+
+    def locked(self, text, who, gifts):
         """Whether this line of the chat is an emoji that they do not have."""
-        return any(text == code(self.all[emoji].name) and not gifts.has(key, emoji) for emoji in self.limited)
+        return any(text == code(about.name) and not self.may(who, key, gifts) for key, about in self.all.items())
 
     def hand(self, person, msg):
         """A part of one that somebody asked for."""

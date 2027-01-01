@@ -899,7 +899,7 @@ class Server:
     def hear(self, person, msg):
         kind, room = msg.get("t"), person.room
         if kind in ("chat", "hall") and self.emojis.locked(clean(msg.get("text", ""), 200), person.key, self.gifts):
-            person.send(t="note", why="That emoji was only given out for a short time, and you do not have it.")
+            person.send(t="note", why="That emoji is not one of yours.")
         elif kind == "leave":
             if room:
                 room.leave(person)
@@ -973,7 +973,7 @@ class Server:
             name, person = self.emojis.all[emoji].name, self.find(key)
             log.info("%s got the emoji %s", key, name)
             if person and "gifts" not in person.can:
-                person.send(t="note", why=f"You got an emoji that is only given out now: {name}! It is yours once you have the next version.")
+                person.send(t="note", why=f"You got an emoji that is only given out now: {name}! Update the game to use it.")
         told = {self.find(key) for key, _ in new} - {None}
         for person in told:
             self.emojis.tell(person, self.gifts)

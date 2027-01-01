@@ -1,6 +1,6 @@
 # 10,000
 
-The dice game, and the card games Rummy and Texas Hold 'Em, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
+The dice game, Dominoes, and the card games Rummy, Texas Hold 'Em and Spades, for 2 to 6 people or computer players, on a Windows PC, an Android phone, or several of them over the internet.
 
 **[Download TenThousand.exe](https://github.com/mcfalljason8-wq/ten-thousand/releases/latest/download/TenThousand.exe)**
 and double-click it. There is nothing to install. Put it in a folder of your own, such as Documents, so it can update
@@ -19,6 +19,8 @@ can play each other.
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
 - **Dominoes:** Block, Draw, Cross, All Fives, and Fives and Threes, for 2 to 5 players,
   with partners and calling muggins if you like.
+- **Spades:** two against two, with nil, blind nil and bags, to 500. Jokers are a house rule you can switch on.
+- **Emojis:** animated, with sound, in the chat and over the table. The server hands them out.
 - **Texas Hold 'Em:** casual, where the last one with chips wins, or pro, online: buy in from a purse that lasts
   for a month, with your own blinds, ante and pot limit, and leave with your chips at any time. Everyone gets chips every
   day, and more for the first casual win of the day against easy, medium and hard computers. On the 1st whoever has
@@ -55,7 +57,7 @@ here**, and make an account: a name, a password, the server's address and the fa
 that. The game then stays signed in on that device and does not keep the password.
 
 The lobby is always open. It shows who is online, which games there are, and a chat. **Invite** asks someone to play and
-starts a game for the two of you; **New game** starts one that anybody can join. Either can be 10,000, Rummy or, on the PC, Texas Hold 'Em. You are online whenever the game is
+starts a game for the two of you; **New game** starts one that anybody can join. Either can be any of the games. You are online whenever the game is
 running, so an invitation also reaches you on the home screen or while you play alone, but not when the game is closed or
 a phone shows another app. Whoever started a game can add computer players. The server rolls all the dice and
 deals the cards.
@@ -125,6 +127,7 @@ and `Frame duration: 200 ms`. Without that it takes squares of 256, all of them,
 With a line like `Limited edition unlock: January 1, 2027` in that text file, or with a first and a last day, only those who are signed in
 on such a day, by the clock of the server, get the emoji. It is theirs for good, they are shown a little show about it, and everyone sees it
 when they use it. Who got one is in `gifts.json` beside the server, under the name of the folder, so that name has to stay.
+With a line like `Only for: Ann, Bo` in any text file in the folder, only those accounts can use the emoji. Everyone sees it when they do.
 
 Saving `skins.json`, `avatars.json` or `rewards.json` is enough for the server to read them again. Players choose a picture where they choose
 the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an
