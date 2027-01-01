@@ -107,6 +107,5 @@ def test_by_finger(touch):  # noqa: F811
 
 def test_every_banner_is_there():
     for choice in home.CHOICES:
-        if choice.banner:
-            art = pygame.image.load(str(home.ASSETS / f"banner-{choice.key}.jpg"))
-            assert abs(art.get_width() / art.get_height() - home.SHAPE) < .01
+        art = pygame.image.load(str(home.ASSETS / f"banner-{choice.key}.jpg"))
+        assert abs(art.get_width() / art.get_height() - home.SHAPE) < .01

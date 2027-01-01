@@ -7,14 +7,12 @@ from collections import namedtuple
 import pygame
 
 from . import VERSION
-from .holdem_table import draw_chips
-from .rummy_table import Art
-from .ui import ASSETS, BRASS, CREAM, FADED, INK, SOFT, UI
+from .ui import ASSETS, BRASS, FADED, INK, SOFT
 
-Choice = namedtuple("Choice", "key name line go banner", defaults=(True,))
+Choice = namedtuple("Choice", "key name line go")
 CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
            Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
-           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem", False),       # drawn, until it has a banner
+           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"),
            Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"),
            Choice("spades", "Spades", "Coming soon", ""), Choice("war", "War", "Coming soon", ""))
 SHAPE = 16 / 9
@@ -26,7 +24,6 @@ class Home:
     def __init__(self, app):
         self.app, self.ui = app, app.ui
         self.pictures = {}
-        self.art = Art(self.ui) if type(self.ui) is UI else None
 
     def update(self, dt):
         pass
@@ -76,14 +73,8 @@ class Home:
         ui.screen.blit(app.backdrop("home"), (0, 0))
         ui.text("Pick a game", 58, 84, "display", 64)
         for i, (choice, r) in enumerate(self.tiles()):
-            x, y, w, h = r
             hot = bool(choice.go) and ui.over(r)
-            if choice.banner:
-                self.draw_banner(choice.key, r)
-            else:
-                getattr(self, "draw_" + choice.key)(x + w / 2, y + h * .355, h * .31)
-                ui.text(choice.name, x + w / 2, y + h * .71, "display", h * .16, BRASS if hot else CREAM, "center")
-                ui.text(choice.line, x + w / 2, y + h * .845, "ui", h * .09, SOFT, "center")
+            self.draw_banner(choice.key, r)
             if hot:
                 ui.box(r, BRASS, 14, (255, 226, 160), 4, 46)
             if not choice.go:
@@ -125,15 +116,3 @@ class Home:
             img.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
             self.pictures[kept] = img
         ui.screen.blit(self.pictures[kept], at)
-
-    # -- the picture of a game without a banner: in the middle of x, y and about so high --
-    def draw_card(self, card, x, y, w, turn):
-        ui, key = self.ui, (card, self.ui.px(w), turn)
-        if key not in self.pictures:
-            self.pictures[key] = pygame.transform.rotozoom(self.art.get(card, key[1]), turn, 1)
-        ui.screen.blit(self.pictures[key], self.pictures[key].get_rect(center=tuple(map(round, ui.pt(x, y)))))
-
-    def draw_holdem(self, x, y, size):
-        self.draw_card(0, x - size * .36, y - size * .04, size * .8, 9)
-        self.draw_card(13, x + size * .14, y, size * .8, -8)
-        draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)

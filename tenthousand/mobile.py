@@ -564,13 +564,7 @@ class Home(home.Home):
         else:
             ui.text(f"v{VERSION}", 686, 80, "ui", 24, SOFT, "midright")
         for choice, r in self.tiles():
-            x, y, w, h = r
-            if choice.banner:
-                ui.banner(choice.key, r, choice.name)
-            else:
-                ui.tray(r)
-                getattr(self, "draw_" + choice.key)(x + w / 2, y + h * .4, h * .4)
-                ui.text(choice.name, x + w / 2, y + h * .8, "display", h * .2, anchor="center")
+            ui.banner(choice.key, r, choice.name)
             if not choice.go:
                 continue
             if ui.held and ui.over(r):
@@ -590,12 +584,6 @@ class Home(home.Home):
         elif ui.button((367, ui.H - 104, 333, 80), f"Sound: {'on' if cfg.sound else 'off'}", size=28):
             cfg.sound = not cfg.sound
             cfg.save()
-
-    def draw_holdem(self, x, y, size):
-        w = size * .86
-        for card, at, down in ((0, -.62, 0), (13, -.02, .1)):
-            self.ui.card(x + (at - .12) * size, y - w * .7 + down * size, w, card)
-        holdem_table.draw_chips(self.ui, x + size * 1.02, y + size * .62, 4490, size * .34, 2)
 
 
 class PhonePicker:
