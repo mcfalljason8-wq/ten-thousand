@@ -12,7 +12,7 @@ sync {
     into(layout.buildDirectory.dir("game/tenthousand"))
 }
 sync {
-    from(File(repo, "tenthousand/assets")) { include("*.wav", "wood.jpg", "felt.png") }
+    from(File(repo, "tenthousand/assets")) { include("*.wav", "*.jpg", "felt.png") }
     into(layout.buildDirectory.dir("art/game"))
 }
 

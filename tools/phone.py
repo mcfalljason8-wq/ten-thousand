@@ -144,6 +144,10 @@ class Platform:
                 if a[14] == "1":
                     img.fill((150, 158, 160, 255), special_flags=pygame.BLEND_RGBA_MULT)
                 screen.blit(img, img.get_rect(center=(x, y)))
+            elif kind == "N":
+                x, y, w, h = (round(float(v)) for v in a[:4])
+                banner = pygame.image.load(str(ROOT / f"tenthousand/assets/banner-{a[5]}.jpg"))
+                screen.blit(pygame.transform.smoothscale(banner, (w, h)), (x, y))
             elif kind == "M":
                 x, y, w, turn, share = map(float, a[:5])
                 ends, body, pip = (int(a[5]), int(a[6])), color(a[7])[:3], color(a[10])[:3]

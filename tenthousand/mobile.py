@@ -105,6 +105,10 @@ class Screen(UI):
     def big_die(self, x, y, side, r, body, pips):
         self.die(x, y, side, r, body, pips)
 
+    def banner(self, key, r, name):
+        """The picture of a game; name is for whoever cannot see it."""
+        self.put("N", *self.area(r), float(14 * self.s), key, name)
+
     def wood(self):
         self.put("W")
 
@@ -547,10 +551,7 @@ class FreeRoll(Upright, A.FreeRoll):
 # ---- setup -----------------------------------------------------------------------------
 class Home(home.Home):
     def tiles(self):
-        n, gap, top = len(self.choices), 20, 142
-        h = min(480, (self.ui.H - 330 - top - gap * (n - 1)) / n)
-        for i, choice in enumerate(self.choices):
-            yield choice, (20, top + i * (h + gap), 680, h)
+        return self.spread(1 if len(self.choices) <= 2 else 2, 20, 142, 680, self.ui.H - 472, 16)
 
     def draw(self):
         ui, app, cfg = self.ui, self.app, self.app.settings
@@ -564,18 +565,16 @@ class Home(home.Home):
             ui.text(f"v{VERSION}", 686, 80, "ui", 24, SOFT, "midright")
         for choice, r in self.tiles():
             x, y, w, h = r
-            ui.tray(r)
-            if ui.held and ui.over(r):
-                ui.box((x + 10, y + 10, w - 20, h - 20), BRASS, 18, alpha=36)
-            picture = getattr(self, "draw_" + choice.key)
-            if h >= 270:                        # above the name, or beside it when there is less room
-                picture(x + w / 2, y + h * .39, min(h * .38, 150))
-                ui.text(choice.name, x + w / 2, y + h * .72, "display", 60, anchor="center")
-                ui.text(choice.line, x + w / 2, y + h * .72 + 54, "ui", 27, SOFT, "center")
+            if choice.banner:
+                ui.banner(choice.key, r, choice.name)
             else:
-                picture(x + 148, y + h / 2, min(h * .5, 96))
-                ui.text(choice.name, x + 290, y + h / 2 - 20, "display", 50)
-                ui.text(ui.fit(choice.line, "ui", 24, w - 320), x + 292, y + h / 2 + 30, "ui", 24, SOFT)
+                ui.tray(r)
+                getattr(self, "draw_" + choice.key)(x + w / 2, y + h * .4, h * .4)
+                ui.text(choice.name, x + w / 2, y + h * .8, "display", h * .2, anchor="center")
+            if not choice.go:
+                continue
+            if ui.held and ui.over(r):
+                ui.box(r, BRASS, 14, alpha=60)
             if ui.clicked(r):
                 ui.on_tap()
                 self.open(choice)
@@ -591,20 +590,6 @@ class Home(home.Home):
         elif ui.button((367, ui.H - 104, 333, 80), f"Sound: {'on' if cfg.sound else 'off'}", size=28):
             cfg.sound = not cfg.sound
             cfg.save()
-
-    def draw_dice(self, x, y, size):
-        _, _, body, pips = self.app.settings.me
-        side = size * .62
-        for r, at in home.die_faces():
-            cx, cy = x + at * size * .92, y + abs(at) * size * .08
-            self.ui.shadow(cx + side * .06, cy + side * .12, side, 1)
-            self.ui.die(cx, cy, side, r, body, pips)
-
-    def draw_rummy(self, x, y, size):
-        w = size * .72
-        for k, card in enumerate(home.FAN):
-            self.ui.card(x + (k - 2) * size * .36 - w / 2, y + (k - 2) ** 2 * size * .03 - w * .7, w, card + 13)
-
 
     def draw_holdem(self, x, y, size):
         w = size * .86

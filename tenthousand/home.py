@@ -1,28 +1,23 @@
 """The first screen: every game there is, and the way to the others online.
 
-Another game needs a line in CHOICES, a picture in both Homes (here and in mobile.py), and an
-App.go_... for its own setup screen."""
+Another game needs a line in CHOICES, a picture assets/banner-<key>.jpg, 16 by 9, and an App.go_... for
+its own setup screen. Without one it is still to come."""
 from collections import namedtuple
 
 import pygame
 
-from . import VERSION, dice3d
+from . import VERSION
 from .holdem_table import draw_chips
 from .rummy_table import Art
-from .ui import BRASS, CREAM, FADED, INK, SOFT, UI
+from .ui import ASSETS, BRASS, CREAM, FADED, INK, SOFT, UI
 
-Choice = namedtuple("Choice", "key name line go")
+Choice = namedtuple("Choice", "key name line go banner", defaults=(True,))
 CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
            Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
-           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"),
-           Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"))
-FAN = (9, 10, 11, 12, 0)                # 10 J Q K A of spades; hearts are 13 further on
-DICE = ((5, -.22, -1), (1, .12, 0), (6, .35, 1))       # face, turned by, place
-
-
-def die_faces():
-    """(orientation, place) of the dice on the picture of 10,000."""
-    return [(dice3d.mul(dice3d.rot((0, 0, 1), turn), dice3d.FACE_UP[face]), at) for face, turn, at in DICE]
+           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem", False),       # drawn, until it has a banner
+           Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"),
+           Choice("spades", "Spades", "Coming soon", ""), Choice("war", "War", "Coming soon", ""))
+SHAPE = 16 / 9
 
 
 class Home:
@@ -38,8 +33,8 @@ class Home:
 
     @property
     def choices(self):
-        """The games this device can play."""
-        return [c for c in CHOICES if getattr(self.app, c.go, None)]
+        """The games there are, and those to come."""
+        return list(CHOICES)
 
     @property
     def status(self):
@@ -59,18 +54,22 @@ class Home:
         self.app.settings.save()
         getattr(self.app, choice.go)()
 
-    def tiles(self):
-        """(choice, where its tile is): one row for up to three games, then two or more."""
+    def spread(self, across, left, top, width, height, gap):
+        """(choice, where its tile is): rows of as many as across, as large as fits, in the middle of that area."""
         n = len(self.choices)
-        across = n if n <= 3 else 2 if n == 4 else 3
         rows = -(-n // across)
-        gap, left, top, width, height = 26, 58, 168, 1164, 408
-        w, h = (width - gap * (across - 1)) / across, (height - gap * (rows - 1)) / rows
+        h = min((width - gap * (across - 1)) / across / SHAPE, (height - gap * (rows - 1)) / rows)
+        w = h * SHAPE
+        top += (height - rows * h - (rows - 1) * gap) / 2
         for i, choice in enumerate(self.choices):
             row, k = divmod(i, across)
-            here = min(across, n - row * across)        # the last row may be shorter: in the middle
+            here = min(across, n - row * across)        # the last row may be shorter
             x = left + (width - here * w - (here - 1) * gap) / 2 + k * (w + gap)
             yield choice, (x, top + row * (h + gap), w, h)
+
+    def tiles(self):
+        n = len(self.choices)
+        return self.spread(n if n <= 3 else 2 if n == 4 else 3, 58, 142, 1164, 434, 18)
 
     def draw(self):
         ui, app, cfg = self.ui, self.app, self.app.settings
@@ -78,12 +77,17 @@ class Home:
         ui.text("Pick a game", 58, 84, "display", 64)
         for i, (choice, r) in enumerate(self.tiles()):
             x, y, w, h = r
-            hot = ui.over(r)
+            hot = bool(choice.go) and ui.over(r)
+            if choice.banner:
+                self.draw_banner(choice.key, r)
+            else:
+                getattr(self, "draw_" + choice.key)(x + w / 2, y + h * .355, h * .31)
+                ui.text(choice.name, x + w / 2, y + h * .71, "display", h * .16, BRASS if hot else CREAM, "center")
+                ui.text(choice.line, x + w / 2, y + h * .845, "ui", h * .09, SOFT, "center")
             if hot:
-                ui.box((x + 5, y + 5, w - 10, h - 10), BRASS, 18, BRASS, 3, 36)
-            getattr(self, "draw_" + choice.key)(x + w / 2, y + h * (.38 if h > 300 else .355) - (3 if hot else 0), h * (.34 if h > 300 else .31))
-            ui.text(choice.name, x + w / 2, y + h * .71, "display", min(44, h * .16), BRASS if hot else CREAM, "center")
-            ui.text(choice.line, x + w / 2, y + h * .845, "ui", min(19, h * .09), SOFT, "center")
+                ui.box(r, BRASS, 14, (255, 226, 160), 4, 46)
+            if not choice.go:
+                continue
             if ui.clicked(r) or ui.take((pygame.K_1 + i, pygame.K_KP1 + i)):
                 ui.on_tap()
                 self.open(choice)
@@ -110,34 +114,26 @@ class Home:
         if ui.button((1102, 726, 120, 48), "Quit", size=18):
             app.running = False
 
-    # -- the pictures: in the middle of x, y and about so high --
-    def draw_dice(self, x, y, size):
-        ui, (_, _, body, pips) = self.ui, self.app.settings.me
-        side = ui.px(size * .62)
-        shade = self.pictures.get(side)
-        if shade is None:
-            shade = self.pictures[side] = dice3d.shadow(side, 1)
-        for r, at in die_faces():
-            cx, cy = ui.pt(x + at * size * .92, y + abs(at) * size * .08)
-            ui.screen.blit(shade, shade.get_rect(center=(round(cx + side * .06), round(cy + side * .12))))
-            img = dice3d.still(r, side, body=body, pips=pips)
-            ui.screen.blit(img, img.get_rect(center=(round(cx), round(cy))))
+    def draw_banner(self, key, r):
+        ui, at = self.ui, self.ui.rect(r)
+        kept = key, at.size
+        if kept not in self.pictures:
+            art = pygame.image.load(str(ASSETS / f"banner-{key}.jpg")).convert()
+            img = pygame.transform.smoothscale(art, at.size).convert_alpha()
+            shape = pygame.Surface(at.size, pygame.SRCALPHA)
+            pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=ui.px(14))
+            img.blit(shape, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            self.pictures[kept] = img
+        ui.screen.blit(self.pictures[kept], at)
 
+    # -- the picture of a game without a banner: in the middle of x, y and about so high --
     def draw_card(self, card, x, y, w, turn):
         ui, key = self.ui, (card, self.ui.px(w), turn)
         if key not in self.pictures:
             self.pictures[key] = pygame.transform.rotozoom(self.art.get(card, key[1]), turn, 1)
         ui.screen.blit(self.pictures[key], self.pictures[key].get_rect(center=tuple(map(round, ui.pt(x, y)))))
 
-    def draw_rummy(self, x, y, size):
-        for k, card in enumerate(FAN):
-            self.draw_card(card + 13, x + (k - 2) * size * .36, y + (k - 2) ** 2 * size * .035, size * .72, -11 * (k - 2))
-
     def draw_holdem(self, x, y, size):
         self.draw_card(0, x - size * .36, y - size * .04, size * .8, 9)
         self.draw_card(13, x + size * .14, y, size * .8, -8)
         draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)
-
-    def draw_domino(self, x, y, size):
-        for tile, at, down, turn in ((27, -.62, .05, 14), (23, .02, -.04, -4), (12, .66, .06, -20)):
-            self.ui.bone(tile, self.app.settings.tiles[2:], x + at * size, y + down * size, size * .5, turn, 255, True)

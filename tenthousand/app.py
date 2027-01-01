@@ -1869,7 +1869,10 @@ class App:
                 ui.box((RAIL[0] + 28 + 100 * i, RAIL[1] + 12, 54, 54), (19, 66, 63), 10)
             self.paper(PAD)
         elif kind == "home":
-            for _, (x, y, w, h) in self.scene.tiles():
+            for choice, (x, y, w, h) in self.scene.tiles():
+                if choice.banner:
+                    self.tray((x, y, w, h), (x + 3, y + 3, w - 6, h - 6))      # its shadow
+                    continue
                 self.tray((x, y, w, h), (x + 14, y + 14, w - 28, h - 28))
             self.paper((58, 600, 1164, 104))
         elif kind != "wood":

@@ -43,6 +43,8 @@ public class GameView extends View {
     private final Bitmap[] shadows = new Bitmap[6];
     private final StringBuilder events = new StringBuilder();
     private Bitmap wood;
+    private final java.util.Map<String, Bitmap> banners = new java.util.HashMap<>();
+    private final Paint banner = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private BitmapShader cloth;
     private String feltFor = "";
     private PyObject phone;
@@ -283,6 +285,23 @@ public class GameView extends View {
             case "C":
                 cards.draw(c, a);
                 break;
+            case "N": {                 // the picture of a game: area, radius, which
+                Bitmap b = banners.get(a[6]);
+                if (b == null) {
+                    banners.put(a[6], b = picture("game/banner-" + a[6] + ".jpg"));
+                    b.setHasMipMap(true);               // stays smooth when it is drawn smaller
+                }
+                area(a);
+                float r = num(a[5]);
+                android.graphics.Matrix fit = new android.graphics.Matrix();
+                fit.setScale(box.width() / b.getWidth(), box.height() / b.getHeight());
+                fit.postTranslate(box.left, box.top);
+                android.graphics.BitmapShader print = new android.graphics.BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                print.setLocalMatrix(fit);
+                banner.setShader(print);
+                c.drawRoundRect(box, r, r, banner);
+                break;
+            }
             case "M":
                 domino(c, a);
                 break;

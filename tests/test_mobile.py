@@ -48,6 +48,9 @@ class Touch:
             kind, *a = line.split("\t")
             if kind == "T":
                 found[a[6]] = float(a[0]), float(a[1])
+            elif kind == "N":                   # a picture of a game
+                x, y, w, h = map(float, a[:4])
+                found[a[6]] = x + w / 2, y + h / 2
         return found
 
     def tap(self, label):

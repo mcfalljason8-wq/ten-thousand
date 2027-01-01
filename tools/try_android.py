@@ -67,6 +67,9 @@ def screen(text=None):
         kind, *a = line.split("\t")
         if kind == "T" and len(a) == 7:
             labels[a[6]] = float(a[0]), float(a[1]), a[4][:2] == "ff"
+        elif kind == "N" and len(a) == 7:       # a picture of a game
+            x, y, w, h = map(float, a[:4])
+            labels[a[6]] = x + w / 2, y + h / 2, True
     return text.split("\n")[0], labels
 
 

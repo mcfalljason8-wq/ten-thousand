@@ -21,8 +21,13 @@ def app(tmp_path, monkeypatch):
 
 def test_every_game_opens_and_comes_back(app):
     screens = {"dice": A.Setup, "rummy": T.RummySetup, "holdem": HT.HoldemSetup, "domino": DT.DominoSetup}
-    assert isinstance(app.scene, A.Home) and set(screens) == {c.key for c in home.CHOICES}
+    assert isinstance(app.scene, A.Home) and set(screens) == {c.key for c in home.CHOICES if c.go}
     for i, (choice, (x, y, w, h)) in enumerate(list(app.scene.tiles())):
+        if not choice.go:                       # coming soon
+            for how in ({"click": (x + w / 2, y + h / 2)}, {"keys": [pygame.K_1 + i]}):
+                tick(app, **how)
+                assert isinstance(app.scene, A.Home)
+            continue
         for how in ({"click": (x + w / 2, y + h / 2)}, {"keys": [pygame.K_1 + i]}):
             tick(app, **how)
             assert isinstance(app.scene, screens[choice.key])
@@ -81,6 +86,8 @@ def test_room_for_more_games(app, touch, monkeypatch, n):  # noqa: F811
 def test_by_finger(touch):  # noqa: F811
     phone = touch.phone
     phone.go_home()
+    touch.tap("War")
+    assert isinstance(phone.scene, M.Home), "coming soon"
     touch.tap("10,000")
     assert isinstance(phone.scene, M.Setup)
     touch.go(1, "back")
@@ -98,16 +105,8 @@ def test_by_finger(touch):  # noqa: F811
     assert len(touch.platform.log) == left + 1, "Back on the first screen leaves the app"
 
 
-def test_the_menu_shows_plain_dice(app, touch, monkeypatch):  # noqa: F811
-    """Whatever picture I play with."""
-    seen = []
-    monkeypatch.setattr(home.dice3d, "still", lambda *_, skin=None, **__: seen.append(skin) or pygame.Surface((4, 4)))
-    for a in (app, touch.phone):
-        a.settings.skins, a.settings.wear, a.settings.skin = {"star": ("Star", "0" * 16)}, ["star"], "star"
-    app.ui.skins.pictures["star"] = pygame.Surface((64, 64))
-    touch.phone.ui.skins.pictures["star"] = "star"
-    tick(app)
-    assert seen == [None] * 3
-    touch.phone.go_home()
-    dice = [line.split("\t") for line in touch.go().split("\n") if line.startswith("D\t")]
-    assert len(dice) == 3 and all(d[-1] == "" for d in dice)
+def test_every_banner_is_there():
+    for choice in home.CHOICES:
+        if choice.banner:
+            art = pygame.image.load(str(home.ASSETS / f"banner-{choice.key}.jpg"))
+            assert abs(art.get_width() / art.get_height() - home.SHAPE) < .01
