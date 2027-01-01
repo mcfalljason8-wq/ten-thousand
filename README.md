@@ -118,6 +118,11 @@ Soon" in the name, as in `Spades (Coming Soon) Banner.webp`, the game stays clos
 is taken away. Then the newest other picture for the game is shown, or the one that is part of the game. Devices notice within
 seconds, and keep what they were told while they are not connected.
 
+A folder `emojis` beside the server holds animated emojis for the chat and the table. Each has a folder of its own, and the name of
+that folder is the name of the emoji. In it are a sheet with all of its pictures as squares, from left to right and top to bottom (PNG or
+WebP, 3 MB at most), its sound if it has one (OGG or WAV, 1 MB at most), and a text file that may say `Frame size: 256 x 256`, `Frames: 12`
+and `Frame duration: 200 ms`. Without that it takes squares of 256, all of them, and 100 ms. It may last 10 seconds.
+
 Saving `skins.json`, `avatars.json` or `rewards.json` is enough for the server to read them again. Players choose a picture where they choose
 the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an
 avatar under Account, in the lobby or in the room before a game.

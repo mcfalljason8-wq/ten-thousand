@@ -826,6 +826,10 @@ class RummyTable(CardTable):
             return (R.suit(card), R.rank(card)) if self.by_suit else (R.rank(card), R.suit(card))
         return sorted(self.game.hands[self.ME], key=by)
 
+    def emote_at(self, p):
+        x, y, w, h = self.regions()[p]
+        return x + w / 2, y + h / 2
+
     def regions(self):
         """player -> their part of the felt. Mine is the last, next to my hand."""
         n = len(self.game.names)
@@ -1060,7 +1064,7 @@ class RummyTable(CardTable):
         keys = [("By rank" if self.by_suit else "By suit", "sort"), ("Rules", "scoring"), ("Menu", "menu")]
         if self.app.talks:
             keys.insert(2, (self.app.chat_label, "chat"))
-        wide = 288 / len(keys)
+        wide = (288 - self.app.emoji_room) / len(keys)
         for k, (name, what) in enumerate(keys):
             if ui.button((980 + wide * k, 742, wide - 6, 42), name, primary=what == "chat" and bool(self.app.line.news),
                          size=16 if len(keys) == 3 else 14):

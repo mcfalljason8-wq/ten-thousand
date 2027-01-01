@@ -347,6 +347,10 @@ class SpadesTable(CardTable):
         """player -> where their name and cards are; mine is above my hand."""
         return {p: (*PLATES[self.place_of(p)], PLATE[0], PLATE[1] if self.place_of(p) or self.ME < 0 else 76) for p in range(4)}
 
+    def emote_at(self, p):
+        x, y, w, h = self.plates()[p]
+        return x + w / 2, y + h / 2
+
     def sorted_hand(self):
         """Red and black take turns; high cards first."""
         if self.ME < 0:
@@ -545,7 +549,7 @@ class SpadesTable(CardTable):
         keys = [("Rules", "scoring"), ("Menu", "menu")]
         if self.app.talks:
             keys.insert(1, (self.app.chat_label, "chat"))
-        wide = 288 / len(keys)
+        wide = (288 - self.app.emoji_room) / len(keys)
         for k, (name, what) in enumerate(keys):
             if ui.button((980 + wide * k, 742, wide - 6, 42), name, primary=what == "chat" and bool(self.app.line.news), size=16):
                 self.kick = None

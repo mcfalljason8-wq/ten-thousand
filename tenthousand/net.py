@@ -30,7 +30,7 @@ PARTS = "cards", "dice", "face", "bone" # of a set: "holdem-easy-cards" is a pic
 # The pictures of the games on the first screen that a server may have instead of ours: how the names of their files start
 BANNERS = {"dice": ("10000", "dice"), "rummy": ("rummy",), "holdem": ("texasholdem", "holdem"), "domino": ("domino",),
            "spades": ("spades",), "war": ("war",)}
-CAN = ["throw", "show", "sets", "banners"]     # what this version does beyond that: everyone throws their own die in the roll-off,
+CAN = ["throw", "show", "sets", "banners", "emojis"]     # what this version does beyond that: everyone throws their own die in the roll-off,
                             # the players are introduced before a game, and it knows about sets and banners
 AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
@@ -215,6 +215,8 @@ class Online:
         self.purse = None                       # our chips for the pro tables, as the server tells it (purses.py)
         self.arrived = deque(maxlen=5)          # who has just come online
         self.met = None                         # name -> when they were last seen online; None before we know anyone
+        self.emojis, self.parts = None, deque()         # news about the emojis there are, and parts of them (emojis.py)
+        self.emotes = deque(maxlen=8)                   # said just now, and perhaps an emoji: (name, text, whether in the lobby)
         self.hall_unread, self.hall_heard = 0, deque(maxlen=5)
         self.watching = False                   # we only look on in this room
         self.asked = {}                         # who we invited -> when
@@ -373,6 +375,7 @@ class Online:
         elif kind == "says":
             line = read_name(msg["line"][0]), read_text(msg["line"][1], 200)
             self.hall_chat.append(line)
+            self.emotes.append((*line, True))
             if line[0] != self.name:
                 self.hall_unread += 1
                 self.hall_heard.append(line)
@@ -398,6 +401,11 @@ class Online:
                             if key in BANNERS and re.fullmatch("[0-9a-f]{16}", str(about[0]))}
         elif kind == "banner":
             self.prints.append((str(msg["id"]), base64.b64decode(msg["data"])))
+        elif kind == "emojis":
+            from .emojis import read_all
+            self.emojis = read_all(msg["all"])
+        elif kind == "emoji":
+            self.parts.append(msg)
         elif kind == "invite":
             self.invites = [i for i in self.invites if i["room"] != msg["room"]][-4:] + [{
                 "room": int(msg["room"]), "game": str(msg.get("game", "dice")), "by": read_name(msg["by"]),
@@ -415,6 +423,7 @@ class Online:
         elif kind == "chat":
             line = read_name(msg["line"][0]), read_text(msg["line"][1], 200)
             self.chat.append(line)
+            self.emotes.append((*line, False))
             if line[0] != self.name:
                 self.heard.append(line)
                 self.unread += 1

@@ -488,6 +488,8 @@ class DominoTable(CardTable):
         x, y, w, h = self.plates()[p]
         return x + w / 2, y + h / 2
 
+    emote_at = seat
+
     # -- moves, by anyone --
     # Each does something in the game and then tells about it. Online the server does the
     # first and tells every device, which then only does the second.
@@ -927,7 +929,7 @@ class DominoTable(CardTable):
         keys = [("Rules", "scoring"), ("Menu", "menu")]
         if self.app.talks:
             keys.insert(1, (self.app.chat_label, "chat"))
-        wide = 288 / len(keys)
+        wide = (288 - self.app.emoji_room) / len(keys)
         for k, (name, what) in enumerate(keys):
             if ui.button((980 + wide * k, 742, wide - 6, 42), name, primary=what == "chat" and bool(self.app.line.news), size=16):
                 self.kick = None

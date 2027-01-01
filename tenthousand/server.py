@@ -35,6 +35,7 @@ from .domino_match import read_rules as read_domino
 from .holdem_match import HoldemMatch
 from .holdem_match import read_rules as read_holdem
 from .match import MOVES, Match
+from .emojis import Folder
 from .net import (BANNERS, IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, most_players, picture_for, read_banner, read_color, read_dice,
                   read_large, read_picture, read_rules, read_skin, show_time)
 from .purses import DAILY, Purses
@@ -815,9 +816,9 @@ ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom, DominoRoom)}
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None, wins=None, banners=None):
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None, wins=None, banners=None, emojis=None):
         self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
-        self.skins, self.banners = Skins(skins, wins), Banners(banners)
+        self.skins, self.banners, self.emojis = Skins(skins, wins), Banners(banners), Folder(emojis)
         self.purses = purses or Purses()
         self.conf, self.conf_seen = conf, None  # server.json, where the chips of a day can be changed
         self.day = self.purses.today()
@@ -899,6 +900,8 @@ class Server:
         elif kind == "banner":
             if msg.get("id") in list(self.banners.all):
                 person.send(t="banner", id=msg["id"], data=base64.b64encode(self.banners.all[msg["id"]][2]).decode())
+        elif kind == "emoji":
+            self.emojis.hand(person, msg)
         elif kind == "here":
             person.here = bool(msg.get("on"))
         elif kind == "signout":
@@ -1081,9 +1084,10 @@ class Server:
         person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back")), read_skin(msg.get("bone"))
         person.face = read_skin(msg.get("face"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners"], name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners", "emojis"], name=name, token=token)
         self.skins.tell(person)
         self.banners.tell(person)
+        self.emojis.tell(person)
         self.tell_purse(key)
         person.send(t="said", lines=list(self.chat))
         self.shown = None
@@ -1104,6 +1108,9 @@ class Server:
         if self.banners.look():
             for person in self.people:
                 self.banners.tell(person)
+        if self.emojis.look():
+            for person in self.people:
+                self.emojis.tell(person)
 
     def check_accounts(self):
         """Take in what "reset" and "remove" did to accounts.json."""
@@ -1253,7 +1260,7 @@ async def forever(port, listen, code, accounts):
     if purses.month_over:                       # it changed while the server was off
         purses.new_month()
     server = Server(code, accounts=accounts, skins=accounts.with_name("skins"), purses=purses, conf=conf, wins=wins,
-                    banners=accounts.with_name("banners"))
+                    banners=accounts.with_name("banners"), emojis=accounts.with_name("emojis"))
     server.check_conf()
     async with server.run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)

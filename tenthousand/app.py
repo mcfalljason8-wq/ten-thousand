@@ -5,6 +5,7 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from dataclasses import asdict, replace
 from datetime import date
@@ -14,7 +15,7 @@ import pygame
 
 from . import VERSION, ai, dice3d, net, update
 from .game import BUST, CHOOSE, OVER, Game, Player
-from .home import Home
+from .home import TRIAL, Home
 from .lobby import Lobby
 from .net import MAX_PLAYERS, read_color, read_rules
 from .records import KINDS, LEVELS as RANKS, PAGES, Records, beats, shown
@@ -24,6 +25,8 @@ from .holdem import CHIPS, RISES
 from .holdem_match import BUYS, STAKES
 from .colors import SWATCHES, Picker, contrast  # noqa: F401
 from .domino import KINDS as DOMINOES
+from .emojis import Emojis, Folder
+from .emotes import Emotes
 from .domino_table import CLASSIC, DominoSetup, DominoTable
 from .spades_table import SpadesSetup
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
@@ -1229,7 +1232,7 @@ class Table(Playing):
     def pad_buttons(self):
         ui = self.ui
         names = ["scoring", "chat", "menu"] if self.app.talks else ["scoring", "menu"]
-        w = (372 - 12 * len(names)) / len(names)
+        w = (372 - self.app.emoji_room - 12 * len(names)) / len(names)
         for k, name in enumerate(names):
             new = name == "chat" and self.app.line.news
             if ui.button((890 + (w + 12) * k, 718, w, 44), self.app.chat_label if name == "chat" else name.title(),
@@ -1585,6 +1588,9 @@ class App:
         self.ui = UI()
         self.settings = Settings()
         self.ui.skins = Skins(self.settings, settings_path().with_name("skins"), self.load_skin)
+        beside = Path(sys.executable) if getattr(sys, "frozen", False) else Path(__file__).parent
+        own = Folder(beside.with_name("Emojis")) if TRIAL else None     # a copy for trying things out also takes those beside it
+        self.ui.emotes = Emotes(self, Emojis(settings_path().with_name("emojis"), own))
         self.sounds = Sounds(self.settings)
         self.records = Records(settings_path().with_name("records.json"))
         self.updater = update.Updater()
@@ -1605,6 +1611,11 @@ class App:
             return pygame.image.load(str(path)).convert_alpha()
         except (OSError, pygame.error):
             return None
+
+    @property
+    def emoji_room(self):
+        """How much of the row of buttons at a table is for the one with the emojis."""
+        return 50 if self.ui.emotes else 0
 
     # -- changing screens ------------------------------------------------------------
     def go_home(self):
@@ -1960,6 +1971,10 @@ class App:
             ui.shade(70)
             self.draw_chat()
             return
+        if self.overlay == "emojis":
+            ui.shade(40)
+            ui.emotes.draw_picker()
+            return
         ui.shade(150)
         if self.overlay == "dice":
             self.scene.draw_picker(dt)
@@ -2076,7 +2091,10 @@ class App:
                 or ui.take(ENTER_KEYS) and scene.draft.strip()):
             line.talk(scene.draft, self.in_hall)
             scene.draft = ""
-        if ui.button((x + 20, bottom + 66, w - 40, 44), "Back to game", ink=True, size=17, key=(pygame.K_ESCAPE,)):
+        room = 54 if ui.emotes else 0
+        if room and ui.emotes.button((x + 20, bottom + 66, 46, 44), "hall" if self.in_hall else "room"):
+            return
+        if ui.button((x + 20 + room, bottom + 66, w - 40 - room, 44), "Back to game", ink=True, size=17, key=(pygame.K_ESCAPE,)):
             self.overlay = None
 
     def draw_players(self, top):
@@ -2243,6 +2261,9 @@ class App:
             self.draw_intro(dt)
             self.draw_notice(dt)
             return
+        emotes = ui.emotes              # None on a phone, as yet
+        if emotes is not None:
+            emotes.update(dt)
         result = isinstance(scene, Playing) and scene.mode in ("over", "sudden")
         saved = ui.mouse, ui.click, ui.keys
         before = self.overlay           # a click that opens one is not also a click in it
@@ -2259,6 +2280,8 @@ class App:
             result = result and scene.mode in ("over", "sudden")       # online the next round may just have begun
         if not (result and scene.podium):       # that fills the whole window
             scene.draw()
+            if emotes and isinstance(scene, Playing) and not result:
+                emotes.button(scene.EMOJI, "table")
         if result:
             if not self.overlay:
                 ui.mouse, ui.click, ui.keys = saved
@@ -2275,6 +2298,8 @@ class App:
             self.overlay = "update"
         self.offer_prize()
         self.offer_invite()
+        if emotes:
+            emotes.draw_large()
         self.draw_notice(dt)
 
     def run(self):

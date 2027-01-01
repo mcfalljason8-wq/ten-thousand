@@ -441,6 +441,9 @@ class HoldemTable(CardTable):
         others = self.view
         return self.ME_AT if p == self.near else self.SEATS[len(others)][others.index(p)]
 
+    def emote_at(self, p):
+        return self.seat(p)[0]
+
     def cards_of(self, p):
         """[(x, y, width)] of the two cards of a player."""
         if p == self.near:
@@ -1002,7 +1005,7 @@ class HoldemTable(CardTable):
             keys.insert(1, (self.app.chat_label, "chat"))
         if self.pro and self.ME >= 0:
             keys.append(("Sure?" if self.leaving else "Leave", "leave"))
-        wide = 288 / len(keys)
+        wide = (288 - self.app.emoji_room) / len(keys)
         for k, (label, what) in enumerate(keys):
             if ui.button((980 + wide * k, 742, wide - 6, 42), label, primary=what == "chat" and bool(self.app.line.news) or label == "Sure?",
                          size=16 if len(keys) < 4 else 14):

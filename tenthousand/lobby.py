@@ -470,7 +470,10 @@ class Lobby(RummyOptions):
         else:
             ui.text(empty, 680, top + 22, "ui", 18, PALE)
         self.draft = ui.typing(self.draft, 200)
-        ui.field((680, 610, 400, 48), self.draft, True, "Say something")
+        room = 54 if ui.emotes else 0
+        ui.field((680, 610, 400 - room, 48), self.draft, True, "Say something")
+        if room and ui.emotes.button((1034, 611, 48, 46), "room" if wire.room is not None else "hall"):
+            return
         if (ui.button((1090, 611, 90, 46), "Send", bool(self.draft.strip()) and wire.on, True, 17)
                 or ui.take(ENTER) and self.draft.strip() and wire.on):
             self.send()

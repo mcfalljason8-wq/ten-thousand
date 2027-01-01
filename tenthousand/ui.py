@@ -33,6 +33,12 @@ class Playing:
     kick = None                         # player the room's owner is about to remove
     podium = None                       # the show at the end of the game
 
+    EMOJI = (1220, 742, 42, 42)         # where its button is
+
+    def emote_at(self, p):
+        """The place of a player, where their emojis are shown."""
+        return 492, 300
+
     def notify(self, text, brief=False):
         """Show a line over the table."""
         raise NotImplementedError
@@ -151,6 +157,8 @@ class UI:
                 img = self._boxes[key] = pygame.transform.smoothscale(art.convert_alpha(), (side, side))
         self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
 
+    emotes = None                       # emotes.py
+
     def chat(self, lines, x, bottom, width, height, size, color, faded, looks=None):
         """The newest lines of a chat, as many as fit, ending at bottom. looks: name -> look, for face()."""
         pitch, y, x0 = size * (1.35 if looks is None else 1.45), bottom - size * .7, x
@@ -159,6 +167,15 @@ class UI:
             room = size * 2.3 if looks is not None else 0
             x = x0 + room
             lead = self.width(f"{name}:  ", "bold", size)
+            tall = 0
+            if self.emotes and y - size * 2.9 >= bottom - height:           # an emoji instead of words
+                tall = self.emotes.line(name, text, x + lead, y + size * .7, size * 3.6)
+            if tall:
+                if look:
+                    self.face(x0 + size, y, size * 1.7, look)
+                self.text(f"{name}:", x, y, "bold", size, faded)
+                y -= tall + size * .5
+                continue
             rows = self.wrap(text, "ui", size, width - room, width - room - lead)
             y -= pitch * (len(rows) - 1)
             if y < bottom - height + size * .7:
