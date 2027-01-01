@@ -705,8 +705,9 @@ def main():
     shot("rewards")
     tap("Take off")
     wait(lambda seen: "Use all" in seen and place.server.find("zoe").look[2] == "", "it to be taken off")
-    place.loop.call_soon_threadsafe(lambda: place.server.win(place.server.find("zoe"), "domino", "easy"))
     tap("Back")
+    wait(lambda seen: "Pick a game" in seen, "the first screen")        # before it is won: the show comes up wherever we are
+    place.loop.call_soon_threadsafe(lambda: place.server.win(place.server.find("zoe"), "domino", "easy"))
     wait(lambda seen: "You won a new set!" in seen and "Put them on" in seen, "the set for Dominoes")
     drawn("^M\t.*\tdomino-easy-bone", "the back of a domino in the show")
     shot("won-dominoes")
