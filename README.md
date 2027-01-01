@@ -122,6 +122,9 @@ A folder `emojis` beside the server holds animated emojis for the chat and the t
 that folder is the name of the emoji. In it are a sheet with all of its pictures as squares, from left to right and top to bottom (PNG or
 WebP, 3 MB at most), its sound if it has one (OGG or WAV, 1 MB at most), and a text file that may say `Frame size: 256 x 256`, `Frames: 12`
 and `Frame duration: 200 ms`. Without that it takes squares of 256, all of them, and 100 ms. It may last 10 seconds.
+With a line like `Limited edition unlock: January 1, 2027` in that text file, or with a first and a last day, only those who are signed in
+on such a day, by the clock of the server, get the emoji. It is theirs for good, they are shown a little show about it, and everyone sees it
+when they use it. Who got one is in `gifts.json` beside the server, under the name of the folder, so that name has to stay.
 
 Saving `skins.json`, `avatars.json` or `rewards.json` is enough for the server to read them again. Players choose a picture where they choose
 the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an

@@ -155,7 +155,7 @@ class Emotes:
     # -- choosing one --
     def button(self, r, to):
         """Opens the picker."""
-        keys = [key for key in self.emojis.all if self.load(key)]
+        keys = [key for key in self.emojis.mine if self.load(key)]
         if not keys:
             return False
         if self.ui.button(r, "", size=16):
@@ -169,7 +169,7 @@ class Emotes:
 
     def draw_picker(self):
         ui, all_ = self.ui, self.emojis.all
-        keys = [key for key in all_ if self.load(key)]
+        keys = [key for key in self.emojis.mine if self.load(key)]
         x, y, w, h = 950, 250, 312, 484
         ui.box((x, y, w, h), PAPER, 12)
         ui.text("Emojis", x + 22, y + 34, "handb", 25, INK)

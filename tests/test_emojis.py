@@ -1,8 +1,10 @@
 """Animated emojis: the folders they come from, on their way to a device, in the chat and over the table."""
 import io
+import json
 import random
 import wave
 from collections import deque
+from datetime import date
 
 import pygame
 import pytest
@@ -13,6 +15,8 @@ from tests.test_server import CODE, Clock, Guest
 from tenthousand import emojis as E
 from tenthousand import app as A
 from tenthousand import server as S
+from tenthousand.gifts import Gifts
+from tenthousand.purses import Purses
 
 
 def make(folder, name="Happy Ace", size=32, across=4, down=3, notes="Frames: 11\nFrame size: 32 x 32. Frame duration: 100 ms", noise=False, sound=True):
@@ -44,9 +48,7 @@ def still():
 
 
 def able(server, name, *can):
-    guest = Guest(server, name)
-    guest.person.can = {"hall", *can}
-    return guest
+    return Guest(server, name, ["hall", *can])
 
 
 def test_a_folder(tmp_path):
@@ -79,7 +81,7 @@ def test_the_server_hands_them_out(still, tmp_path):
     still.emojis = E.Folder(make(tmp_path))
     ann, old = able(still, "Ann", "emojis"), able(still, "Old")
     for guest in (ann, old):
-        still.emojis.tell(guest.person)
+        still.emojis.tell(guest.person, still.gifts)
     assert list(ann.last("emojis")["all"]) == ["happy-ace"] and not any(m["t"] == "emojis" for m in old.got)
     for wrong in ({"id": "x"}, {"id": ["happy-ace"]}, {"kind": "name"}, {"at": -1}, {"at": "0"}, {"at": 10 ** 9}):
         ann.say(t="emoji", **{"id": "happy-ace", "kind": "sheet", "at": 0, **wrong})
@@ -114,6 +116,7 @@ def test_from_the_server_to_the_chat(world, place, tmp_path):  # noqa: F811
 def test_damaged_on_the_way(tmp_path):
     class Line:
         emojis, can = {"x": E.About("X", "0" * 16, 32, 1, 100, 4, 0)}, ["emojis"]
+        gifts = None
 
         def __init__(self):
             self.parts, self.said = deque(), []
@@ -197,3 +200,141 @@ def test_the_phone_shows_the_name(place, tmp_path):  # noqa: F811
     phone.line.talk(":Happy Ace:", True)
     until(lambda: phone.line.hall_chat, phone)
     assert phone.line.hall_chat[-1][1] == ":Happy Ace:"
+
+
+# ---- those that are only given out on some days ---------------------------------------------
+NOTES = "Limited edition unlock: January 1, 2027.\nFrames: 11\nFrame size: 32 x 32. Frame duration: 100 ms"
+DAY = date(2027, 1, 1)
+
+
+def limited(tmp_path, notes=NOTES, name="Queen - 2027"):
+    make(tmp_path, notes=notes, name=name)
+    return E.Folder(make(tmp_path))
+
+
+def given(server, tmp_path, today=DAY):
+    server.emojis, server.gifts = limited(tmp_path / "em"), Gifts(tmp_path / "gifts.json", lambda: today)
+
+
+@pytest.mark.parametrize("line,days", (("Limited edition unlock: January 1, 2027.", (DAY, DAY)), ("limited: 2027-01-01", (DAY, DAY)),
+                                       ("Frames: 11\nLimited: December 24, 2026 to January 1, 2027", (date(2026, 12, 24), DAY)),
+                                       ("This is not limited in any way", None), ("", None)))
+def test_the_days_are_in_its_notes(tmp_path, line, days):
+    f = limited(tmp_path, line + "\nFrame size: 32 x 32")
+    assert f.limited == ({"queen-2027": days} if days else {}) and len(f.all) == 2
+
+
+@pytest.mark.parametrize("line", ("Limited: soon", "Limited: Jan 1, 2027", "Limited: January 32, 2027", "Limited: 2027-01-02 to 2027-01-01"))
+def test_a_wrong_day_does_not_make_it_free_for_all(tmp_path, line):
+    assert list(limited(tmp_path, line + "\nFrame size: 32 x 32").all) == ["happy-ace"]
+
+
+def test_only_on_that_day_and_for_good(still, tmp_path):
+    given(still, tmp_path)
+    ann = able(still, "Ann", "emojis", "gifts")
+    still.give_today()
+    still.give_today()
+    assert ann.last("gifts") == {"t": "gifts", "locked": [], "news": [["queen-2027", "January 1, 2027"]]}
+    assert sum(m["t"] == "gifts" for m in ann.got) == 1
+    still.gifts.today = lambda: date(2027, 1, 2)
+    bo = able(still, "Bo", "emojis", "gifts")
+    still.give_today()
+    still.emojis.tell(bo.person, still.gifts)
+    assert bo.last("gifts")["locked"] == ["queen-2027"] and not bo.last("gifts")["news"] and "queen-2027" in bo.last("emojis")["all"]
+    # Only Ann can send it
+    for kind in ("hall", "chat"):
+        bo.say(t=kind, text=" :Queen - 2027: ")
+        assert "short time" in bo.last("note")["why"] and not any(m["t"] == "says" for m in ann.got)
+    ann.say(t="hall", text=":Queen - 2027:")
+    assert bo.last("says")["line"] == ["Ann", ":Queen - 2027:"]
+    bo.say(t="hall", text=":Happy Ace:")
+    assert ann.last("says")["line"][0] == "Bo"
+    # It is kept, and shown once
+    for wrong in (["queen-2027"], "x", None):
+        ann.say(t="shown", emoji=wrong)
+    assert Gifts(tmp_path / "gifts.json").news("ann", still.emojis.limited) == ["queen-2027"]
+    bo.say(t="shown", emoji="queen-2027")
+    ann.say(t="shown", emoji="queen-2027")
+    again = Gifts(tmp_path / "gifts.json")
+    assert again.got == {"queen-2027": {"ann": "2027-01-01"}} and again.told == {"ann": ["queen-2027"]} and not again.news("ann", still.emojis.limited)
+
+
+def test_older_versions_get_it_as_well(still, tmp_path):
+    given(still, tmp_path)
+    released, test_copy = able(still, "Ann"), able(still, "Bo", "emojis")
+    still.give_today()
+    assert "Queen - 2027" in released.last("note")["why"] and not any(m["t"] == "gifts" for m in released.got + test_copy.got)
+    assert "queen-2027" in test_copy.last("emojis")["all"]
+    still.gifts.today = lambda: date(2027, 1, 2)
+    late = able(still, "Cy", "emojis")
+    still.emojis.tell(late.person, still.gifts)
+    assert list(late.last("emojis")["all"]) == ["happy-ace"], "these would offer whatever they know"
+
+
+def test_who_was_here_before_the_server_knew(tmp_path):
+    """The purses know who was here last on which day."""
+    purses = Purses(today=lambda: DAY)
+    purses.come("ann", "Ann")
+    purses.today = lambda: date(2027, 1, 2)
+    purses.come("bo", "Bo")
+    limited(tmp_path / "em")
+    server = S.Server(CODE, purses=purses, emojis=tmp_path / "em", gifts=Gifts(tmp_path / "gifts.json", purses.today))
+    assert server.gifts.got == {"queen-2027": {"ann": "2027-01-01"}}
+
+
+@pytest.mark.parametrize("phone", (False, True))
+def test_the_show_about_it(world, place, tmp_path, phone):  # noqa: F811
+    given(place.server, tmp_path)
+    touch = Touch() if phone else None
+    a, b = touch.phone if phone else world(), world()
+    enter(a, place, "Ann")
+    until(lambda: a.overlay == "gift", a)
+    assert a.gift.when == "January 1, 2027"
+    place.server.gifts.today = lambda: date(2027, 1, 2)
+    enter(b, place, "Bo")
+    until(lambda: len(b.ui.emotes.emojis.all) == 2, a, b)
+    for _ in range(40):
+        tick(a, dt=.05)
+    w, h, wide = a.gift.page
+    tick(a, click=(w / 2, h / 2))                           # enough of it
+    assert a.overlay == "gift" and a.gift.t >= a.gift.end
+    tick(a, click=(790, 740) if wide else (560, h - 80))    # but once more
+    assert a.gift.t < a.gift.end
+    tick(a, click=(w / 2, h / 2))
+    tick(a, click=(500, 740) if wide else (200, h - 80))
+    assert a.overlay is None and a.gift is None
+    until(lambda: place.server.gifts.told == {"ann": ["queen-2027"]}, a, b)
+    for _ in range(5):
+        tick(a)
+        tick(b)
+    assert a.overlay is None and b.overlay is None and not b.ui.emotes.emojis.news
+    assert a.ui.emotes.emojis.mine == ["happy-ace", "queen-2027"] and b.ui.emotes.emojis.mine == ["happy-ace"]
+    assert E.Emojis(b.ui.emotes.emojis.kept).mine == ["happy-ace"], "also without a connection"
+    a.ui.emotes.to = "hall"
+    a.ui.emotes.send("queen-2027")
+    until(lambda: "Ann" in b.ui.emotes.now, a, b)
+    # Another sign-in does not bring it again
+    a.hang_up()
+    a.go_home()
+    a.go_online()
+    until(lambda: a.line and a.line.on and a.line.emojis is None and a.ui.emotes, a, b)
+    for _ in range(20):
+        tick(a)
+    assert a.overlay is None
+
+
+def test_it_goes_away_during_the_show(world, place, tmp_path):  # noqa: F811
+    given(place.server, tmp_path)
+    a = world()
+    enter(a, place, "Ann")
+    until(lambda: a.overlay == "gift", a)
+    a.ui.emotes.emojis.sent.pop("queen-2027")
+    a.ui.emotes.emojis.ready = None
+    tick(a)
+    assert a.overlay is None
+
+
+def test_a_damaged_list(tmp_path):
+    (tmp_path / "gifts.json").write_text(json.dumps({"got": []}))
+    with pytest.raises((KeyError, AttributeError)):
+        Gifts(tmp_path / "gifts.json")

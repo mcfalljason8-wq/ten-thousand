@@ -2,6 +2,8 @@
     King of Spades - Laughing/king_laugh_sheet.png      all of its pictures in one, from left to right and top to bottom
                               king_laugh.ogg            its sound, if it has one
                               README.txt                may say "Frame size: 256 x 256", "Frames: 12" and "Frame duration: 200 ms"
+One that is only given out on certain days has a line there like "Limited edition unlock: January 1, 2027", or with two days, the
+first and the last. Whoever is signed in then may use it from then on (gifts.py), and everyone else sees it when they do.
 In the chat an emoji is a line with nothing but :its name:, and that is what older versions show.
 The server hands them out in parts; a device keeps them. No drawing in here."""
 import base64
@@ -12,7 +14,9 @@ import logging
 import re
 import time
 from collections import namedtuple
+from datetime import date
 
+from .gifts import in_words
 from .net import read_text, size_of
 
 log = logging.getLogger("tenthousand")
@@ -21,6 +25,7 @@ SHEET, SOUND = 3_000_000, 1_000_000     # at most
 LONGEST = 10_000                # ms
 MOST = 200                      # emojis
 KINDS = "sheet", "sound"
+MONTHS = "january february march april may june july august september october november december".split()
 
 # size: of one picture, wide and high; ms: how long each is seen; sheet, sound: how many bytes those have
 About = namedtuple("About", "name digest size frames ms sheet sound")
@@ -54,6 +59,22 @@ def read_all(data):
             if re.fullmatch("[a-z0-9-]{1,40}", key):
                 found[key] = read_about(about)
     return found
+
+
+def read_days(folder):
+    """(first, last) day on which the emoji in this folder is given out, None if it is for everyone, or a ValueError."""
+    for path in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".txt"):
+        line = re.search(r"^.*\blimited\b[^:\n]*:(.*)$", path.read_text("utf-8-sig", "replace"), re.IGNORECASE | re.MULTILINE)
+        if line:
+            days = []
+            for month, day, year, *other in re.findall(r"([a-z]+) (\d{1,2}),? (\d{4})|(\d{4})-(\d\d)-(\d\d)", line[1], re.IGNORECASE):
+                if month and month.lower() not in MONTHS:
+                    raise ValueError(f"there is no month called {month}")
+                days.append(date(int(year), MONTHS.index(month.lower()) + 1, int(day)) if month else date(*map(int, other)))
+            if not 1 <= len(days) <= 2 or days[0] > days[-1]:
+                raise ValueError("it is limited, but not to a day like January 1, 2027")
+            return days[0], days[-1]
+    return None
 
 
 def read_folder(folder):
@@ -90,6 +111,7 @@ class Folder:
     """All emojis in a folder, looked at again when something changes."""
     def __init__(self, folder=None):
         self.folder, self.seen, self.all, self.data = folder, None, {}, {}      # data: key -> {"sheet": bytes, "sound": bytes}
+        self.limited = {}                       # key -> the first and the last day it is given out
         self.look()
 
     def look(self):
@@ -101,25 +123,37 @@ class Folder:
             folders, stamp = [], []
         if stamp == self.seen:
             return False
-        self.seen, found, data = stamp, {}, {}
+        self.seen, found, data, limited = stamp, {}, {}, {}
         for folder in folders[:MOST]:
             try:
-                key, about, sheet, sound = read_folder(folder)
+                days, (key, about, sheet, sound) = read_days(folder), read_folder(folder)
             except (OSError, ValueError) as e:
                 log.error("the emoji %s is not usable: %s", folder.name, e)
                 if isinstance(e, OSError):      # still being copied
                     self.seen = None
                 continue
             found[key], data[key] = about, {"sheet": sheet, "sound": sound}
-        if found == self.all:
+            if days:
+                limited[key] = days
+        if (found, limited) == (self.all, self.limited):
             return False
-        self.all, self.data = found, data
+        self.all, self.data, self.limited = found, data, limited
         log.info("emojis: %s", ", ".join(about.name for about in found.values()) or "none")
         return True
 
-    def tell(self, person):
-        if "emojis" in person.can:
+    def tell(self, person, gifts):
+        if "emojis" not in person.can:
+            return
+        locked = [key for key in self.limited if not gifts.has(person.key, key)]
+        if "gifts" in person.can:
+            person.send(t="gifts", locked=locked, news=[[key, in_words(self.limited[key])] for key in gifts.news(person.key, self.limited)])
             person.send(t="emojis", all=self.all)
+        else:                                   # it would offer them all
+            person.send(t="emojis", all={key: about for key, about in self.all.items() if key not in locked})
+
+    def locked(self, text, key, gifts):
+        """Whether this line of the chat is an emoji that they do not have."""
+        return any(text == code(self.all[emoji].name) and not gifts.has(key, emoji) for emoji in self.limited)
 
     def hand(self, person, msg):
         """A part of one that somebody asked for."""
@@ -138,8 +172,11 @@ class Emojis:
         self.sent, self.coming = {}, None       # from the server; and [line, key, kind, bytes so far, when we asked]
         self.ready = None                       # what "all" found, until something changes
         self.failed = set()                     # digests that did not arrive as they should
+        self.locked = set()                     # those we can see, but not use
+        self.news = []                          # [(key, when it was given out)] of those we got and were not shown yet
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
             self.sent = read_all(json.loads((kept / "emojis.json").read_text("utf-8")))
+            self.locked = set(json.loads((kept / "locked.json").read_text("utf-8")))
 
     def path(self, key, kind):
         return self.kept / f"{key}-{self.sent[key].digest}.{kind}"
@@ -153,6 +190,11 @@ class Emojis:
         if self.ready is None:
             self.ready = {**self.own.all, **{key: about for key, about in self.sent.items() if self.here(key)}}
         return self.ready
+
+    @property
+    def mine(self):
+        """The keys of those we may use."""
+        return [key for key in self.all if key not in self.locked]
 
     def find(self, text):
         """The key of the emoji a line in the chat stands for, or None."""
@@ -168,6 +210,9 @@ class Emojis:
 
     def keep_up(self, line):
         """Every frame while signed in: ask for what we do not have yet, one part after the other."""
+        if line.gifts is not None:
+            (self.locked, self.news), line.gifts = line.gifts, None
+            self.keep("locked.json", json.dumps(sorted(self.locked)).encode())
         if line.emojis is not None:
             self.sent, line.emojis, self.ready = line.emojis, None, None
             self.keep("emojis.json", json.dumps(self.sent).encode())
@@ -176,7 +221,8 @@ class Emojis:
         if self.coming and (self.coming[0] is not line or time.monotonic() - self.coming[4] > self.WAIT):
             self.coming = None
         if not self.coming and "emojis" in line.can:
-            key = next((key for key, about in self.sent.items() if about.digest not in self.failed and not self.here(key)), None)
+            first = [key for key, _ in self.news if key in self.sent]       # we are about to be shown those
+            key = next((key for key, about in [*((key, self.sent[key]) for key in first), *self.sent.items()] if about.digest not in self.failed and not self.here(key)), None)
             if key:
                 self.coming = [line, key, "sheet", {"sheet": b"", "sound": b""}, 0]
                 self.ask()

@@ -37,6 +37,7 @@ from .holdem_match import HoldemMatch
 from .holdem_match import read_rules as read_holdem
 from .match import MOVES, Match
 from .emojis import Folder
+from .gifts import Gifts
 from .net import (BANNERS, IVORY, MAX_PLAYERS, PARTS, PIP, PROTOCOL, SETS, most_players, picture_for, read_banner, read_color, read_dice,
                   read_large, read_picture, read_rules, read_skin, show_time)
 from .purses import DAILY, Purses
@@ -853,10 +854,11 @@ ROOMS = {room.game: room for room in (Room, RummyRoom, HoldemRoom, DominoRoom, S
 
 # ---- the whole place -------------------------------------------------------------------------
 class Server:
-    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None, wins=None, banners=None, emojis=None):
+    def __init__(self, code, clock=time.monotonic, rng=None, accounts=None, skins=None, purses=None, conf=None, wins=None, banners=None, emojis=None, gifts=None):
         self.accounts, self.clock, self.rng = Accounts(code, accounts, clock), clock, rng
         self.skins, self.banners, self.emojis = Skins(skins, wins), Banners(banners), Folder(emojis)
         self.purses = purses or Purses()
+        self.gifts = gifts or Gifts()
         self.conf, self.conf_seen = conf, None  # server.json, where the chips of a day can be changed
         self.day = self.purses.today()
         self.looks = {}                         # name -> what stands next to it, also for those who left
@@ -864,6 +866,7 @@ class Server:
         self.chat = deque(maxlen=CHAT)          # the lobby's own
         self.next_room = 1
         self.shown = None
+        self.give({key: who["day"] for key, who in self.purses.people.items()})
 
     # -- the lobby: always open, and everyone signed in sees who is there and what is on --
     def refresh(self):
@@ -895,7 +898,9 @@ class Server:
 
     def hear(self, person, msg):
         kind, room = msg.get("t"), person.room
-        if kind == "leave":
+        if kind in ("chat", "hall") and self.emojis.locked(clean(msg.get("text", ""), 200), person.key, self.gifts):
+            person.send(t="note", why="That emoji was only given out for a short time, and you do not have it.")
+        elif kind == "leave":
             if room:
                 room.leave(person)
             person.send(t="left")
@@ -916,6 +921,8 @@ class Server:
         elif kind == "beat":                    # the same for the sets, in any game; said again until we know it
             if not self.win(person, str(msg.get("game")), str(msg.get("level"))):
                 self.skins.tell(person)
+        elif kind == "shown" and "emoji" in msg:
+            self.gifts.tell(person.key, str(msg["emoji"]))
         elif kind == "shown":
             self.skins.wins.tell(person.key, str(msg.get("set")))
         elif kind == "invite":
@@ -957,6 +964,24 @@ class Server:
             self.chat.append([person.name, text])
             for p in self.people:
                 p.send(t="says", line=[person.name, text])
+
+    # -- emojis that are only given out on some days --
+    def give(self, here):
+        """here: {key: a day on which they were signed in}. Returns those who were told that they got something."""
+        new = self.gifts.give(self.emojis.limited, here)
+        for key, emoji in new:
+            name, person = self.emojis.all[emoji].name, self.find(key)
+            log.info("%s got the emoji %s", key, name)
+            if person and "gifts" not in person.can:
+                person.send(t="note", why=f"You got an emoji that is only given out now: {name}! It is yours once you have the next version.")
+        told = {self.find(key) for key, _ in new} - {None}
+        for person in told:
+            self.emojis.tell(person, self.gifts)
+        return told
+
+    def give_today(self):
+        today = self.gifts.today().isoformat()
+        return self.give({person.key: today for person in self.people}) if self.emojis.limited else set()
 
     # -- chips for the pro tables --
     def tell_purse(self, key):
@@ -1121,10 +1146,11 @@ class Server:
         person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back")), read_skin(msg.get("bone"))
         person.face = read_skin(msg.get("face"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners", "emojis"], name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners", "emojis", "gifts"], name=name, token=token)
         self.skins.tell(person)
         self.banners.tell(person)
-        self.emojis.tell(person)
+        if person not in self.give_today():
+            self.emojis.tell(person, self.gifts)
         self.tell_purse(key)
         person.send(t="said", lines=list(self.chat))
         self.shown = None
@@ -1146,8 +1172,10 @@ class Server:
             for person in self.people:
                 self.banners.tell(person)
         if self.emojis.look():
+            self.give({key: who["day"] for key, who in self.purses.people.items()})
             for person in self.people:
-                self.emojis.tell(person)
+                self.emojis.tell(person, self.gifts)
+        self.give_today()
 
     def check_accounts(self):
         """Take in what "reset" and "remove" did to accounts.json."""
@@ -1294,10 +1322,15 @@ async def forever(port, listen, code, accounts):
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         log.error("wins.json is not usable: %s", e)
         sys.exit(1)
+    try:
+        gifts = Gifts(accounts.with_name("gifts.json"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        log.error("gifts.json is not usable: %s", e)
+        sys.exit(1)
     if purses.month_over:                       # it changed while the server was off
         purses.new_month()
     server = Server(code, accounts=accounts, skins=accounts.with_name("skins"), purses=purses, conf=conf, wins=wins,
-                    banners=accounts.with_name("banners"), emojis=accounts.with_name("emojis"))
+                    banners=accounts.with_name("banners"), emojis=accounts.with_name("emojis"), gifts=gifts)
     server.check_conf()
     async with server.run(listen, port):
         log.info("10,000 server %s is listening on %s port %s", VERSION, listen, port)

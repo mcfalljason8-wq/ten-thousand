@@ -249,7 +249,7 @@ class Emotes(emotes.Emotes):
 
     def draw_picker(self):
         ui, all_ = self.ui, self.emojis.all
-        keys, most = [key for key in all_ if self.load(key)], self.ACROSS * self.ROWS
+        keys, most = [key for key in self.emojis.mine if self.load(key)], self.ACROSS * self.ROWS
         pages = max(1, -(-len(keys) // most))
         self.page %= pages
         h = 260 + 160 * max(2, min(self.ROWS, -(-len(keys) // self.ACROSS)))
@@ -2638,8 +2638,8 @@ class Phone(A.App):
 
     def draw_overlay(self, dt):
         ui = self.ui
-        if self.overlay == "prize":
-            self.draw_prize(dt)
+        if self.overlay in ("prize", "gift"):
+            (self.draw_prize if self.overlay == "prize" else self.draw_gift)(dt)
             return
         ui.shade(150)
         if self.overlay == "emojis":

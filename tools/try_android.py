@@ -5,10 +5,12 @@ import random
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -347,7 +349,16 @@ def emoji_for(place):
         out.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i / 8))) for i in range(22050)))
     (folder / "README.txt").write_text("Frame size: 256 x 256\nFrames: 4\nFrame duration: 1000 ms")
     place.loop.call_soon_threadsafe(lambda: (setattr(place.server, "emojis", Folder(folder.parent)),
-                                             place.server.emojis.tell(place.server.find("zoe"))))
+                                             place.server.emojis.tell(place.server.find("zoe"), place.server.gifts)))
+
+
+def emoji_of_today(place):
+    """One that only those get who are here today."""
+    folder = Path("pc-data/emojis")
+    shutil.copytree(folder / "Four Colors", folder / "Three Colors")
+    (folder / "Three Colors" / "README.txt").write_text(
+        f"Limited edition unlock: {date.today().isoformat()}\nFrame size: 256 x 256\nFrames: 3\nFrame duration: 1000 ms")
+    place.loop.call_soon_threadsafe(place.server.check_skins)
 
 
 def tap_emoji(least, name):
@@ -840,6 +851,12 @@ def main():
     wait(lambda seen: "Use all" in seen and place.server.find("zoe").look[2] == "", "it to be taken off")
     tap("Back")
     wait(lambda seen: "Pick a game" in seen, "the first screen")        # before it is won: the show comes up wherever we are
+    emoji_of_today(place)
+    wait(lambda seen: "One time only!" in seen and "Once more" in seen, "the emoji of today")
+    drawn("^E\t", "it in the show")
+    shot("one-time-only")
+    tap("It's mine!")
+    wait(lambda seen: place.server.gifts.told == {"zoe": ["three-colors"]}, "it to be known as shown")
     place.loop.call_soon_threadsafe(lambda: place.server.win(place.server.find("zoe"), "domino", "easy"))
     wait(lambda seen: "You won a new set!" in seen and "Put them on" in seen, "the set for Dominoes")
     drawn("^M\t.*\tdomino-easy-bone", "the back of a domino in the show")

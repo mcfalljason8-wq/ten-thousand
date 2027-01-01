@@ -32,7 +32,7 @@ from .spades_table import SpadesSetup, SpadesTable
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .rewards import Rewards
-from .show import Entry, Podium, Prize, Versus, ranked
+from .show import Entry, Gift, Podium, Prize, Versus, ranked
 from .skins import Skins
 from .ui import (ASSETS, BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT,
                  SOFT, UI, H, Playing, W)
@@ -1685,11 +1685,19 @@ class App:
 
     prize = None                        # the show about a set we have won
 
+    gift = None                         # the show about an emoji we got
+
     def offer_prize(self):
-        """Show a set that was won, once its pictures are here and no game is going on."""
-        news, scene = self.ui.skins.news, self.scene
-        if (not news or self.overlay or self.intro or isinstance(scene, Playing) and scene.mode != "over"
+        """Show an emoji we got or a set that was won, once its pictures are here and no game is going on."""
+        news, scene, emojis = self.ui.skins.news, self.scene, self.ui.emotes.emojis
+        if (not (news or emojis.news) or self.overlay or self.intro or isinstance(scene, Playing) and scene.mode != "over"
                 or getattr(scene, "podium", None) and not scene.podium.done or getattr(scene, "stage", None)):
+            return
+        for key, when in emojis.news:
+            if key in emojis.all and self.ui.emotes.load(key):
+                self.gift, self.overlay = Gift(self, key, when), "gift"
+                return
+        if not news:
             return
         pieces = self.settings.pieces(news[0])
         if pieces and all(self.ui.skins.get(skin) for _, skin in pieces):
@@ -1709,6 +1717,16 @@ class App:
             self.line.look(*cfg.look)
             self.line.say(t="shown", set=s)
         self.prize = self.overlay = None
+
+    def draw_gift(self, dt):
+        emojis = self.ui.emotes.emojis
+        if self.gift.key not in emojis.all:     # the server has just changed it
+            self.gift = self.overlay = None
+        elif self.gift.draw(dt):
+            emojis.news = [n for n in emojis.news if n[0] != self.gift.key]
+            if self.line:
+                self.line.say(t="shown", emoji=self.gift.key)
+            self.gift = self.overlay = None
 
     def go_rummy(self):
         self.overlay, self.scene = None, RummySetup(self)
@@ -1783,6 +1801,7 @@ class App:
         self.line.say(t="signout")
         self.line.signed_out = True
         self.ui.skins.forget()
+        self.ui.emotes.emojis.news = []
         self.hang_up()
 
     def keep_in_touch(self):
@@ -1964,8 +1983,8 @@ class App:
     # -- overlays --------------------------------------------------------------------
     def draw_overlay(self, dt):
         ui = self.ui
-        if self.overlay == "prize":
-            self.draw_prize(dt)
+        if self.overlay in ("prize", "gift"):
+            (self.draw_prize if self.overlay == "prize" else self.draw_gift)(dt)
             return
         if self.overlay == "chat":
             ui.shade(70)

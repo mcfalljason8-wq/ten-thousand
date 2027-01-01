@@ -28,11 +28,11 @@ class Clock:
 
 class Guest:
     """A device that follows the game by itself, as the app does, from what it is sent."""
-    def __init__(self, server, name):
+    def __init__(self, server, name, can=()):
         self.server, self.name = server, name
         new = {} if name.casefold() in server.accounts.people else {"code": CODE}
         self.person = asyncio.run(server.welcome(
-            {"t": "hello", "p": S.PROTOCOL, "user": name, "password": "pass of " + name, **new}, "ip"))
+            {"t": "hello", "p": S.PROTOCOL, "user": name, "password": "pass of " + name, "can": list(can), **new}, "ip"))
         self.game, self.got, self.table = None, [], None
 
     def say(self, **msg):

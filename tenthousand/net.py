@@ -32,7 +32,7 @@ PARTS = "cards", "dice", "face", "bone" # of a set: "holdem-easy-cards" is a pic
 # The pictures of the games on the first screen that a server may have instead of ours: how the names of their files start
 BANNERS = {"dice": ("10000", "dice"), "rummy": ("rummy",), "holdem": ("texasholdem", "holdem"), "domino": ("domino",),
            "spades": ("spades",), "war": ("war",)}
-CAN = ["throw", "show", "sets", "banners", "emojis"]     # what this version does beyond that: everyone throws their own die in the roll-off,
+CAN = ["throw", "show", "sets", "banners", "emojis", "gifts"]     # what this version does beyond that: everyone throws their own die in the roll-off,
                             # the players are introduced before a game, and it knows about sets and banners
 AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
@@ -218,6 +218,7 @@ class Online:
         self.arrived = deque(maxlen=5)          # who has just come online
         self.met = None                         # name -> when they were last seen online; None before we know anyone
         self.emojis, self.parts = None, deque()         # news about the emojis there are, and parts of them (emojis.py)
+        self.gifts = None                               # (emojis that are not for us, [(one that we got, when that was)])
         self.emotes = deque(maxlen=8)                   # said just now, and perhaps an emoji: (name, text, whether in the lobby)
         self.hall_unread, self.hall_heard = 0, deque(maxlen=5)
         self.watching = False                   # we only look on in this room
@@ -406,6 +407,8 @@ class Online:
         elif kind == "emojis":
             from .emojis import read_all
             self.emojis = read_all(msg["all"])
+        elif kind == "gifts":
+            self.gifts = {str(key) for key in msg["locked"]}, [(str(key), read_text(when, 60)) for key, when in msg["news"]]
         elif kind == "emoji":
             self.parts.append(msg)
         elif kind == "invite":

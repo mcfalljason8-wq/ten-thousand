@@ -75,6 +75,9 @@ class Stage:
         """Something heavy lands."""
         self.sounds.play("slam", force)
         self.jolt, self.flash = 16 * force, .55 * force
+        self.burst(x, y, color, force)
+
+    def burst(self, x, y, color, force=1.0):
         for _ in range(int(34 * force)):
             way, speed = random.uniform(0, 2 * math.pi), random.uniform(250, 900) * force
             self.bits.append([x, y, math.cos(way) * speed, math.sin(way) * speed - 200, random.uniform(.4, 1.0),
@@ -356,6 +359,75 @@ class Prize(Stage):
                        between(2.2, 1, fall * fall), (1 - fall) * 14 + 1.5 * math.sin(self.t * 1.3 + at * 5) * (fall == 1), int(255 * min(1, fall * 1.6)))
             ui.text(self.USES[use], x, below, "ui", 20 if wide else 26, CREAM, "center", int(255 * min(1, max(0, (t - .3) / .2))))
         ui.text("You can change them at any time under Rewards.", w / 2, 660 if wide else h - 166, "ui", 18 if wide else 26, SOFT, "center")
+        self.sparks()
+
+
+class Gift(Stage):
+    """An emoji that is only given out on certain days was obtained: it lands, and plays once."""
+    LANDS, FROM = .9, 1.5                       # when
+
+    def __init__(self, app, key, when):
+        super().__init__(app, [])
+        self.key, self.when = key, when
+        self.name, self.plays = app.ui.emotes.emojis.all[key].name, app.ui.emotes.length(key)
+        self.end = self.FROM + self.plays
+        self.cue(0, lambda: self.sounds.play("drums", .8))
+        self.cue(self.LANDS, lambda: self.sounds.play("whoosh", .6))
+        self.cue(self.LANDS + .24, lambda: self.slam(*self.middle[:2], GOLD))
+        self.play()
+
+    def play(self):
+        self.cue(self.FROM, lambda: self.ui.emotes.ring(self.key))
+        for k in range(6):                      # fireworks around it
+            self.cue(self.FROM + self.plays * (.35 + .1 * k), lambda k=k: self.firework(k))
+
+    def firework(self, k):
+        x, y, size = self.middle
+        room = self.page[0] / 2 - 60
+        self.burst(x + (-1) ** k * min(room, size * (.62 + .09 * (k % 3))), y - size * (.1 + .13 * (k * 2 % 3)),
+                   (GOLD, (70, 200, 120), (226, 70, 62))[k % 3], .9)
+
+    @property
+    def middle(self):
+        """(x, y, size)"""
+        w, h, wide = self.page
+        return (640, 392, 400) if wide else (w / 2, h * .45, 560)
+
+    def draw(self, dt):
+        """True when they have seen it."""
+        self.advance(dt)
+        self.shaken(self.paint)
+        self.after()
+        ui, (w, h, wide) = self.ui, self.page
+        if self.t < self.end:
+            if ui.click or ui.keys:             # they want to see it all at once
+                self.t, self.cues = self.end, []
+                ui.click, ui.keys = None, []
+            return False
+        yes, again = ((400, 712, 280, 60), (696, 712, 184, 60)) if wide else ((30, h - 130, 400, 96), (446, h - 130, 244, 96))
+        size = 21 if wide else 32
+        if ui.button(again, "Once more", size=size - 2):
+            self.t, self.cues = self.FROM, []
+            self.play()
+        return ui.button(yes, "It's mine!", True, True, size, (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE))
+
+    def paint(self):
+        ui, (w, h, wide), (x, y, size) = self.ui, self.page, self.middle
+        self.rays(x, y, (44, 150, 88))
+        self.big_text("One time only!", w / 2, 78 if wide else 100, 80 if wide else 92, GOLD, w - 60, 255, (20, 60, 34))
+        ui.text("You have obtained a one-time-only emoji", w / 2, 146 if wide else 188, "bold", 25 if wide else 33, WHITE, "center")
+        fall = min(1, (self.t - self.LANDS) / .24)
+        if fall > 0:
+            ui.glow(x, y, size * .8, GOLD, .5 * fall)
+            ui.emotes.draw(self.key, x, y + 4 * math.sin(self.t * 1.7) * (fall == 1), round(size * between(2.2, 1, fall * fall)),
+                           max(0, self.t - self.FROM))
+        a = int(255 * min(1, max(0, (self.t - self.LANDS - .3) / .3)))
+        if a:
+            below = y + size / 2 + (34 if wide else 62)
+            self.big_text(self.name, w / 2, below, 46 if wide else 56, WHITE, w - 60, a)
+            words = [f"Only for those who were signed in on {self.when}.", "It is yours to keep."]
+            for k, line in enumerate([" ".join(words)] if wide else words):
+                ui.text(ui.fit(line, "ui", 20 if wide else 28, w - 40), w / 2, below + (44 if wide else 62) + 40 * k, "ui", 20 if wide else 28, CREAM, "center", a)
         self.sparks()
 
 
