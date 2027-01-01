@@ -141,5 +141,6 @@ class Home:
         draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)
 
     def draw_domino(self, x, y, size):
+        self.bones.paint = self.app.settings.tiles[2:]
         for tile, at, down, turn in ((27, -.62, .05, 14), (23, .02, -.04, -4), (12, .66, .06, -20)):
             self.bones.draw(tile, x + at * size, y + down * size, size * .5, turn)

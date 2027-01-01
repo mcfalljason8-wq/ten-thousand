@@ -1,5 +1,4 @@
 """The window: the setup screen of 10,000, its table, score pad."""
-import colorsys
 import contextlib
 import ctypes
 import json
@@ -23,8 +22,9 @@ from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .holdem import CHIPS, RISES
 from .holdem_match import BUYS, STAKES
+from .colors import SWATCHES, Picker, contrast  # noqa: F401
 from .domino import KINDS as DOMINOES
-from .domino_table import DominoSetup
+from .domino_table import CLASSIC, DominoSetup
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .rewards import Rewards
@@ -49,22 +49,11 @@ def settings_path():
 
 
 BUSTS = {"points": "points lost", "word": "shown", "hide": "hidden"}     # on the score pad
-SWATCHES = (dice3d.IVORY, (255, 255, 255), (32, 30, 36), (178, 32, 38), (226, 118, 34),
-            (226, 180, 62), (32, 122, 68), (36, 80, 176), (106, 54, 154), (228, 122, 164))
 
 
 def seat(name, cpu=False, body=dice3d.IVORY, pips=dice3d.PIP):
     """One line of the player list."""
     return [name, cpu, body, pips]
-
-
-def contrast(a, b):
-    """1 (identical) to 21 (black on white)."""
-    def light(color):
-        parts = [(v / 255 / 12.92 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4) for v in color]
-        return .2126 * parts[0] + .7152 * parts[1] + .0722 * parts[2] + .05
-    x, y = light(a), light(b)
-    return max(x, y) / min(x, y)
 
 
 class Settings:
@@ -78,6 +67,7 @@ class Settings:
         self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy",
                        "tier": "casual", "buy": 500, "small": 5, "big": 10, "stake": 0, "limit": False}
         self.domino = {"kind": "fives", "target": 100, "computers": 1, "level": "easy", "partners": False, "muggins": False}
+        self.tiles = ["Dominoes", False, *CLASSIC]      # the colors of our set: tiles, pips and backs
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
         self.large = {}                 # those we also have large: {skin: digest}
@@ -117,6 +107,7 @@ class Settings:
                                   ("partners", (False, True)), ("muggins", (False, True))):
                 if bones.get(name) in choices:
                     self.domino[name] = type(self.domino[name])(bones[name])
+            self.tiles[2:] = (read_color(color, old) for color, old in zip([*data.get("tiles", []), None, None, None], CLASSIC))
             online = data.get("online", {})
             fit_stakes(self.holdem)
             self.game = online["game"] if online.get("game") in list(net.GAMES) else "dice"
@@ -141,7 +132,7 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino,
+                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino, "tiles": self.tiles[2:],
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back, "show": self.show, "face": self.face,
                            "sets": self.sets, "won": self.won, "owed": self.owed},
@@ -1375,7 +1366,7 @@ class FreeRoll(Table):
         self.pad_buttons()
 
 
-class Setup:
+class Setup(Picker):
     """Players and house rules."""
     ROWS = (("full_house", "Full house", "500, or the three if higher"),
             ("three_pairs", "Three pairs", "1,000"),
@@ -1486,82 +1477,31 @@ class Setup:
         self.show_part(2)
         self.app.overlay = "dice"
 
-    def show_part(self, part):
-        self.part = part
-        color = self.app.settings.players[self.editing][part]
-        self.hsv = list(colorsys.rgb_to_hsv(*(v / 255 for v in color)))
+    @property
+    def painted(self):
+        return self.app.settings.players[self.editing]
 
-    def set_color(self, color):
-        player = self.app.settings.players[self.editing]
-        player[self.part] = tuple(color)
-        if self.part == 2 and contrast(player[2], player[3]) < 2.5:     # keep the pips readable
-            player[3] = max((dice3d.PIP, dice3d.IVORY), key=lambda c: contrast(c, player[2]))
+    @property
+    def painting(self):
+        return f"{self.painted[0].strip() or f'Player {self.editing + 1}'}’s dice"
 
-    def draw_picker(self, dt):
-        ui, players = self.ui, self.app.settings.players
-        player = players[self.editing]
-        ui.box((290, 120, 700, 560), PAPER, 10)
-        ui.text(f"{player[0].strip() or f'Player {self.editing + 1}'}’s dice", 322, 164, "handb", 28, INK)
-        ui.box((322, 206, 244, 330), (24, 84, 80), 14, (46, 27, 19), 4)
-        self.turn += dt
+    def show_painted(self, player):
+        ui = self.ui
         r = dice3d.mul(dice3d.rot((0, 0, 1), self.turn * .7),
                        dice3d.rot((1, .35, 0), self.turn * .9 + .4))
         side = ui.px(118)
         blob = dice3d.shadow(side // 4 * 4, 2)
         ui.screen.blit(blob, blob.get_rect(center=ui.pt(464, 402)))
-        cfg = self.app.settings
-        img = dice3d.render(r, side, body=player[2], pips=player[3], skin=ui.skins.get(cfg.wearing[self.editing]))
+        img = dice3d.render(r, side, body=player[2], pips=player[3], skin=ui.skins.get(self.app.settings.wearing[self.editing]))
         ui.screen.blit(img, img.get_rect(center=ui.pt(444, 366)))
 
-        for part, label, x in ((2, "Dice", 600), (3, "Pips", 784)):
-            on = self.part == part
-            if ui.button((x, 206, 174, 44), label, primary=on, ink=not on, size=18):
-                self.show_part(part)
-        for i, color in enumerate(SWATCHES):
-            r = (600 + 74 * (i % 5), 270 + 54 * (i // 5), 62, 42)
-            chosen = player[self.part] == color
-            ui.box(r, color, 8, INK if chosen else (170, 160, 140), 4 if chosen else 2)
-            if ui.clicked(r):
-                self.app.sounds.play("tap")
-                self.set_color(color)
-                self.show_part(self.part)
-
-        x, w = 706, 252
-        if not ui.held:
-            self.drag = None
-        for k, label in enumerate(("Hue", "Strength", "Brightness")):
-            y = 404 + 46 * k
-            ui.text(label, 600, y, "ui", 17, INK)
-            for step in range(28):
-                shade = list(self.hsv)
-                shade[k] = step / 27
-                if k == 0:
-                    shade[1:] = 1, .9       # show the hues even while the color is gray
-                fill = [int(255 * v) for v in colorsys.hsv_to_rgb(*shade)]
-                pygame.draw.rect(ui.screen, fill, ui.rect((x + step * w / 28, y - 9, w / 28 + 1, 18)))
-            grab = (x - 12, y - 18, w + 24, 36)
-            pressed = ui.clicked(grab)
-            if pressed:
-                self.drag = k
-            if pressed or self.drag == k:
-                self.hsv[k] = max(0.0, min(1.0, (ui.mouse[0] - x) / w))
-                self.set_color(round(255 * v) for v in colorsys.hsv_to_rgb(*self.hsv))
-            cx = x + w * self.hsv[k]
-            ui.box((cx - 7, y - 15, 14, 30), CREAM, 6, INK, 2)
-        if player is cfg.me and cfg.wear and ui.button((322, 548, 244, 42), f"Picture: {cfg.skin_name}", size=18, ink=True):
+    def more_paint(self, player):
+        cfg = self.app.settings
+        if player is cfg.me and cfg.wear and self.ui.button((322, 548, 244, 42), f"Picture: {cfg.skin_name}", size=18, ink=True):
             cfg.next_skin()
-        if contrast(player[2], player[3]) < 1.8:
-            ui.text("These pips will be hard to see.", 600, 546, "ui", 17, RED)
-
-        if ui.button((322, 602, 180, 50), "Use for everyone", ink=True, size=18):
-            for p in players:
+        if self.ui.button((322, 602, 180, 50), "Use for everyone", ink=True, size=18):
+            for p in cfg.players:
                 p[2:] = player[2:]
-        if ui.button((514, 602, 180, 50), "Classic ivory", ink=True, size=18):
-            player[2:] = dice3d.IVORY, dice3d.PIP
-            self.show_part(self.part)
-        if ui.button((778, 602, 180, 50), "Done", primary=True, key=(pygame.K_ESCAPE,) + ENTER_KEYS):
-            self.app.overlay = None
-            self.app.settings.save()
 
     def draw_rules(self, ui, cfg):
         rules = cfg.rules

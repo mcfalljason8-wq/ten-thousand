@@ -237,6 +237,29 @@ def test_setup(app):
     assert isinstance(app.scene, T.DominoTable) and app.scene.game.partners and app.scene.game.muggins
 
 
+def test_colors(app):
+    app.go_domino()
+    s, cfg = app.scene, app.settings
+    dice = [list(p) for p in cfg.players]
+    tick(app, click=(420, 268))
+    assert app.overlay == "dice" and s.part == 2
+    tick(app, click=(600 + 74 * 2 + 20, 290))               # black tiles get light pips
+    assert cfg.tiles[2] == A.SWATCHES[2] and A.contrast(*cfg.tiles[2:4]) > 2.5
+    tick(app, click=(900, 228))
+    assert s.part == 4
+    tick(app, click=(620, 344))
+    assert cfg.tiles[4] == A.SWATCHES[5] and cfg.players == dice
+    tick(app, click=(860, 627))
+    assert app.overlay is None and A.Settings().tiles == cfg.tiles
+    assert table(app).bones.paint == cfg.tiles[2:] and s.painted is cfg.tiles
+    app.go_home()
+    tick(app)
+    app.go_domino()
+    tick(app, click=(420, 268))
+    tick(app, click=(600, 627))
+    assert cfg.tiles[2:] == list(T.CLASSIC)
+
+
 def test_records(app):
     s = table(app, "fives", target=20)
     set_up(s, [(5, 5), (6, 1)], [(5, 4), (4, 4)], [(0, 0), (1, 1), (2, 2)])

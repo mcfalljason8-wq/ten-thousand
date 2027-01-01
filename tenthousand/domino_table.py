@@ -4,8 +4,10 @@ import random
 
 import pygame
 
+from . import dice3d
 from . import domino as D
 from . import domino_ai as ai
+from .colors import Picker, contrast
 from .rummy_table import FELT, PAD, PALE, RULE, TRAY, CardTable, RummySetup
 from .show import Entry, Podium, Versus, ranked
 from .ui import BRASS, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, H
@@ -15,7 +17,8 @@ SIZES = (36, 31, 26, 22, 19, 16, 14, 12)            # width of a tile there: the
 YARD = (52, 553)                                    # the boneyard, in a row at the bottom
 HAND = (30, 712, 920)                               # my tiles: left, middle, width
 SMALL, HELD, BIG = 17, 15, 50
-IVORY, EDGE, PIP = (247, 241, 226), (196, 182, 150), (34, 32, 38)
+GOLD = (206, 160, 84)
+CLASSIC = dice3d.IVORY, dice3d.PIP, (128, 34, 36)    # tiles, pips and backs
 SPOTS = {0: (), 1: ((1, 1),), 2: ((0, 0), (2, 2)), 3: ((0, 0), (1, 1), (2, 2)), 4: ((0, 0), (0, 2), (2, 0), (2, 2)),
          5: ((0, 0), (0, 2), (1, 1), (2, 0), (2, 2)), 6: ((0, 0), (0, 1), (0, 2), (2, 0), (2, 1), (2, 2))}
 HELP = ("The highest double starts. Lay a tile so that the touching numbers match.",
@@ -61,42 +64,47 @@ def about(cfg):
 # ---- the tiles ----------------------------------------------------------------------------
 class Bones:
     """Pictures of the tiles, upright, with the lower number at the top."""
-    def __init__(self, ui):
-        self.ui, self.made = ui, {}
+    def __init__(self, ui, paint=CLASSIC):
+        self.ui, self.made, self.paint = ui, {}, paint
 
     def get(self, tile, width, turn=0):
         """tile None is the back. width in pixels, turn in degrees against the clock."""
-        key = tile, width, round(turn) % 360
+        paint = tuple(map(tuple, self.paint))
+        key = tile, width, round(turn) % 360, paint
         if key not in self.made:
             if len(self.made) > 700:
                 self.made.clear()
-            up = self.made.get((tile, width, 0)) or self.make(tile, width)
-            self.made[(tile, width, 0)] = up
+            up = self.made.get((tile, width, 0, paint)) or self.make(tile, width, *paint)
+            self.made[(tile, width, 0, paint)] = up
             self.made[key] = up if not key[2] else pygame.transform.rotate(up, key[2]) if key[2] % 90 == 0 else pygame.transform.rotozoom(up, key[2], 1)
         return self.made[key]
 
     @staticmethod
-    def make(tile, w):
+    def make(tile, w, ivory, pip, back):
         k = 6 if w < 30 else 4
         W = w * k
         s = pygame.Surface((W, 2 * W), pygame.SRCALPHA)
-        r, body, edge = W // 6, IVORY if tile is not None else (128, 34, 36), EDGE if tile is not None else (70, 16, 20)
+        r, body = W // 6, back if tile is None else ivory
+        edge = [int(c * (.55 if tile is None else .78)) for c in body]
+        if max(body) < 70:                          # a dark tile needs a lighter edge to be seen
+            edge = [c + 50 for c in body]
+        gold = GOLD if contrast(GOLD, body) > 1.7 else (48, 34, 20)
         s.fill((*edge, 0))
         pygame.draw.rect(s, edge, (0, 0, W, 2 * W), border_radius=r)
         e = max(k // 2, W // 22)
         pygame.draw.rect(s, body, (e, e // 2, W - 2 * e, 2 * W - 2 * e), border_radius=r - e // 2)
         if tile is None:
-            for m, color in ((W // 7, (206, 160, 84)), (W // 7 + max(k // 2, W // 34), (128, 34, 36))):
+            for m, color in ((W // 7, gold), (W // 7 + max(k // 2, W // 34), body)):
                 pygame.draw.rect(s, color, (m, m, W - 2 * m, 2 * W - 2 * m), border_radius=r // 2)
             c, d = W, W // 5
-            pygame.draw.polygon(s, (206, 160, 84), [(W // 2, c - 2 * d), (W // 2 + d, c), (W // 2, c + 2 * d), (W // 2 - d, c)])
+            pygame.draw.polygon(s, gold, [(W // 2, c - 2 * d), (W // 2 + d, c), (W // 2, c + 2 * d), (W // 2 - d, c)])
         else:
-            pygame.draw.line(s, (150, 138, 112), (W * .14, W), (W * .86, W), max(k // 2, W // 28))
-            pygame.draw.circle(s, (206, 160, 84), (W // 2, W), W // 13)
+            pygame.draw.line(s, [(a + b) // 2 for a, b in zip(body, pip)], (W * .14, W), (W * .86, W), max(k // 2, W // 28))
+            pygame.draw.circle(s, gold, (W // 2, W), W // 13)
             for half, n in enumerate(D.TILES[tile]):
                 for i, j in SPOTS[n]:
                     at = W * (.25 + .25 * i), W * (half + .25 + .25 * j)
-                    pygame.draw.circle(s, PIP, at, W * (.095 if w > 20 else .11))
+                    pygame.draw.circle(s, pip, at, W * (.095 if w > 20 else .11))
         return pygame.transform.smoothscale(s, (w, 2 * w))
 
     def draw(self, tile, x, y, width, turn=0, face=1.0, alpha=255, shadow=True):
@@ -219,10 +227,12 @@ def fits(found, w, h):
 
 
 # ---- before the game ----------------------------------------------------------------------
-class DominoSetup(RummySetup):
+class DominoSetup(Picker, RummySetup):
     KEY, TITLE = "domino", "Dominoes"
     LINE = "Match the ends, watch what the others cannot play, and get rid of your tiles."
-    HOLDS, ONLINE = False, False
+    ONLINE = False
+    PAINT = (2, "Tiles"), (3, "Pips"), (4, "Backs")
+    CLASSIC, painting = CLASSIC, "Your dominoes"
     bones = None
 
     @property
@@ -237,6 +247,29 @@ class DominoSetup(RummySetup):
         if i == 0:
             return "you"
         return "your partner" if i == 2 and self.cfg["partners"] and len(self.players) == 4 else "computer"
+
+    # -- the colors of my set --
+    @property
+    def painted(self):
+        return self.app.settings.tiles
+
+    def show_bones(self, *tiles):
+        """[(tile or None for a back, x, y, width, turn)]"""
+        self.bones = self.bones or Bones(self.ui)
+        self.bones.paint = self.painted[2:]
+        for tile, x, y, w, turn in tiles:
+            self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1)
+
+    def show_painted(self, player):
+        sway = 5 * math.sin(self.turn * 1.4)
+        self.show_bones((None, 500, 330, 72, -14 - sway), (D.TILES.index((5, 6)), 396, 372, 84, 8 + sway))
+
+    def draw_mine(self, y):
+        self.show_bones((27, 530, y, 21, 0), (None, 555, y, 21, 0))
+        if self.ui.button((340, y - 21, 160, 42), "Colors", size=16, ink=True):
+            self.show_part(2)
+            self.app.overlay = "dice"
+        return True
 
     def draw_options(self):
         ui, cfg = self.ui, self.cfg
@@ -311,7 +344,7 @@ class DominoTable(CardTable):
         pygame.key.set_repeat()
         self.rng = rng or random.Random()
         self.game = D.Dominoes(names, target, kind, partners, muggins, self.rng)
-        self.level, self.bones = ai.LEVELS[level], Bones(self.ui)
+        self.level, self.bones = ai.LEVELS[level], Bones(self.ui, app.settings.tiles[2:])
         self.people, self.bots = [self.ME], len(names) > 1
         self.broken = 0                             # records of the whole game
         self.new_hand()
@@ -808,7 +841,7 @@ class DominoTable(CardTable):
         mates = self.game.side(self.ME)
         return [Entry(name, "" if i == self.ME else f"{note}, your partner" if i in mates else note,
                       "dice" if i == self.ME and cfg.skin else "tile", cfg.skin if i == self.ME and cfg.skin else "",
-                      (cfg.me[2], cfg.me[3]) if i == self.ME and cfg.skin else doubles[i])
+                      (cfg.me[2], cfg.me[3]) if i == self.ME and cfg.skin else (doubles[i], tuple(cfg.tiles[2:]) if i == self.ME else CLASSIC))
                 for i, name in enumerate(self.game.names)]
 
     def versus(self):

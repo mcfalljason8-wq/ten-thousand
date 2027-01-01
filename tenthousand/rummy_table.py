@@ -247,7 +247,7 @@ class RummySetup(RummyOptions):
     KEY, TITLE = "rummy", "Rummy"           # KEY: which settings and records
     LINE = "Lay down runs, play off of everyone’s, and get rid of your last card."
     MOST = R.MOST
-    HOLDS = ONLINE = True                   # whether it is played with cards, and whether it can be played online
+    ONLINE = True                           # whether it can be played online
     wire = art = None
 
     def __init__(self, app):
@@ -283,9 +283,7 @@ class RummySetup(RummyOptions):
         for i, name in enumerate(players):
             y = 268 + 58 * i
             ui.text(name, 92, y, "handb", 22, INK)
-            if i == 0 and self.HOLDS and app.settings.hold:
-                self.draw_back(532, y - 25, 36, (340, y - 21, 180, 42), 16)
-            else:
+            if not (i == 0 and self.draw_mine(y)):
                 ui.text(self.role(i), 470, y, "ui", 17, FADED, "midright")
             ui.line(92, y + 27, 568, y + 27, PAPER_LINE)
             if i == len(players) - 1 > 1 and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
@@ -319,6 +317,12 @@ class RummySetup(RummyOptions):
     def start(self, players):
         self.app.scene = self.table(players)
         self.app.introduce()
+
+    def draw_mine(self, y):
+        """What I play with, in my line of the list at y; False if there is nothing to choose."""
+        if self.app.settings.hold:
+            self.draw_back(532, y - 25, 36, (340, y - 21, 180, 42), 16)
+        return bool(self.app.settings.hold)
 
     def draw_more(self):
         """More buttons, for a game that has them."""

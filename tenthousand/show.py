@@ -112,8 +112,8 @@ class Stage:
     def portrait(self, p, x, y, size, base=None, turn=0.0, alpha=255):
         """What a player plays with: about size wide and high. base: the size to scale it from while it moves."""
         ui, base = self.ui, base or size
-        if p.kind == "tile":                    # its paint is the tile
-            ui.bone(p.paint, x, y, size * .5, turn + 8 * math.sin(self.t * 1.3 + len(p.name)), alpha)
+        if p.kind == "tile":                    # its paint is the tile and the colors
+            ui.bone(*p.paint, x, y, size * .5, turn + 8 * math.sin(self.t * 1.3 + len(p.name)), alpha)
         elif p.kind == "dice" and not ui.skins.get(p.skin):
             r = dice3d.rot((.35, 1, .3), self.t * 1.5 + len(p.name))
             ui.big_die(x, y, size * .56, dice3d.mul(r, dice3d.FACE_UP[5]), *p.paint)
