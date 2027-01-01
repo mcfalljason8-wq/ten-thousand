@@ -153,6 +153,16 @@ def test_a_trick_is_shown_before_it_goes(app):
     assert not s.swept
 
 
+def test_my_hand_keeps_its_order(app):
+    s = table(app)
+    before = s.sorted_hand()
+    clubs = [x for x in before if S.suit(x) == S.CLUBS]
+    assert clubs
+    for x in clubs:
+        s.game.hands[0].remove(x)
+    assert s.sorted_hand() == [x for x in before if x not in clubs]
+
+
 def test_a_broken_nil_is_told(app):
     s = table(app)
     my_turn(s, "AD 5H 3S", ["2H", "3H", "4H"])

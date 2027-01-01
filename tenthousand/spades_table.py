@@ -153,6 +153,9 @@ class SpadesTable(CardTable):
         self.news, self.toast = [], None
         self.shown, self.swept = [], []             # the last trick while it is still seen, and cards on their way: [card, player]
         self.sprites = {c: Sprite(*self.middle, self.MID) for hand in game.hands for c in hand}
+        # How my hand is sorted, until the next one: without clubs the spades go between the red suits.
+        clubs = self.ME < 0 or any(S.suit(c) == S.CLUBS for c in game.hands[self.ME])
+        self.order = (S.SPADES, S.HEARTS, S.CLUBS, S.DIAMONDS) if clubs else (S.HEARTS, S.SPADES, S.DIAMONDS, S.CLUBS)
         order = [game.hands[(game.dealer + 1 + k) % 4][i] for i in range(S.TRICKS) for k in range(4) if i < len(game.hands[(game.dealer + 1 + k) % 4])]
         for k, card in enumerate(order):
             self.sprites[card].delay = .3 + .035 * k
@@ -349,10 +352,7 @@ class SpadesTable(CardTable):
         hand = self.game.hands[self.ME]
         if not self.seen:
             return list(hand)
-        order = {S.SPADES: 0, S.HEARTS: 1, S.CLUBS: 2, S.DIAMONDS: 3}
-        if not any(S.suit(c) == S.CLUBS for c in hand):
-            order.update({S.SPADES: 1, S.HEARTS: 0, S.DIAMONDS: 2})
-        return sorted(hand, key=lambda c: (order[S.suit(c)], -S.height(c)))
+        return sorted(hand, key=lambda c: (self.order.index(S.suit(c)), -S.height(c)))
 
     @property
     def seen(self):
@@ -523,8 +523,8 @@ class SpadesTable(CardTable):
         if self.toast:
             text = ui.fit(self.toast[0], "bold", 20, 760)
             w = ui.width(text, "bold", 20) + 50
-            ui.box((492 - w / 2, 160, w, 46), BRASS, 23, (122, 84, 34), 2)
-            ui.text(text, 492, 182, "bold", 20, DARK, "center")
+            ui.box((492 - w / 2, 442, w, 46), BRASS, 23, (122, 84, 34), 2)
+            ui.text(text, 492, 464, "bold", 20, DARK, "center")
         ui.text(self.hint(), 32, 634, "bold", 18, BRASS if self.mine else SOFT)
         for i, line in enumerate(self.news):
             ui.text(ui.fit(line, "ui", 15, 282), 982, 634 + 24 * i, "ui", 15, SOFT, alpha=110 + 145 * (i + 1) // len(self.news))
