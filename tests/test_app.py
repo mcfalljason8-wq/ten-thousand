@@ -414,7 +414,7 @@ def test_clearing_records_takes_two_clicks(app):
     assert app.records.best
     step(app, click=(390, 680))
     assert list(A.Records(app.records.path).best) == ["r_win"], "each game has its own"
-    step(app, click=(795, 122))                 # the page of Rummy
+    step(app, click=(722, 122))                 # the page of Rummy
     step(app, click=(390, 680))
     step(app, click=(390, 680))
     assert A.Records(app.records.path).best == {}

@@ -246,10 +246,19 @@ class RummyOptions:
 class RummySetup(RummyOptions):
     KEY, TITLE = "rummy", "Rummy"           # KEY: which settings and records
     LINE = "Lay down runs, play off of everyone’s, and get rid of your last card."
+    MOST = R.MOST
+    HOLDS = ONLINE = True                   # whether it is played with cards, and whether it can be played online
     wire = art = None
 
     def __init__(self, app):
         self.app, self.ui, self.focus = app, app.ui, None
+
+    @property
+    def most(self):
+        return self.MOST
+
+    def role(self, i):
+        return "you" if i == 0 else "computer"
 
     def update(self, dt):
         pass
@@ -274,20 +283,20 @@ class RummySetup(RummyOptions):
         for i, name in enumerate(players):
             y = 268 + 58 * i
             ui.text(name, 92, y, "handb", 22, INK)
-            if i == 0 and app.settings.hold:
+            if i == 0 and self.HOLDS and app.settings.hold:
                 self.draw_back(532, y - 25, 36, (340, y - 21, 180, 42), 16)
             else:
-                ui.text("you" if i == 0 else "computer", 470, y, "ui", 17, FADED, "midright")
+                ui.text(self.role(i), 470, y, "ui", 17, FADED, "midright")
             ui.line(92, y + 27, 568, y + 27, PAPER_LINE)
             if i == len(players) - 1 > 1 and ui.button((506, y - 20, 62, 40), "×", size=22, ink=True):
-                cfg["computers"] -= 1
-        if len(players) < R.MOST and ui.button((92, 632, 200, 46), "Add computer", size=18, ink=True):
-            cfg["computers"] += 1
+                cfg["computers"] = len(players) - 2
+        if len(players) < self.most and ui.button((92, 632, 200, 46), "Add computer", size=18, ink=True):
+            cfg["computers"] = len(players)
         self.draw_options()
         if ui.button((58, 722, 160, 50), "Back", size=18, key=(pygame.K_ESCAPE,)):
             app.settings.save()
             app.go_home()
-        elif ui.button((230, 722, 180, 50), app.online_label, size=18):
+        elif self.ONLINE and ui.button((230, 722, 180, 50), app.online_label, size=18):
             app.settings.game = self.KEY
             app.settings.save()
             app.go_lobby()

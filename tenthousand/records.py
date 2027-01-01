@@ -29,19 +29,26 @@ HOLDEM = {"h_level": ("Hardest computer beaten", False),
           "h_quick": ("Quickest win", True),
           "h_beaten": ("Most players beaten", False),
           "h_low": ("Fewest chips before winning", True)}
-KINDS = {**DICE, **RUMMY, **HOLDEM}
-PAGES = {"dice": ("10,000", DICE), "rummy": ("Rummy", RUMMY), "holdem": ("Hold ’Em", HOLDEM)}
+DOMINO = {"d_level": ("Hardest computer beaten", False),
+          "d_play": ("Most points for one tile", False),
+          "d_hand": ("Best hand", False),
+          "d_margin": ("Biggest winning margin", False),
+          "d_close": ("Closest win", True),
+          "d_quick": ("Quickest win", True)}
+KINDS = {**DICE, **RUMMY, **HOLDEM, **DOMINO}
+PAGES = {"dice": ("10,000", DICE), "rummy": ("Rummy", RUMMY), "holdem": ("Hold ’Em", HOLDEM),
+         "domino": ("Dominoes", DOMINO)}
 NAMES = ("No pair", "One pair", "Two pairs", "Three of a kind", "Straight", "Flush", "Full house", "Four of a kind", "Straight flush")
 LEVELS = "easy", "medium", "hard"       # their records are 1, 2 and 3
 
 
 def shown(kind, value):
     """A record in words."""
-    if kind in ("level", "r_level", "h_level"):
+    if kind in ("level", "r_level", "h_level", "d_level"):
         return LEVELS[max(1, min(3, value)) - 1].title()
     if kind == "h_hand":
         return NAMES[max(0, min(8, value // 15 ** 5))] if value // 15 ** 4 != 8 * 15 + 14 else "Royal flush"
-    unit = {"quick": "turn", "r_quick": "round", "r_take": "card", "h_quick": "hand", "h_row": "hand"}.get(kind)
+    unit = {"quick": "turn", "r_quick": "round", "r_take": "card", "h_quick": "hand", "h_row": "hand", "d_quick": "hand"}.get(kind)
     return f"{value:,}" + (f" {unit}{'' if value == 1 else 's'}" if unit else "")
 
 

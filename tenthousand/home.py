@@ -7,6 +7,7 @@ from collections import namedtuple
 import pygame
 
 from . import VERSION, dice3d
+from .domino_table import Bones
 from .holdem_table import draw_chips
 from .rummy_table import Art
 from .ui import BRASS, CREAM, FADED, INK, SOFT, UI
@@ -14,7 +15,8 @@ from .ui import BRASS, CREAM, FADED, INK, SOFT, UI
 Choice = namedtuple("Choice", "key name line go")
 CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
            Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
-           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"))
+           Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"),
+           Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"))
 FAN = (9, 10, 11, 12, 0)                # 10 J Q K A of spades; hearts are 13 further on
 DICE = ((5, -.22, -1), (1, .12, 0), (6, .35, 1))       # face, turned by, place
 
@@ -31,6 +33,7 @@ class Home:
         self.app, self.ui = app, app.ui
         self.pictures = {}
         self.art = Art(self.ui) if type(self.ui) is UI else None
+        self.bones = Bones(self.ui) if self.art else None
 
     def update(self, dt):
         pass
@@ -80,7 +83,7 @@ class Home:
             hot = ui.over(r)
             if hot:
                 ui.box((x + 5, y + 5, w - 10, h - 10), BRASS, 18, BRASS, 3, 36)
-            getattr(self, "draw_" + choice.key)(x + w / 2, y + h * .38 - (3 if hot else 0), h * .34)
+            getattr(self, "draw_" + choice.key)(x + w / 2, y + h * (.38 if h > 300 else .355) - (3 if hot else 0), h * (.34 if h > 300 else .31))
             ui.text(choice.name, x + w / 2, y + h * .71, "display", min(44, h * .16), BRASS if hot else CREAM, "center")
             ui.text(choice.line, x + w / 2, y + h * .845, "ui", min(19, h * .09), SOFT, "center")
             if ui.clicked(r) or ui.take((pygame.K_1 + i, pygame.K_KP1 + i)):
@@ -136,3 +139,7 @@ class Home:
         self.draw_card(0, x - size * .36, y - size * .04, size * .8, 9)
         self.draw_card(13, x + size * .14, y, size * .8, -8)
         draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)
+
+    def draw_domino(self, x, y, size):
+        for tile, at, down, turn in ((27, -.62, .05, 14), (23, .02, -.04, -4), (12, .66, .06, -20)):
+            self.bones.draw(tile, x + at * size, y + down * size, size * .5, turn)

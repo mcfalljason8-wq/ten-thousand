@@ -17,6 +17,8 @@ can play each other.
 - **Free roll:** play alone and keep rolling until you bust, to see how many points you can build up.
 - **Rummy:** not Gin, but a family's house rules, with easy, medium or hard computer players. Lay down runs, play off
   anyone's, dig into the discard path, and call a rummy on the board. **Rules** in the game explains all of it.
+- **Dominoes** (on the PC, against computer players): Block, Draw, Cross, All Fives, and Fives and Threes, for 2 to 5 players,
+  with partners and calling muggins if you like.
 - **Texas Hold 'Em:** casual, where the last one with chips wins, or pro, online: buy in from a purse that lasts
   for a month, with your own blinds, ante and pot limit, and leave with your chips at any time. Everyone gets chips every
   day, and more for the first casual win of the day against easy, medium and hard computers. On the 1st whoever has
@@ -129,6 +131,7 @@ turned away, and connection times.
 | `tenthousand/accounts.py` | Names, passwords and signed-in devices, on the server |
 | `tenthousand/update.py` | Updating from GitHub releases |
 | `tenthousand/ai.py` | Computer players of 10,000 (easy, medium, hard) |
+| `tenthousand/domino.py`, `domino_ai.py`, `domino_table.py` | Dominoes: its rules, computer players, and table on the PC |
 | `tenthousand/rummy.py`, `rummy_ai.py`, `rummy_match.py`, `rummy_table.py` | Rummy: its rules, computer players (easy, medium, hard), online game and table |
 | `tenthousand/dice3d.py` | Dice drawing and throw motion |
 | `tenthousand/ui.py`, `app.py`, `home.py` | Screens; the home screen with every game on it |

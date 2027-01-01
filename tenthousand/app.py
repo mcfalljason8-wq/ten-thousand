@@ -23,6 +23,8 @@ from .rules import WINNING_SCORE, Rules, best, kind_value
 from .rummy_ai import LEVELS
 from .holdem import CHIPS, RISES
 from .holdem_match import BUYS, STAKES
+from .domino import KINDS as DOMINOES
+from .domino_table import DominoSetup
 from .holdem_table import HoldemSetup, HoldemTable, fit_stakes
 from .rummy_table import RummySetup, RummyTable
 from .rewards import Rewards
@@ -75,6 +77,7 @@ class Settings:
         self.rummy = {"target": 500, "computers": 2, "level": "easy", "sudden": False}
         self.holdem = {"chips": 1000, "rise": 10, "ante": False, "computers": 3, "level": "easy",
                        "tier": "casual", "buy": 500, "small": 5, "big": 10, "stake": 0, "limit": False}
+        self.domino = {"kind": "fives", "target": 100, "computers": 1, "level": "easy", "partners": False, "muggins": False}
         self.game = "dice"              # what we last played online
         self.skins = {}                 # pictures: {skin: (name, digest)}
         self.large = {}                 # those we also have large: {skin: digest}
@@ -109,6 +112,11 @@ class Settings:
                                   ("stake", STAKES), ("limit", (False, True))):
                 if poker.get(name) in choices:
                     self.holdem[name] = type(self.holdem[name])(poker[name])
+            bones = data.get("domino", {})
+            for name, choices in (("kind", DOMINOES), ("target", range(10, 10_001)), ("computers", range(1, 5)), ("level", list(LEVELS)),
+                                  ("partners", (False, True)), ("muggins", (False, True))):
+                if bones.get(name) in choices:
+                    self.domino[name] = type(self.domino[name])(bones[name])
             online = data.get("online", {})
             fit_stakes(self.holdem)
             self.game = online["game"] if online.get("game") in list(net.GAMES) else "dice"
@@ -133,7 +141,7 @@ class Settings:
             settings_path().parent.mkdir(parents=True, exist_ok=True)
             settings_path().write_text(json.dumps(
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
-                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem,
+                 "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino,
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back, "show": self.show, "face": self.face,
                            "sets": self.sets, "won": self.won, "owed": self.owed},
@@ -1736,6 +1744,9 @@ class App:
     def go_holdem(self):
         self.overlay, self.scene = None, HoldemSetup(self)
 
+    def go_domino(self):
+        self.overlay, self.scene = None, DominoSetup(self)
+
     def go_lobby(self, note=""):
         self.overlay, self.scene = None, Lobby(self, note)
 
@@ -2199,7 +2210,7 @@ class App:
         ui.box((250, 74, 780, 652), PAPER, 10)
         ui.box((250, 74, 780, 12), (150, 48, 40), 3)
         ui.text("Records", 286, 124, "handb", 30, INK)
-        self.turn_page((599, 102, 125, 42), 18)
+        self.turn_page((560, 102, 101, 42), 17)
         kinds = PAGES[self.book][1]
         for i, (kind, (title, _)) in enumerate(kinds.items()):
             y = 180 + 47 * i

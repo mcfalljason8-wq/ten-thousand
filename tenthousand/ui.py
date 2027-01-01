@@ -263,6 +263,14 @@ class UI:
         img.set_alpha(alpha)
         self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
 
+    bones = None
+
+    def bone(self, tile, x, y, w, turn, alpha):
+        """A domino, w wide, with its middle at x, y."""
+        from .domino_table import Bones
+        self.bones = self.bones or Bones(self)
+        self.bones.draw(tile, x, y, w, turn, 1, alpha, False)
+
     def big_die(self, x, y, side, r, body, pips):
         img = dice3d.render(r, self.px(side), body=body, pips=pips)
         self.screen.blit(img, img.get_rect(center=self.pt(x, y)))
