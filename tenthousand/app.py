@@ -2261,9 +2261,8 @@ class App:
             self.draw_intro(dt)
             self.draw_notice(dt)
             return
-        emotes = ui.emotes              # None on a phone, as yet
-        if emotes is not None:
-            emotes.update(dt)
+        emotes = ui.emotes
+        emotes.update(dt)
         result = isinstance(scene, Playing) and scene.mode in ("over", "sudden")
         saved = ui.mouse, ui.click, ui.keys
         before = self.overlay           # a click that opens one is not also a click in it

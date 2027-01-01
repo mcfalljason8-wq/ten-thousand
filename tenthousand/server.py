@@ -22,6 +22,7 @@ import secrets
 import sys
 import time
 from collections import deque
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
@@ -608,7 +609,11 @@ class RummyRoom(Room):
         self.match = RummyMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
 
     def so_far(self, seat):
-        return {"view": self.match.view(seat, True), "n": self.match.step}
+        return {"view": self.view(seat, True), "n": self.match.step}
+
+    def view(self, seat, everything=False):
+        """A copy: the game may go on before it has been sent, and it has to show one moment."""
+        return deepcopy(self.match.view(seat, everything))
 
     def note(self, **msg):
         self.tell(**msg)                # a view of the game says all there is to know: nothing to remember
@@ -631,9 +636,9 @@ class RummyRoom(Room):
             return
         for i, s in enumerate(self.seats):
             if s.person:
-                s.person.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(i))
+                s.person.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.view(i))
         for watcher in self.watchers:
-            watcher.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.match.view(None))
+            watcher.send(t=self.game, g=self.game_no, n=self.match.step, ev=event, view=self.view(None))
         if self.game in ("rummy", "domino", "spades"):
             self.settle()
 

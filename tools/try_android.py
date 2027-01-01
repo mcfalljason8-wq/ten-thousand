@@ -19,10 +19,13 @@ from tenthousand import holdem as H  # noqa: E402
 from tenthousand import holdem_table as HT  # noqa: E402
 from tenthousand import domino_table as DT  # noqa: E402
 from tenthousand import rummy_table as T  # noqa: E402
+from tenthousand import spades_table as GT  # noqa: E402
+from tenthousand.emojis import Folder  # noqa: E402
 from tenthousand.ui import BRASS  # noqa: E402
 from tenthousand import server as S  # noqa: E402
 from tests import test_domino_net as DN  # noqa: E402
 from tests import test_rummy_net as RN  # noqa: E402
+from tests import test_spades_net as SN  # noqa: E402
 from tests.test_net import CODE, Place, act, enter, state, tick  # noqa: E402
 
 APP, OUT = "com.tenthousand.game", Path(sys.argv[1])
@@ -45,6 +48,8 @@ def rest(seconds):
                 RN.act(pc)
             elif isinstance(pc.scene, DT.DominoTable):
                 DN.act(pc, random)
+            elif isinstance(pc.scene, GT.SpadesTable):
+                SN.act(pc, random)
             elif isinstance(pc.scene, HT.HoldemTable) and pc.scene.mine:
                 pc.scene.act(H.CALL if pc.scene.game.to_call else H.CHECK)
         time.sleep(.01)
@@ -290,6 +295,71 @@ def play_domino(seconds, stop=lambda: False):
         rest(.2)
 
 
+def play_spades(seconds, stop=lambda: False):
+    """Bid two, then tap one card after the other until one may be played."""
+    end, k, shots = time.monotonic() + seconds, 0, set()
+
+    def once(name):
+        if name not in shots:
+            shots.add(name)
+            shot(name)
+    while time.monotonic() < end and not stop():
+        text = frame()
+        seen = screen(text)[1]
+        live = [t for t, (_, _, on) in seen.items() if on]
+        label = next((t for t in ("Play again", "Next hand", "Look at my cards", "Bid 2", "Play it") if t in live), None)
+        if label == "Play again":
+            return
+        if not label and "How many?" in seen:
+            label = "2"
+        if label:
+            once({"Next hand": "spades-result", "Bid 2": "spades-bid", "Play it": "spades-picked"}.get(label, "spades-hand"))
+            now = screen()[1]
+            if label in now:
+                adb("shell", "input", "tap", *(str(round(v)) for v in now[label][:2]))
+            rest(.4)
+            continue
+        if any(t.startswith(("Your turn", "You lead", "You have no")) for t in seen):
+            cards = [list(map(float, line.split("\t")[1:4])) for line in text.split("\n") if line.startswith("C\t")]
+            if not cards:
+                continue
+            low, wide = max(c[1] for c in cards), max(c[2] for c in cards)      # mine are the lowest
+            mine = sorted((c for c in cards if c[1] > low - c[2] and c[2] > .97 * wide), key=lambda c: (c[1], c[0]))
+            x, y, w = mine[k % len(mine)]
+            k += 1
+            adb("shell", "input", "tap", str(round(x - w * .4)), str(round(y + w * .25)))
+        rest(.3)
+
+
+def emoji_for(place):
+    """An emoji of four pictures, each with another color, and a second of sound."""
+    import math
+    import struct
+    import wave
+    pg, folder = A.pygame, Path("pc-data/emojis/Four Colors")
+    folder.mkdir(parents=True, exist_ok=True)
+    sheet = pg.Surface((512, 512), pg.SRCALPHA)
+    for i, color in enumerate(((220, 40, 40), (40, 180, 60), (40, 80, 230), (240, 200, 60))):
+        pg.draw.circle(sheet, color, (128 + 256 * (i % 2), 128 + 256 * (i // 2)), 120)
+    pg.image.save(sheet, str(folder / "four_sheet.png"))
+    with wave.open(str(folder / "four.wav"), "wb") as out:
+        out.setparams((1, 2, 22050, 0, "NONE", ""))
+        out.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i / 8))) for i in range(22050)))
+    (folder / "README.txt").write_text("Frame size: 256 x 256\nFrames: 4\nFrame duration: 1000 ms")
+    place.loop.call_soon_threadsafe(lambda: (setattr(place.server, "emojis", Folder(folder.parent)),
+                                             place.server.emojis.tell(place.server.find("zoe"))))
+
+
+def tap_emoji(least, name):
+    """Tap the last emoji that is drawn, once there are so many."""
+    def there(seen):
+        return [line.split("\t") for line in frame().split("\n") if line.startswith("E\t") and line.count("\t") == 8][least - 1:]
+    found = wait(there, name)[0][-1]
+    shot(name)
+    adb("shell", "input", "tap", str(round(float(found[1]))), str(round(float(found[2]))))
+    rest(.3)
+
+
 def between(seen, share):
     """A place on the slider: between − and +."""
     (x1, y1, _), (x2, y2, _) = seen["−"], seen["+"]
@@ -476,6 +546,36 @@ def main():
     play_domino(50)
     shot("domino")
     leave_dominoes()
+
+    print("spades alone", flush=True)
+    tap("Spades")
+    drawn("^T\t.*\tJokers$", "the setup of Spades")
+    switch = screen()[1]["Jokers"]
+    adb("shell", "input", "tap", str(round(switch[0] + 568 * 1080 / 720)), str(round(switch[1] + 12)))
+    rest(.5)
+    shot("spades-setup")
+    tap("200")
+    tap("Start game")
+    rest(2)
+    shot("spades-versus")
+    drawn("^C\t", "the cards of Spades")
+    shot("spades-dealing")
+    play_spades(60)
+    shot("spades")
+    adb("shell", "input", "keyevent", "4")
+    tap("Rules")
+    shot("spades-rules")
+    tap("Back")
+    if "Resume" in screen()[1]:
+        tap("Resume")
+    if "Scores" in screen()[1]:
+        adb("shell", "input", "keyevent", "4")
+        tap("End game, change setup")
+    else:
+        tap("Change setup" if "Change setup" in screen()[1] else "Menu")
+        if "End game, change setup" in screen()[1]:
+            tap("End game, change setup")
+    tap("Back")
 
     print("hold 'em alone", flush=True)
     tap("Texas Hold ’Em")
@@ -668,6 +768,39 @@ def main():
     shot("domino-against-pc")
     assert match.step > 14, match.step
     print("domino moves", match.step, match.game.totals, flush=True)
+    adb("shell", "input", "keyevent", "4")
+    tap("End game for everyone")
+    tap("Leave")
+    tap("Back")
+    pc.line.leave()
+    pc.go_lobby()
+
+    print("spades against the PC, with emojis", flush=True)
+    emoji_for(place)
+    tap(next(t for t in screen()[1] if t.startswith(("Play online", "Chat: "))))
+    wait(lambda seen: pc.line.room is None and pc.scene.where == "hall", "the PC in the lobby")
+    tap("New game")
+    tap("Spades")
+    shot("choosing-spades")
+    tap("Open game")
+    wait(lambda seen: any(r["game"] == "spades" for r in pc.line.rooms), "the phone's game of Spades")
+    pc.line.join(next(r["room"] for r in pc.line.rooms if r["game"] == "spades"))
+    wait(lambda seen: "PC" in seen, "the PC in it")
+    tap("Start game")
+    wait(lambda seen: isinstance(pc.scene, GT.SpadesTable), "Spades on the PC")
+    match = next(r for r in place.server.rooms.values() if r.game == "spades").match
+    play_spades(100, lambda: match.step > 20)
+    shot("spades-against-pc")
+    assert match.step > 20, match.step
+    print("spades moves", match.step, match.game.totals, flush=True)
+    adb("logcat", "-c")
+    tap_emoji(1, "emoji-button")
+    tap_emoji(2, "emoji-picker")
+    wait(lambda seen: any("Zoe" in line and ":Four Colors:" in line for line in pc.scene.wire.chat), "the emoji on the PC")
+    drawn("^E(\t[^\t]*){2}\t[2-9]\\d\\d", "it over the table")
+    shot("emoji-large")
+    rest(2)
+    assert "sound of " in adb("logcat", "-d", "-s", "TenThousand"), "it was not heard"
     adb("shell", "input", "keyevent", "4")
     tap("End game for everyone")
     tap("Leave")

@@ -13,6 +13,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.media.SoundPool;
 import android.os.Build;
 import android.os.Bundle;
@@ -36,7 +37,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /** Starts the Python game and does for it what only Android can. The public methods
  *  below "called by the game" are used from tenthousand/mobile.py. */
@@ -116,6 +119,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         unregisterReceiver(installing);
         pool.release();
+        for (MediaPlayer player : new HashSet<>(playing)) done(player);
         if (phone != null) phone.callAttr("close");
         super.onDestroy();
     }
@@ -170,6 +174,43 @@ public class MainActivity extends Activity {
     public void play(String name, double volume) {
         Integer id = sounds.get(name);
         if (id != null) pool.play(id, (float) volume, (float) volume, 1, 0, 1);
+    }
+
+    /** Get the pictures of an emoji ready. False if the file is no good. */
+    public boolean emoji(String name, String path) {
+        return view.emoji(name, path);
+    }
+
+    private final Set<MediaPlayer> playing = new HashSet<>();       // until they are done
+
+    /** Play a sound that the server sent, of any length. */
+    public void sound(String path, double volume) {
+        MediaPlayer player = new MediaPlayer();
+        playing.add(player);
+        try {
+            player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            player.setVolume((float) volume, (float) volume);
+            player.setOnPreparedListener(p -> {
+                if (BuildConfig.DEBUG) Log.d("TenThousand", "sound of " + p.getDuration() + " ms");
+                p.start();
+            });
+            player.setOnCompletionListener(this::done);
+            player.setOnErrorListener((p, what, extra) -> {
+                Log.w("TenThousand", "no sound: " + what + " " + extra);
+                done(p);
+                return true;
+            });
+            player.setDataSource(path);
+            player.prepareAsync();
+        } catch (IOException | RuntimeException e) {
+            Log.w("TenThousand", "no sound", e);
+            done(player);
+        }
+    }
+
+    private void done(MediaPlayer player) {
+        if (playing.remove(player)) player.release();
     }
 
     public void buzz(boolean strong) {

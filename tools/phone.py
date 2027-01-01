@@ -50,6 +50,13 @@ class Platform:
         self.skins[name] = pygame.image.load(path)
         return True
 
+    def emoji(self, name, path):
+        self.skins[name] = pygame.image.load(path)
+        return True
+
+    def sound(self, path, volume):
+        self.log.append(("sound", Path(path).name))
+
     def play(self, name, volume):
         self.log.append(name)
 
@@ -155,6 +162,13 @@ class Platform:
                 img = self.bones.make(None if back else TILES.index(ends), max(4, round(w)), body, pip, body, self.skins[a[14]] if a[14] else None)
                 img = pygame.transform.rotozoom(pygame.transform.smoothscale(img, (max(1, round(img.get_width() * share)), img.get_height())), turn, 1)
                 img.set_alpha(int(a[12]))
+                screen.blit(img, img.get_rect(center=(x, y)))
+            elif kind == "E":
+                x, y, w = map(float, a[:3])
+                art, (column, row, across, down) = self.skins[a[7]], map(int, a[3:7])
+                n = art.get_width() // across
+                assert art.get_height() // down == n
+                img = pygame.transform.smoothscale(art.subsurface((column * n, row * n, n, n)).convert_alpha(), (max(1, round(w)),) * 2)
                 screen.blit(img, img.get_rect(center=(x, y)))
             elif kind == "S":
                 x, y, side, soft = map(float, a)

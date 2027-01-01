@@ -12,6 +12,8 @@ ACROSS, ROWS = 3, 4                         # in the picker
 
 
 class Emotes:
+    BIG, TAG, MIDDLE = BIG, 17, (492, 300)  # over the table: its size, that of the name below it, and where those go who have no seat
+
     def __init__(self, app, emojis):
         self.app, self.ui, self.emojis = app, app.ui, emojis
         self.frames, self.sizes = {}, {}    # digest -> its pictures; (digest, number, width) -> one of them
@@ -42,7 +44,7 @@ class Emotes:
         frames, about, px = self.load(key), self.emojis.all[key], self.ui.px(width)
         if not frames:
             return
-        i = len(frames) // 3 if seconds is None else min(len(frames) - 1, int(seconds * 1000 / about.ms))
+        i = self.at(about, seconds)
         kept = about.digest, i, px
         if kept not in self.sizes:
             if len(self.sizes) > 400:
@@ -50,6 +52,11 @@ class Emotes:
             self.sizes[kept] = pygame.transform.smoothscale(frames[i], (px, px))
         left, top = self.ui.pt(x, y)
         self.ui.screen.blit(self.sizes[kept], (round(left - px / 2), round(top - px / 2)))
+
+    @staticmethod
+    def at(about, seconds):
+        """Which of its pictures is seen."""
+        return about.frames // 3 if seconds is None else min(about.frames - 1, int(seconds * 1000 / about.ms))
 
     def line(self, name, text, x, y, size):
         """A line of the chat that is an emoji, if it is one. y: its bottom. Returns how high it is, or 0."""
@@ -74,6 +81,9 @@ class Emotes:
         if name in self.now or not self.load(key):     # one at a time from everyone
             return
         self.now[name] = [key, 0.0, large]
+        self.ring(key)
+
+    def ring(self, key):
         self.app.sounds.play("emoji " + self.emojis.all[key].digest, .9)
 
     def heard(self, name, text, hall):
@@ -121,22 +131,26 @@ class Emotes:
             line.talk(code(self.emojis.all[key].name), self.to == "hall")
 
     # -- over the table --
+    @property
+    def page_size(self):
+        return W, H
+
     def draw_large(self):
-        scene, ui = self.app.scene, self.ui
+        scene, ui, big, (wide_page, high_page) = self.app.scene, self.ui, self.BIG, self.page_size
         if not isinstance(scene, Playing):
             return
         names = list(getattr(scene.game, "names", ()))
         for name, (key, t, large) in self.now.items():
             if not large:
                 continue
-            x, y = scene.emote_at(names.index(name)) if name in names else (492, 300)
+            x, y = scene.emote_at(names.index(name)) if name in names else self.MIDDLE
             grown = min(1, t / .16) * (1 + .12 * max(0, 1 - abs(t - .2) / .12))
-            size = BIG * max(.1, grown)
-            x, y = max(BIG / 2 + 8, min(W - BIG / 2 - 8, x)), max(BIG / 2 + 8, min(H - BIG / 2 - 34, y))
+            size = big * max(.1, grown)
+            x, y = max(big / 2 + 8, min(wide_page - big / 2 - 8, x)), max(big / 2 + 8, min(high_page - big / 2 - 2 * self.TAG, y))
             self.draw(key, x, y, size, t)
-            wide = ui.width(name, "bold", 17) + 28
-            ui.box((x - wide / 2, y + BIG / 2 - 6, wide, 30), FELT_DARK, 15, BRASS, 2)
-            ui.text(name, x, y + BIG / 2 + 8, "bold", 17, CREAM, "center")
+            wide, high = ui.width(name, "bold", self.TAG) + 28, 1.76 * self.TAG
+            ui.box((x - wide / 2, y + big / 2 - 6, wide, high), FELT_DARK, high / 2, BRASS, 2)
+            ui.text(name, x, y + big / 2 - 7 + high / 2, "bold", self.TAG, CREAM, "center")
 
     # -- choosing one --
     def button(self, r, to):

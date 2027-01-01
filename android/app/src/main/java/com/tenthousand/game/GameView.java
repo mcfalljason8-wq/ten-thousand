@@ -11,11 +11,13 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.util.Log;
+import android.util.LruCache;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -119,6 +121,42 @@ public class GameView extends View {
             dice.skins.put(name, b);
         }
         return b != null;
+    }
+
+    // Emojis: where the pictures of each are, and those that were drawn last
+    private final Map<String, String> sheets = new HashMap<>();
+    private final LruCache<String, Bitmap> moving = new LruCache<>(96_000_000) {
+        @Override
+        protected int sizeOf(String name, Bitmap b) {
+            return b.getAllocationByteCount();
+        }
+    };
+
+    boolean emoji(String name, String path) {
+        sheets.put(name, path);
+        moving.remove(name);
+        return sheet(name) != null;
+    }
+
+    private Bitmap sheet(String name) {
+        Bitmap b = moving.get(name);
+        String path = sheets.get(name);
+        if (b == null && path != null) {
+            BitmapFactory.Options how = new BitmapFactory.Options();
+            how.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, how);
+            how.inJustDecodeBounds = false;
+            how.inSampleSize = 1;                       // a very large one is read in half the size
+            while ((long) how.outWidth * how.outHeight / (how.inSampleSize * how.inSampleSize) > 12_000_000) how.inSampleSize *= 2;
+            b = BitmapFactory.decodeFile(path, how);
+            if (b == null) {
+                sheets.remove(name);
+                return null;
+            }
+            b.setHasMipMap(true);
+            moving.put(name, b);
+        }
+        return b;
     }
 
     double width(String text, String font) {
@@ -335,6 +373,17 @@ public class GameView extends View {
                 large.setAlpha(Math.max(0, Math.min(255, Integer.parseInt(a[6]))));
                 c.drawBitmap(b, null, box, large);
                 c.restore();
+                break;
+            }
+            case "E": {                 // a picture of an emoji: middle x, y, width, its column and row, how many of those there are, name
+                Bitmap b = sheet(a[8]);
+                if (b == null) break;
+                float w = b.getWidth() / num(a[6]), h = b.getHeight() / num(a[7]), half = num(a[3]) / 2;
+                int column = Integer.parseInt(a[4]), row = Integer.parseInt(a[5]);
+                Rect part = new Rect(Math.round(column * w), Math.round(row * h), Math.round((column + 1) * w), Math.round((row + 1) * h));
+                box.set(num(a[1]) - half, num(a[2]) - half, num(a[1]) + half, num(a[2]) + half);
+                large.setAlpha(255);
+                c.drawBitmap(b, part, box, large);
                 break;
             }
             case "S": {

@@ -18,13 +18,16 @@ from . import app as A
 from . import domino as D
 from . import holdem as H
 from . import rummy as R
-from . import domino_ai, domino_table, holdem_ai, holdem_table, home, rummy_ai, rummy_table
+from . import spades as S
+from . import domino_ai, domino_table, emotes, holdem_ai, holdem_table, home, rummy_ai, rummy_table, spades_ai, spades_table
 from .app import BUSTS, SWATCHES, contrast, scoring_lines
-from .lobby import CHOICES, STATES, Lobby
-from .net import GAMES, MAX_PLAYERS, in_the_open
+from .emojis import Emojis
+from .lobby import STATES, Lobby
+from .net import GAMES, MAX_PLAYERS, in_the_open, size_of
 from .purses import PRIZES
 from .records import PAGES, Records, shown
 from .rules import WINNING_SCORE
+from .spades_table import bid_name
 from .skins import Skins
 from .ui import (BRASS, BRASS_HOT, CREAM, DARK, FADED, FELT_DARK, INK, PAPER, PAPER_LINE, RED, SOFT, UI)
 
@@ -213,6 +216,63 @@ class Sounds(A.Sounds):
             self.platform.buzz(name != "shake")
 
 
+class Emotes(emotes.Emotes):
+    """Emojis on a phone. Android keeps the pictures and plays the sound."""
+    BIG, TAG, MIDDLE = 330, 27, (W / 2, 480)
+    ACROSS, ROWS = 4, 5
+
+    def load(self, key):
+        about = self.emojis.all[key]
+        if about.digest not in self.frames:
+            try:
+                good = self.emojis.here(key) and self.app.platform.emoji(f"emoji-{about.digest}", str(self.emojis.path(key, "sheet")))
+                w, h = size_of(self.emojis.read(key)[0]) if good else (0, 0)
+            except (OSError, KeyError, TypeError):
+                w = h = 0
+            self.frames[about.digest] = (w // about.size, h // about.size) if w and h else None
+        return self.frames[about.digest]
+
+    def ring(self, key):
+        if self.app.settings.sound and self.emojis.all[key].sound:
+            self.app.platform.sound(str(self.emojis.path(key, "sound")), .9)
+
+    def draw(self, key, x, y, width, seconds=None):
+        grid, about, ui = self.load(key), self.emojis.all[key], self.ui
+        if grid:
+            i = self.at(about, seconds)
+            x, y = ui.pt(x, y)
+            ui.put("E", float(x), float(y), float(width * ui.s), i % grid[0], i // grid[0], *grid, f"emoji-{about.digest}")
+
+    @property
+    def page_size(self):
+        return W, self.ui.H
+
+    def draw_picker(self):
+        ui, all_ = self.ui, self.emojis.all
+        keys, most = [key for key in all_ if self.load(key)], self.ACROSS * self.ROWS
+        pages = max(1, -(-len(keys) // most))
+        self.page %= pages
+        h = 260 + 160 * max(2, min(self.ROWS, -(-len(keys) // self.ACROSS)))
+        y = ui.H - h - 20
+        ui.paper((20, y, 680, h))
+        ui.text("Emojis", 50, y + 66, "handb", 44, INK)
+        if pages > 1 and ui.button((530, y + 32, 146, 68), "More", ink=True):
+            self.page += 1
+        for k, key in enumerate(keys[self.page * most:][:most]):
+            r = (40 + 160 * (k % self.ACROSS), y + 120 + 160 * (k // self.ACROSS), 160, 156)
+            if ui.held and ui.over(r):
+                ui.box(r, GOLD, 16)
+            self.draw(key, r[0] + 80, r[1] + 78, 142)
+            if ui.clicked(r):
+                ui.click = None
+                self.close()
+                self.send(key)
+                return
+        if ui.button((60, y + h - 108, 600, 86), "Close", primary=True, size=34, key=BACK) or ui.click and not ui.over((20, y, 680, h)):
+            ui.click = None
+            self.close()
+
+
 class Die(A.Die):
     def draw(self, ui, selected):
         up = dice3d.screen_lift(self.z, self.side) + self.lift * 14
@@ -230,6 +290,10 @@ class Die(A.Die):
 class Upright:
     """How a table looks on a phone. Goes in front of Table or FreeRoll."""
     SIDE, KEPT = 120, 74
+
+    @property
+    def EMOJI(self):
+        return 614, self.ui.H - 206, 76, 78
 
     def layout(self):
         """(tray, top and bottom of the open felt)."""
@@ -367,11 +431,11 @@ class Upright:
     def helpers(self, choosing):
         """Best pick and, when there is one, the straight. True if that was taken."""
         ui, y = self.ui, self.ui.H - 206
-        chance = self.game.straight_chance() if choosing else None
-        if chance and ui.button((258, y, 432, 78), f"Go for the straight: {chance[1]} or bust", size=27):
+        chance, room = self.game.straight_chance() if choosing else None, 86 if ui.emotes else 0
+        if chance and ui.button((258, y, 432 - room, 78), f"Go for the straight: {chance[1]} or bust", size=27):
             self.do("chase")
             return True
-        if ui.button((30, y, 214 if chance else 660, 78), "Best pick", choosing):
+        if ui.button((30, y, 214 if chance else 660 - room, 78), "Best pick", choosing):
             self.pick_best()
         return False
 
@@ -749,10 +813,14 @@ class Setup(PhonePicker, A.Setup):
 
 
 # ---- Rummy -------------------------------------------------------------------------------
-class RummyOptions(rummy_table.RummyOptions):
-    def draw_options(self, top):
-        """The options on a tray, from top down; 560 high."""
-        ui, cfg = self.ui, self.app.settings.rummy
+class CardOptions:
+    """Points, level and a house rule."""
+    POINTS, RULE = (100, 300, 500, 1000), ("sudden", "Sudden death", "House rule: a tie is settled by one card each.")
+    WORDS, LEVELS = rummy_table.LEVELS, rummy_ai.LEVELS
+
+    def draw_choices(self, top, cfg):
+        """On a tray, from top down; 560 high."""
+        ui = self.ui
         ui.tray((20, top, 680, 560))
         ui.text("Play to", 50, top + 54, "display", 38)
         if ui.field((196, top + 20, 190, 68), f"{cfg['target']}"):
@@ -762,21 +830,27 @@ class RummyOptions(rummy_table.RummyOptions):
                     self.set_target(int(digits))
             ui.ask("Play to how many points?", "", 6, then)
         ui.text("points", 404, top + 54, "ui", 28)
-        for k, points in enumerate((100, 300, 500, 1000)):
+        for k, points in enumerate(self.POINTS):
             if ui.button((44 + 160 * k, top + 106, 152, 72), f"{points:,}", primary=cfg["target"] == points, size=29):
                 self.set_target(points)
         ui.line(50, top + 200, 670, top + 200, (44, 112, 106), 3)
         ui.text("Computer players", 50, top + 238, "display", 38)
-        for k, (level, words) in enumerate(rummy_table.LEVELS):
-            if ui.button((44 + 214 * k, top + 272, 204, 72), rummy_ai.LEVELS[level].name, primary=cfg["level"] == level, size=29):
+        for k, (level, words) in enumerate(self.WORDS):
+            if ui.button((44 + 214 * k, top + 272, 204, 72), self.LEVELS[level].name, primary=cfg["level"] == level, size=29):
                 cfg["level"] = level
             if cfg["level"] == level:
                 for i, line in enumerate(ui.wrap(words, "ui", 25, 620)[:2]):
                     ui.text(line, 50, top + 370 + 30 * i, "ui", 25, PALE)
         ui.line(50, top + 426, 670, top + 426, (44, 112, 106), 3)
-        ui.text("Sudden death", 50, top + 466, "display", 38)
-        ui.text("House rule: a tie is settled by one card each.", 50, top + 510, "ui", 25, PALE)
-        cfg["sudden"] = ui.toggle(568, top + 474, cfg["sudden"])
+        key, title, words = self.RULE
+        ui.text(title, 50, top + 466, "display", 38)
+        ui.text(words, 50, top + 510, "ui", 25, PALE)
+        cfg[key] = ui.toggle(568, top + 474, cfg[key])
+
+
+class RummyOptions(CardOptions, rummy_table.RummyOptions):
+    def draw_options(self, top):
+        self.draw_choices(top, self.app.settings.rummy)
 
 
 class CardSetup:
@@ -797,9 +871,11 @@ class CardSetup:
         page = 134 + 100 + 6 * pitch
         ui.paper((20, 134, 680, page - 134))
         ui.text("Players", 50, 184, "handb", 36, INK)
-        if ui.button((250, 154, 260, 60), "Add computer", len(players) < self.most, ink=True, size=27):
+        if self.LEAST == self.MOST:                 # always as many as there are
+            pass
+        elif ui.button((250, 154, 260, 60), "Add computer", len(players) < self.most, ink=True, size=27):
             cfg["computers"] = len(players)
-        if ui.button((522, 154, 154, 60), "Remove", len(players) > 2, ink=True, size=27):
+        elif ui.button((522, 154, 154, 60), "Remove", len(players) > 2, ink=True, size=27):
             cfg["computers"] = len(players) - 2
         for i, name in enumerate(players):
             y = 230 + pitch * (i + .5)
@@ -854,6 +930,20 @@ def draw_help(app, title="Rummy", help_text=tuple(rummy_table.HELP_TEXT)):
 
 class Cards:
     """What the card tables on a phone share. Goes in front of the PC's."""
+    @property
+    def shown_keys(self):
+        """How many keys there are in the top row, next to the menu."""
+        return 1 + bool(self.app.talks)
+
+    @property
+    def pitch(self):
+        """How far apart those are. They make room for the emojis."""
+        return min(124, (394 - 78 * bool(self.ui.emotes)) / self.shown_keys)
+
+    @property
+    def EMOJI(self):
+        return 604 - self.pitch * self.shown_keys - 78, 14, 72, 72
+
     def paint_card(self, card, glow=None):
         s, ui = self.sprites[card], self.ui
         if glow:
@@ -885,6 +975,10 @@ class RummyTable(Cards, rummy_table.RummyTable):
     HELD = 30, 14, 120
     HEAD, POT = 72, (84, 76, 68, 61, 55, 49, 44, 39, 34, 30)
     aim = None                          # the card of the path that was pointed at
+
+    @property
+    def shown_keys(self):
+        return 2 + bool(self.app.talks)
 
     # -- where things are --
     @property
@@ -937,7 +1031,7 @@ class RummyTable(Cards, rummy_table.RummyTable):
     def draw(self):
         ui, game = self.ui, self.game
         ui.wood()
-        ui.text("Rummy", 24, 52, "display", 54)
+        ui.text("Rummy", 24, 52, "display", 46 if ui.emotes else 54)
         ui.tray((14, 96, 692, self.felt_end - 96))
         for p, r in self.regions().items():
             now = p == game.current and game.phase != R.OVER
@@ -1011,9 +1105,9 @@ class RummyTable(Cards, rummy_table.RummyTable):
         if self.app.talks:
             new = self.app.line.news
             keys.append((f"Chat {new}" if new else "Chat", "chat"))
-        x = 604 - 124 * len(keys)
+        x = 604 - self.pitch * len(keys)
         for k, (label, what) in enumerate(keys):
-            if ui.button((x + 124 * k, 14, 118, 72), label, primary=what == "chat" and bool(new), size=26):
+            if ui.button((x + self.pitch * k, 14, self.pitch - 6, 72), label, primary=what == "chat" and bool(new), size=26):
                 self.kick = None
                 if what == "sort":
                     self.by_suit = not self.by_suit
@@ -1417,7 +1511,7 @@ class HoldemTable(Cards, holdem_table.HoldemTable):
         ui.wood()
         ui.text(f"Hand {game.hand_no}", 24, 36, "display", 40)
         ante = f" + {game.ante_now:,}" if game.ante_now else ""
-        ui.text(ui.fit(f"blinds {game.small:,}/{game.big:,}{ante}", "ui", 23, 604 - 124 * len(self.keys) - 34), 24, 74, "ui", 23, SOFT)
+        ui.text(ui.fit(f"blinds {game.small:,}/{game.big:,}{ante}", "ui", 23, (self.EMOJI[0] if ui.emotes else 604 - 124 * len(self.keys)) - 34), 24, 74, "ui", 23, SOFT)
         ui.tray((14, 96, 692, self.felt_end - 96))
         self.draw_table()
         if self.mode == "play":
@@ -1444,6 +1538,10 @@ class HoldemTable(Cards, holdem_table.HoldemTable):
             self.pill(self.toast[0], W / 2, self.BOARD[1] - 26, 27, 610)
 
     @property
+    def shown_keys(self):
+        return len(self.keys)
+
+    @property
     def keys(self):
         """[(label, what it opens, whether it stands out)]"""
         keys = [("Log", "pad", False)]
@@ -1457,7 +1555,7 @@ class HoldemTable(Cards, holdem_table.HoldemTable):
     def draw_top(self):
         ui, keys = self.ui, self.keys
         for k, (label, what, hot) in enumerate(keys):
-            if ui.button((604 - 124 * (len(keys) - k), 14, 118, 72), label, primary=hot, size=26):
+            if ui.button((604 - self.pitch * (len(keys) - k), 14, self.pitch - 6, 72), label, primary=hot, size=26):
                 self.kick = None
                 if what == "leave":
                     self.get_up()
@@ -1754,9 +1852,9 @@ class DominoTable(Cards, domino_table.DominoTable):
         if self.app.talks:
             new = self.app.line.news
             keys.append((f"Chat {new}" if new else "Chat", "chat"))
-        x = 604 - 124 * len(keys)
+        x = 604 - self.pitch * len(keys)
         for k, (label, what) in enumerate(keys):
-            if ui.button((x + 124 * k, 14, 118, 72), label, primary=what == "chat" and bool(new), size=26):
+            if ui.button((x + self.pitch * k, 14, self.pitch - 6, 72), label, primary=what == "chat" and bool(new), size=26):
                 self.kick, self.app.overlay = None, what
                 return True
         pressed = ui.button((606, 14, 98, 72), "")
@@ -1894,8 +1992,269 @@ class DominoTable(Cards, domino_table.DominoTable):
         draw_domino_help(self.app)
 
 
+# ---- Spades ----------------------------------------------------------------------------------
+class SpadesOptions(CardOptions, spades_table.SpadesOptions):
+    POINTS, RULE = (200, 300, 500, 1000), ("jokers", "Jokers", "House rule: two jokers are the highest spades.")
+    WORDS, LEVELS = spades_table.LEVELS, spades_ai.LEVELS
+
+    def draw_options(self, top):
+        self.draw_choices(top, self.cfg)
+
+
+class SpadesSetup(SpadesOptions, CardSetup, spades_table.SpadesSetup):
+    FIRST = "you, and you deal first"
+
+    def draw_options(self, top):
+        me, left, mate, right = self.players
+        self.ui.text(self.ui.fit(f"You and {mate} play against {left} and {right}.", "hand", 28, 620), 50, top - 76, "hand", 28, INK)
+        super().draw_options(top)
+
+    def table(self, players):
+        cfg = self.cfg
+        return SpadesTable(self.app, players, cfg["target"], cfg["level"], cfg["jokers"])
+
+    def draw_help(self):
+        draw_spades_help(self.app)
+
+
+def draw_spades_help(app):
+    draw_help(app, "Spades", spades_table.HELP_TEXT)
+
+
+class SpadesTable(Cards, spades_table.SpadesTable):
+    """The table on a phone: the score in the corners, a partner across, and my hand in two rows. A card is picked with a tap
+    and played with another, or with the button."""
+    BIG, MID, HELD = 110, 100, 34
+    OFFSET = (0, 78), (-102, 0), (0, -78), (102, 0)
+    TOP = 110                                       # of the felt
+
+    # -- where things are --
+    @property
+    def felt_end(self):
+        return self.ui.H - 430
+
+    @property
+    def MIDDLE(self):
+        return W / 2, (self.TOP + 128 + self.felt_end - 96) / 2
+
+    def plates(self):
+        y = self.MIDDLE[1] - 64
+        spots = (170, self.felt_end - 96, 380, 78), (24, y, 168, 128), (250, self.TOP, 220, 128), (528, y, 168, 128)
+        return {p: (*spots[0][:3], 128) if self.ME < 0 and not self.place_of(p) else spots[self.place_of(p)] for p in range(4)}
+
+    def held_spots(self, p, n, r):
+        step = min(15, (r[2] - 24 - self.HELD) / max(1, n - 1))
+        x0 = r[0] + (r[2] - self.HELD - step * (n - 1)) / 2
+        return [(x0 + step * i, r[1] + 73) for i in range(n)]
+
+    def emote_at(self, p):
+        x, y = super().emote_at(p)
+        return x, y - 170 * (p == self.ME)          # not over my cards
+
+    def hand_spots(self):
+        """In two rows once there are too many to hit with a finger."""
+        cards, spots = self.sorted_hand(), []
+        rows = [cards] if len(cards) <= 7 else [cards[:-(-len(cards) // 2)], cards[-(-len(cards) // 2):]]
+        for k, row in enumerate(rows):
+            step = min(self.BIG + 4, (680 - self.BIG) / max(1, len(row) - 1))
+            x0 = 360 - (self.BIG + step * (len(row) - 1)) / 2
+            y = self.ui.H - 334 + (40 if len(rows) == 1 else 74 * k)
+            spots += [(c, x0 + step * i, y - (18 if c == self.picked else 0)) for i, c in enumerate(row)]
+        return spots
+
+    # -- drawing --
+    def draw(self):
+        ui, game = self.ui, self.game
+        ui.wood()
+        ui.text("Spades", 24, 52, "display", 54)
+        ui.tray((14, 96, 692, self.felt_end - 96))
+        for i, side in enumerate(self.sides):
+            self.draw_side(side, (24 + 454 * i, self.TOP, 218, 128))
+        for p, r in self.plates().items():
+            now = p == game.current and game.phase != S.OVER and not self.shown
+            note, line = self.note(p), self.bid_line(p)
+            ui.box(r, FELT_DARK, 14, BRASS if now else (12, 46, 45), 3)
+            room = 40 * (p == game.dealer)
+            ui.text(ui.fit(self.name(p), "bold", 25, r[2] - 24 - room), r[0] + 12, r[1] + 23, "bold", 25, BRASS if now else CREAM)
+            if room:                                # whoever dealt
+                ui.box((r[0] + r[2] - 42, r[1] + 7, 32, 32), BRASS, 16)
+                ui.text("D", r[0] + r[2] - 26, r[1] + 23, "bold", 22, DARK, "center")
+            color = (240, 140, 120) if game.bids[p] == 0 and game.won[p] else PALE
+            ui.text(ui.fit("away" if note == "away" else line, "ui", 22, r[2] - 24), r[0] + 12, r[1] + 54, "ui", 22, color)
+            if p == self.ME:
+                self.draw_tricks(p, r[0] + r[2] - 14, r[1] + 55)
+        self.draw_cards()
+        self.draw_controls()
+
+    def draw_tricks(self, p, right, y):
+        """A dot for every trick that was bid, filled once it is won; bags are red. They end at right."""
+        game, bid = self.game, self.game.bids[p] or 0
+        n = max(bid, game.won[p])
+        for k in range(n):
+            color = BRASS if k < bid else (206, 78, 62)
+            self.ui.box((right - 17 * (n - k), y - 7, 14, 14), color if k < game.won[p] else FELT_DARK, 7, color, 2)
+
+    def draw_side(self, side, r):
+        """The score of two partners, and how this hand goes for them."""
+        ui, game, (x, y, w, h) = self.ui, self.game, r
+        ui.box(r, PAPER, 12)
+        ours = self.ME >= 0 and side == self.sides[0]
+        ui.text("You two" if ours else ui.fit(self.side_name(side), "hand", 24, w - 24), x + 12, y + 22, "handb" if ours else "hand", 24, INK)
+        total = game.totals[side]
+        ui.text(f"{total:,}", x + w - 14, y + 61, "handb", 40, RED if total < 0 else INK, "midright")
+        bags = game.bags[side]
+        ui.text(f"{bags} bag{'' if bags == 1 else 's'}", x + 12, y + 64, "ui", 21, RED if bags > 7 else FADED)
+        said = [game.bids[p] for p in (side, side + 2) if game.bids[p] is not None]
+        text = f"bid {game.contract(side)}" + ("" if len(said) == 2 else " so far") + (f", won {game.taken(side)}" if game.phase != S.BID else "") if said else "no bid yet"
+        ui.text(text, x + 12, y + 102, "ui", 23, INK if said else FADED)
+
+    draw_top = DominoTable.draw_top
+
+    def draw_controls(self):
+        ui, game = self.ui, self.game
+        size, hint = 27, self.hint()
+        while size > 21 and ui.width(hint, "bold", size) > 676:
+            size -= 1
+        ui.text(ui.fit(hint, "bold", size, 676), 24, ui.H - 404, "bold", size, BRASS if self.mine else SOFT)
+        if self.news:
+            ui.text(ui.fit(self.news[-1], "ui", 24, 676), 24, ui.H - 370, "ui", 24, SOFT)
+        done = self.mode == "play" and (self.bidding and self.draw_bids() or self.draw_top())
+        if self.toast:
+            lines = ui.wrap(self.toast[0], "bold", 27, 600)[:2]
+            w = max(ui.width(line, "bold", 27) for line in lines) + 56
+            ui.box(((W - w) / 2, self.TOP + 136, w, 24 + 36 * len(lines)), BRASS, 30, (122, 84, 34), 3)
+            for i, line in enumerate(lines):
+                ui.text(line, W / 2, self.TOP + 166 + 36 * i, "bold", 27, DARK, "center")
+        if done or self.mode != "play":
+            return
+        r = (16, ui.H - 100, 688, 84)
+        if self.ME < 0:
+            if ui.button(r, "Stop watching", primary=True, size=34):
+                self.quit_game()
+        elif game.phase == S.PLAY and ui.button(r, "Play it", self.mine and self.picked is not None, True, 34):
+            self.act_play(self.picked)
+        else:
+            self.touch()
+
+    def draw_bids(self):
+        """Choosing my bid, in the middle of the table. True if something was done."""
+        ui, game, me = self.ui, self.game, self.ME
+        mate, x = game.partner(me), 200
+        said = game.bids[mate]
+        about = f"{game.names[mate]} bid {bid_name(said, game.blind[mate])}" if said is not None else ""
+        if game.may_blind(me):
+            y = self.MIDDLE[1] - 190
+            ui.paper((x, y, 320, 380))
+            ui.text(ui.fit(f"You are {game.totals[1 - me % 2] - game.totals[me % 2]} behind", "handb", 32, 290), W / 2, y + 50, "handb", 32, INK, "center")
+            for i, line in enumerate((*ui.wrap("Blind nil: 200 for taking no trick, or 200 off.", "ui", 23, 280), about)[:4]):
+                ui.text(ui.fit(line, "ui", 23, 290), W / 2, y + 96 + 31 * i, "ui", 23, INK, "center")
+            if ui.button((x + 16, y + 196, 288, 78), "Bid blind nil", ink=True, size=28):
+                self.act_bid(0, True)
+                return True
+            if ui.button((x + 16, y + 286, 288, 78), "Look at my cards", primary=True, size=28):
+                self.act_look()
+                return True
+            return False
+        y = self.MIDDLE[1] - 205
+        ui.paper((x, y, 320, 410))
+        ui.text("Your bid", x + 18, y + 42, "handb", 31, INK)
+        ui.text(ui.fit(about, "ui", 21, 165), x + 304, y + 43, "ui", 21, FADED, "midright")
+        for n in range(S.TRICKS + 1):
+            r = (x + 14 + 74 * (n % 4), y + 68 + 63 * (n // 4), 68, 58)
+            if ui.button(r, "Nil" if n == 0 else f"{n}", primary=self.number == n, ink=self.number != n, size=28):
+                self.number = n
+        text = "How many?" if self.number is None else "Bid nil: no trick" if self.number == 0 else f"Bid {self.number}"
+        if ui.button((x + 14, y + 326, 292, 72), text, self.number is not None, True, 29):
+            self.act_bid(self.number)
+            return True
+        return False
+
+    def touch(self):
+        ui, game = self.ui, self.game
+        if not self.mine or game.phase != S.PLAY:
+            self.picked = None
+            return
+        card = self.under_mouse() if ui.click else None
+        if card is None:
+            return
+        ui.click = None
+        if card not in game.legal():
+            self.say(self.why_not(), 1.8)
+        elif card == self.picked:
+            self.act_play(card)
+        else:
+            self.picked = card
+            self.sounds.play("tap")
+
+    # -- overlays --
+    def draw_pad(self):
+        """The hands so far."""
+        ui, game = self.ui, self.game
+        ui.paper((20, 30, 680, ui.H - 60))
+        ui.text("Spades", 50, 90, "handb", 46, INK)
+        ui.text(f"to {game.target:,}" + (", jokers" if game.jokers else ""), 670, 94, "hand", 26, FADED, "midright")
+        for i, side in enumerate(self.sides):
+            right = 352 + 322 * i
+            ui.text(ui.fit(self.side_name(side), "handb", 27, 296), right, 156, "handb", 27, INK, "midright")
+            ui.text(f"{game.totals[side]:,}", right, 212, "handb", 42, RED if game.totals[side] < 0 else INK, "midright")
+            ui.text(f"{game.bags[side]} of 10 bags", right - 296, 216, "ui", 22, FADED)
+        for y in (184, 246):
+            ui.line(40, y, 680, y, PAPER_LINE, 3)
+        rows = int((ui.H - 440) // 50)
+        for k, hand in enumerate(game.rounds[-rows:]):
+            for i, side in enumerate(self.sides):
+                r, right = hand[side], 352 + 322 * i
+                nils = "".join(", nil" if n > 0 else ", no nil" for _, n in r["nils"])
+                ui.text(ui.fit(f"{r['won']} of {r['bid']}{nils}", "ui", 23, 200), right - 296, 280 + 50 * k, "ui", 23, FADED)
+                ui.text(f"{r['score']:+d}", right, 280 + 50 * k, "hand", 32, RED if r["score"] < 0 else INK, "midright")
+        if not game.rounds:
+            ui.text("No hand is finished yet.", W / 2, 300, "hand", 28, FADED, "center")
+
+    def draw_result(self, dt):
+        if self.podium:
+            self.draw_podium(dt)
+            return
+        ui, game = self.ui, self.game
+        rows = [self.result_rows(side) for side in self.sides]
+        tall = 164 + 38 * max(map(len, rows))
+        h = 320 + 2 * tall
+        y = (ui.H - h) / 2
+        ui.shade(130)
+        ui.paper((20, y, 680, h))
+        size = 62
+        while ui.width(self.title, "display", size) > 620:
+            size -= 2
+        ui.text(self.title, W / 2, y + 74, "display", size, INK, "center")
+        for i, side in enumerate(self.sides):
+            top, r = y + 126 + (tall + 8) * i, game.rounds[-1][side]
+            if game.winner == side:
+                ui.box((36, top, 648, tall), GOLD, 12)
+            ui.text(ui.fit(self.side_name(side), "handb", 31, 400), 54, top + 32, "handb", 31, INK)
+            ui.text(f"{game.bags[side]} of 10 bags", 668, top + 32, "ui", 24, FADED, "midright")
+            for k, (what, n) in enumerate(rows[i]):
+                ui.text(ui.fit(what, "hand", 27, 480), 54, top + 76 + 38 * k, "hand", 27, INK)
+                ui.text(f"{n:+d}" if n else "0", 668, top + 76 + 38 * k, "hand", 29, RED if n < 0 else INK, "midright")
+            end = top + tall - 84
+            ui.line(54, end - 4, 668, end - 4, INK, 2)
+            total = game.totals[side]
+            for k, (what, n, font, wide) in enumerate((("This hand", f"{r['score']:+d}", "hand", 29), ("Total", f"{total:,}", "handb", 35))):
+                ui.text(what, 54, end + 20 + 38 * k, font, 28, INK)
+                ui.text(n, 668, end + 20 + 38 * k, font, wide, RED if (r["score"], total)[k] < 0 else INK, "midright")
+        note = "A tie at the top: another hand decides." if game.winner is None and max(game.totals) >= game.target else self.praise
+        ui.text(ui.fit(note, "bold", 26, 640), W / 2, y + h - 150, "bold", 26, RED, "center")
+        if ui.button((40, y + h - 118, 230, 92), self.leave_label, ink=True, size=29, key=BACK):
+            self.leave_result()
+        elif not self.decides:
+            ui.text(ui.fit(f"Waiting for {self.wire.runner}…", "ui", 28, 390), 480, y + h - 72, "ui", 28, FADED, "center")
+        elif ui.button((286, y + h - 118, 394, 92), "Play again" if game.winners else "Next hand", primary=True, size=36):
+            self.play_again() if game.winners else self.next_hand()
+
+    def draw_help(self):
+        draw_spades_help(self.app)
+
+
 class OnlineLobby(RummyOptions, Lobby):
-    POKER, BONES = HoldemOptions, DominoOptions
+    POKER, BONES, TRICKS = HoldemOptions, DominoOptions, SpadesOptions
 
     def draw(self):
         ui = self.ui
@@ -2005,8 +2364,8 @@ class OnlineLobby(RummyOptions, Lobby):
         ui, cfg = self.ui, self.app.settings
         ui.paper((20, 130, 680, 340))
         ui.text(ui.fit(f"New game with {self.guest}" if self.guest else "New game", "handb", 38, 620), 50, 190, "handb", 38, INK)
-        games, chosen, options = [c for c in CHOICES if c[0] in self.wire.games], self.game, None
-        across = len(games) if len(games) < 4 else 2
+        games, chosen, options = self.games, self.game, None
+        across = len(games) if len(games) < 4 else 2 if len(games) == 4 else 3
         wide, high = 632 / across, 110 if across == len(games) else 62
         for k, (game, title, line) in enumerate(games):
             if ui.button((44 + wide * (k % across), (250 if high > 62 else 236) + 70 * (k // across), wide - 10, high), title, primary=chosen == game, ink=chosen != game, size=42 if high > 62 else 34):
@@ -2020,6 +2379,9 @@ class OnlineLobby(RummyOptions, Lobby):
             options.draw_options(494)
         elif chosen == "domino":
             options = self.bones
+            options.draw_options(494)
+        elif chosen == "spades":
+            options = self.tricks
             options.draw_options(494)
         else:
             ui.tray((20, 494, 680, 408))
@@ -2038,7 +2400,7 @@ class OnlineLobby(RummyOptions, Lobby):
     @property
     def draw_help(self):
         game = self.wire and self.wire.room is not None and self.wire.game
-        found = {"rummy": draw_help, "holdem": draw_holdem_help, "domino": draw_domino_help}.get(game)
+        found = {"rummy": draw_help, "holdem": draw_holdem_help, "domino": draw_domino_help, "spades": draw_spades_help}.get(game)
         return (lambda: found(self.app)) if found else None
 
     def draw_people(self, top, most):
@@ -2070,7 +2432,10 @@ class OnlineLobby(RummyOptions, Lobby):
         else:
             for i, line in enumerate(ui.wrap(empty, "ui", 27, 620)):
                 ui.text(line, 50, top + 26 + 36 * i, "ui", 27, PALE)
-        if ui.field((44, bottom - 96, 632, 72), "", "Say something") and wire.on:
+        room = 82 if ui.emotes else 0
+        if room and ui.emotes.button((604, bottom - 96, 72, 72), "room" if wire.room is not None else "hall"):
+            return
+        if ui.field((44, bottom - 96, 632 - room, 72), "", "Say something") and wire.on:
             ui.ask("Say something", "", 200, say)
 
     def draw_hall(self):
@@ -2137,7 +2502,7 @@ class OnlineLobby(RummyOptions, Lobby):
             if self.sides:
                 for k, pair in enumerate(self.sides):
                     ui.text(ui.fit(pair, "hand", 27, 380), 50, end + 20 + 38 * k, "hand", 27, INK)
-                if wire.runs and ui.button((436, end + 6, 240, 66), "Change partners", wire.on, size=26, ink=True):
+                if wire.runs and wire.full and ui.button((436, end + 6, 240, 66), "Change partners", wire.on, size=26, ink=True):
                     wire.say(t="swap")
                 end += 80
         bottom = ui.H - 226
@@ -2152,7 +2517,7 @@ class OnlineLobby(RummyOptions, Lobby):
         elif ui.button((20, ui.H - 122, 300 if wire.runs else 680, 96), "Leave", size=32, key=BACK):
             wire.leave()
         elif wire.runs:
-            if ui.button((336, ui.H - 122, 364, 96), "Start game", n > 1 and wire.on, True, 36):
+            if ui.button((336, ui.H - 122, 364, 96), "Start game", self.enough and wire.on, True, 36):
                 wire.say(t="start")
         elif not self.message:
             ui.text(f"Waiting for {wire.runner} to start…", W / 2, ui.H - 176, "bold", 30, BRASS, "center")
@@ -2160,7 +2525,7 @@ class OnlineLobby(RummyOptions, Lobby):
 
 # ---- the app -----------------------------------------------------------------------------
 class Phone(A.App):
-    TABLES = {"rummy": RummyTable, "holdem": HoldemTable, "domino": DominoTable}
+    TABLES = {"rummy": RummyTable, "holdem": HoldemTable, "domino": DominoTable, "spades": SpadesTable}
     help_hands = False                  # which page of the rules of Hold 'Em is open
 
     def __init__(self, platform, size=(1080, 2340, 0, 0)):
@@ -2169,6 +2534,7 @@ class Phone(A.App):
         self.ui.fit_to(*size)
         self.settings = A.Settings()
         self.ui.skins = Skins(self.settings, A.settings_path().with_name("skins"), self.load_skin)
+        self.ui.emotes = Emotes(self, Emojis(A.settings_path().with_name("emojis")))
         self.sounds = Sounds(self.settings, platform)
         self.ui.on_tap = lambda: self.sounds.play("tap")
         self.records = Records(A.settings_path().with_name("records.json"))
@@ -2201,6 +2567,9 @@ class Phone(A.App):
 
     def go_domino(self):
         self.overlay, self.scene = None, DominoSetup(self)
+
+    def go_spades(self):
+        self.overlay, self.scene = None, SpadesSetup(self)
 
     def go_lobby(self, note=""):
         self.overlay, self.scene = None, OnlineLobby(self, note)
@@ -2273,7 +2642,9 @@ class Phone(A.App):
             self.draw_prize(dt)
             return
         ui.shade(150)
-        if self.overlay == "dice":
+        if self.overlay == "emojis":
+            ui.emotes.draw_picker()
+        elif self.overlay == "dice":
             self.scene.draw_picker(dt)
         elif self.overlay == "records":
             self.draw_records()
@@ -2384,7 +2755,10 @@ class Phone(A.App):
             ui.chat(lines, 50, bottom, 620, bottom - top - 10, 30, INK, FADED, line.looks)
         else:
             ui.text("Nobody has said anything yet.", 50, top + 44, "ui", 28, FADED)
-        if ui.field((50, bottom + 10, 620, 80), "", "Say something") and line.on:
+        room = 90 if ui.emotes else 0
+        if room and ui.emotes.button((590, bottom + 10, 80, 80), "hall" if self.in_hall else "room"):
+            return
+        if ui.field((50, bottom + 10, 620 - room, 80), "", "Say something") and line.on:
             ui.ask("Say something", "", 200, lambda text, hall=self.in_hall: line.talk(text, hall))
         self.close_button("Back to game")
 

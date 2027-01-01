@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [test_rules, test_holdem, test_holdem_table, test_holdem_net, test_purses, test_app, test_net, test_server, test_update, test_mobile, test_rummy, test_rummy_table, test_rummy_net, test_home, test_show, test_wins, test_banners, test_domino, test_domino_table, test_domino_net]
+        part: [test_rules, test_holdem, test_holdem_table, test_holdem_net, test_purses, test_app, test_net, test_server, test_update, test_mobile, test_rummy, test_rummy_table, test_rummy_net, test_home, test_show, test_wins, test_banners, test_domino, test_domino_table, test_domino_net, test_spades, test_spades_table, test_spades_net, test_emojis]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

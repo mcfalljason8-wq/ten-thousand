@@ -149,6 +149,26 @@ def test_computers_fill_the_table_and_partners_stay_together(still):
     assert len(alone.match.game.hands) == 4
 
 
+@pytest.mark.parametrize("game", ["rummy", "holdem", "domino", "spades"])
+def test_what_is_sent_shows_one_moment(still, game):
+    """Messages wait until they can be sent. The game going on meanwhile does not change them."""
+    ann = Guest(still, "Ann")
+    ann.person.games.add(game)
+    ann.say(t="create", game=game, rules={})
+    for _ in range(3):
+        ann.say(t="computer")
+    ann.say(t="start")
+    room = ann.person.room
+    for msg in (ann.last("start")["view"], room.view(0), room.view(None, True)):
+        parts = [msg]
+        while parts:
+            part = parts.pop()
+            parts += part.values() if isinstance(part, dict) else part if isinstance(part, (list, tuple)) else ()
+            if isinstance(part, list):
+                part.append("x")
+    assert '"x"' not in json.dumps(room.match.view(0, True))
+
+
 def test_who_fits_at_the_table(still):
     room, guests = full(still, "Ann", "Bo", "Cy", "Di", start=False)
     guests[0].say(t="computer")
@@ -336,13 +356,20 @@ def test_coming_back_and_looking_on(world, place, quick, over):  # noqa: F811
     until(lambda: getattr(cy.scene, "where", "") == "hall", *apps, cy)
 
 
-def test_thrown_out_and_straight_back(world, place, quick, monkeypatch):  # noqa: F811
+def test_thrown_out_and_straight_back(world, place, quick):  # noqa: F811
     """Losing the line in the middle of a game, again and again, changes nothing about it."""
-    monkeypatch.setattr(S, "TALK", (8, 4))
     apps = spades(world, place, target=50)
-    tables = [a.scene for a in apps]
-    play(apps, lambda: all(isinstance(a.scene, T.SpadesTable) and a.scene.mode == "over" and a.scene.game.winners for a in apps))
+    tables, cuts = [a.scene for a in apps], [8, 20, 21, 50]
+
+    def cut():
+        """Nothing more is heard from them on this line."""
+        if cuts and place.room.match.step > cuts[0]:
+            cuts.pop(0)
+            for person in list(place.server.people):
+                place.loop.call_soon_threadsafe(setattr, person, "lost", True)
+    play(apps, lambda: cut() or all(isinstance(a.scene, T.SpadesTable) and a.scene.mode == "over" and a.scene.game.winners for a in apps))
     assert any(a.scene not in tables for a in apps), "it did happen"
+    assert not cuts
     same(apps, place)
 
 

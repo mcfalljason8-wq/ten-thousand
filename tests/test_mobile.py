@@ -9,6 +9,7 @@ import pytest
 from tests import test_domino_net as DN
 from tests import test_net as N
 from tests import test_rummy_net as RN
+from tests import test_spades_net as SN
 from tests.test_net import place, tick, until, world  # noqa: F401
 from tenthousand import app as A
 from tenthousand import domino as D
@@ -17,10 +18,14 @@ from tenthousand import domino_table as DT
 from tenthousand import holdem as H
 from tenthousand import holdem_match as HM
 from tenthousand import mobile as M
+from tenthousand import emojis as E
 from tenthousand import net, update
 from tenthousand import rummy as R
 from tenthousand import rummy_ai as AI
 from tenthousand import rummy_table as T
+from tenthousand import spades as G
+from tenthousand import spades_ai as GA
+from tenthousand import spades_table as GT
 from tenthousand.rules import Rules
 from tools.phone import Platform
 
@@ -378,6 +383,168 @@ def test_choosing_dominoes_in_the_lobby(world, place):
     touch.phone.close()
 
 
+@pytest.mark.parametrize("size, jokers", [((1080, 2340), True), ((720, 1280), False), ((1600, 2000), True)])
+def test_spades_by_touch(touch, size, jokers):
+    touch.size, rng = size, random.Random(4)
+    phone = touch.phone
+    phone.settings.spades.update(jokers=jokers, target=250)
+    touch.go(1, "back")
+    touch.tap("Spades")
+    assert "Add computer" not in touch.labels()
+    touch.tap("Medium")
+    touch.tap("Start game")
+    s, g, ui, blind = phone.scene, phone.scene.game, phone.ui, 0
+    assert isinstance(s, M.SpadesTable) and s.level is GA.LEVELS["medium"] and g.jokers == jokers
+
+    def press(card):
+        x, y = next((x, y) for c, x, y in s.hand_spots() if c == card)
+        at = "{} {}".format(*ui.pt(x + 14, y + 30))
+        touch.go(1, f"down {at}", dt=0)
+        touch.go(1, f"up\ntap {at}", dt=0)
+    for _ in range(40_000):
+        if s.mode == "over":
+            touch.go()
+            if g.winners:
+                break
+            if not blind:
+                g.totals[:] = [-30, 90]
+            touch.tap("Next hand")
+        elif s.bidding:
+            if g.may_blind(0):
+                blind += 1
+                assert not s.seen and "Your bid" not in touch.labels()
+                touch.tap("Look at my cards")
+            else:
+                n = GA.choose_bid(g, rng, GA.HARD)
+                touch.tap("Nil" if n == 0 else f"{n}")
+                touch.tap("Bid nil: no trick" if n == 0 else f"Bid {n}")
+                assert g.bids[0] == n
+        elif s.mine:
+            card, legal = GA.choose(g, rng, GA.HARD), g.legal()
+            wrong = [c for c in g.hands[0] if c not in legal]
+            if wrong:
+                press(rng.choice(wrong))
+                assert s.toast and s.picked is None and len(g.hands[0]) == len(legal) + len(wrong)
+            press(card)
+            assert s.picked == card and card in g.hands[0], "the first tap only picks it"
+            press(card) if rng.random() < .5 else touch.tap("Play it")
+            assert card not in g.hands[0]
+        else:
+            touch.go()
+    assert g.winners and blind
+    touch.tap("Play again")
+    assert isinstance(phone.scene, M.SpadesTable) and phone.scene is not s
+    touch.tap("Scores")
+    touch.tap("Close")
+    touch.go(1, "back")
+    touch.tap("End game, change setup")
+    touch.tap("Rules")
+    touch.tap("Back")
+    touch.tap("300")
+    assert phone.settings.spades["target"] == 300
+    touch.go(1, "back")
+    assert isinstance(phone.scene, M.Home)
+
+
+@pytest.mark.parametrize("phone_runs", [True, False])
+def test_spades_phone_against_pc(world, place, monkeypatch, phone_runs):
+    monkeypatch.setattr(SN.SM, "PACE", dict.fromkeys(SN.SM.PACE, .01))
+    monkeypatch.setattr(SN.S, "TALK", (10_000, 1000))
+    touch, kinds = Touch(), []
+
+    def make():
+        kinds.append(1)
+        app = touch.phone if (len(kinds) == 1) == phone_runs else world()
+        app.settings.game = "spades"
+        app.settings.spades.update(target=100, jokers=True)
+        return app
+    apps = N.connect(None, place, ("Ann", "Bo"), Rules(), 2, make)
+    touch.go()
+    assert "Ann and Computer" in touch.labels(), "who plays with whom"
+    if phone_runs:
+        before = [p[0] for p in touch.phone.line.players]
+        touch.tap("Change partners")
+        until(lambda: [p[0] for p in touch.phone.line.players] != before, *apps)
+    apps[0].scene.wire.say(t="start")
+    until(lambda: all(isinstance(a.scene, GT.SpadesTable) for a in apps), *apps)
+    assert isinstance(touch.phone.scene, M.SpadesTable)
+    SN.play(apps, lambda: all(a.scene.mode == "over" and a.scene.game.winners for a in apps))
+    SN.same(apps, place)
+    touch.go(3)
+    touch.phone.close()
+
+
+def test_choosing_spades_in_the_lobby(world, place):
+    touch = Touch()
+    N.enter(touch.phone, place, "Ann")
+    until(lambda: touch.phone.scene.where == "hall", touch.phone)
+    touch.tap("New game")
+    touch.tap("Spades")
+    touch.tap("Hard")
+    touch.tap("Open game")
+    until(lambda: touch.phone.scene.where == "room", touch.phone)
+    assert place.room.rules.level == "hard"
+    touch.tap("Rules")
+    touch.tap("Back")
+    touch.tap("Start game")
+    until(lambda: isinstance(touch.phone.scene, M.SpadesTable), touch.phone)
+    touch.phone.close()
+
+
+def test_emojis_on_the_phone(world, place, tmp_path):
+    """From the server to the phone, to a PC and back, in the lobby and over a table."""
+    from tests.test_emojis import make          # which needs this file
+    place.server.emojis = E.Folder(make(tmp_path / "em"))
+    pc, touch = world(), Touch()
+    phone = touch.phone
+    N.enter(phone, place, "Ann")
+    N.enter(pc, place, "Bo")
+    until(lambda: phone.ui.emotes and pc.ui.emotes, phone, pc)
+    about = phone.ui.emotes.emojis.all["happy-ace"]
+
+    def drawn():
+        touch.go(dt=.001)
+        return [line.split("\t")[1:] for line in touch.out.split("\n") if line.startswith("E\t")]
+
+    def press(at):
+        x, y = (float(v) for v in at[:2])
+        touch.go(1, f"down {x} {y}", dt=.001)
+        touch.go(1, f"tap {x} {y}", dt=.001)
+    press(drawn()[0])                                   # the button next to the chat
+    assert phone.overlay == "emojis"
+    press(drawn()[-1])
+    assert phone.overlay is None
+    until(lambda: "Ann" in pc.ui.emotes.now and "Ann" in phone.ui.emotes.now, phone, pc)
+    assert ("sound", f"happy-ace-{about.digest}.sound") in touch.platform.log
+    until(lambda: not phone.ui.emotes.now, phone, pc)
+    phone.settings.sound = False
+    touch.platform.log.clear()
+    pc.ui.emotes.to = "hall"
+    pc.ui.emotes.send("happy-ace")
+    until(lambda: "Bo" in phone.ui.emotes.now, phone, pc)
+    assert not touch.platform.log
+    size = touch.size
+    for go in (phone.go_setup, phone.go_rummy, phone.go_holdem, phone.go_domino, phone.go_spades):
+        go()
+        touch.tap("Start game")
+        touch.go(1, f"tap {size[0] / 2} {size[1] / 2}")
+        phone.intro = None
+        small = drawn()
+        assert len(small) == 1, go
+        press(small[0])
+        assert phone.overlay == "emojis", go
+        press(drawn()[-1])
+        assert phone.overlay is None and max(float(a[2]) for a in drawn()) < 600
+        touch.go(3)
+        large = max(drawn(), key=lambda a: float(a[2]))
+        assert float(large[2]) > 400 and large[7] == f"emoji-{about.digest}"
+        half = float(large[2]) / 2
+        assert half <= float(large[0]) <= size[0] - half and half <= float(large[1]) <= size[1] - half
+        touch.platform.paint(A.pygame.Surface(size).convert_alpha(), touch.out)
+        until(lambda: not phone.ui.emotes.now, phone, pc)
+    phone.close()
+
+
 @pytest.mark.parametrize("phone_runs", [True, False])
 def test_rummy_phone_against_pc(world, place, monkeypatch, phone_runs):
     monkeypatch.setattr(RN.RM, "PACE", dict.fromkeys(RN.RM.PACE, .01))
@@ -605,7 +772,7 @@ def test_holdem_phone_against_pc(world, place, monkeypatch, pro):
     phone.close()
 
 
-@pytest.mark.parametrize("game", ["dice", "rummy", "holdem"])
+@pytest.mark.parametrize("game", ["dice", "rummy", "holdem", "spades"])
 def test_watching_on_the_phone(world, place, game):
     touch, pc = Touch(), world()
     phone = touch.phone
@@ -797,6 +964,45 @@ def test_every_screen_stays_on_the_page(touch):
             for cards.wait, cards.news in ((9, ["WWWWWWWWWWWW took the queen of diamonds and 10 more."] * 3), (0, [])):
                 for phone.overlay in (None, "chat", "menu", "scoring", "pad"):
                     check()
+        seats, wire.game, wire.rules = wire.players, "spades", SN.SM.SpadesRules(10_000, "medium", True)
+        wire.players = [["WWWWWWWWWWWW", i > 2, (1, 2, 3), (4, 5, 6), i != 1] for i in range(4)]
+        wire.holding, phone.overlay = [""] * 4, None
+        for wire.room, phone.scene in ((1, M.OnlineLobby(phone)),):
+            check()
+        for wire.you in (0, 1, -1):
+            wire.watching = wire.you < 0
+            match = SN.SM.SpadesMatch([p[0] for p in wire.players], wire.rules, lambda: 0, random.Random(3))
+            game = match.game
+            game.totals, game.bags = [-1230, 9_990], [9, 9]
+            game.looked = [True, False, True, True]
+            for step in range(3):
+                wire.view = match.view(wire.you if wire.you >= 0 else None, True)
+                cards = phone.scene = M.SpadesTable.online(phone, wire)
+                cards.wait, cards.news, cards.toast = 0, ["WWWWWWWWWWWW & WWWWWWWWWWWW made their bid of 13."], ["WWWWWWWWWWWW & WWWWWWWWWWWW made their bid of 13.", 9]
+                for phone.overlay in (None, "chat", "menu", "scoring", "pad"):
+                    check()
+                phone.overlay = None
+                if step == 0:
+                    for n in (13, 0, 13):
+                        game.looked[game.current] = True
+                        game.bid(n)
+                elif step == 1:
+                    game.looked[game.current] = True
+                    game.bid(0)
+                    while game.phase != G.OVER:
+                        game.play(game.legal()[0])
+            check()
+            cards.game.winner, cards.details, cards.broken = 1, True, 3
+            check()
+        wire.players, wire.you, wire.watching, wire.holding = seats, 1, False, []
+        phone.go_spades()
+        phone.settings.spades.update(target=10_000)
+        for phone.settings.spades["level"] in GA.LEVELS:
+            check()
+        lobby = phone.scene = M.OnlineLobby(phone)
+        wire.room, lobby.view, phone.settings.game = None, "new", "spades"
+        check()
+        wire.room, lobby.view, phone.settings.game = 1, "", "dice"
         phone.overlay, wire.game, wire.rules = None, "dice", Rules()
         cards = phone.scene = M.RummyTable(phone, ["WWWWWWWWWWWW"] * 6, 100_000, random.Random(1), "medium", True)
         cards.game.hands[0] = [*range(20)]
@@ -1024,6 +1230,15 @@ for _ in range(20000):
     elif t.steps: t.steps[0][1]()
 assert t.game.winners
 for phone.overlay in ("menu", "scoring", "pad"): go()
+phone.overlay = None; phone.go_spades(); go()
+t = phone.scene = mobile.SpadesTable(phone, ["A", "B", "C", "D"], 100, "hard", True)
+for _ in range(40000):
+    go()
+    if t.mode == "over" and t.game.winners: break
+    elif t.mode == "over": t.next_hand()
+    elif t.mine: t.think()
+assert t.game.winners
+for phone.overlay in ("menu", "scoring", "pad", "emojis"): go()
 phone.settings.token = "t"; phone.overlay = None; phone.go_lobby("why"); go(); phone.settings.server = "x y"; phone.scene.connect(); go(3 and ""); go(); phone.close()
 """
     env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'android/app/src/main/python'}{__import__('os').pathsep}{ROOT}"}

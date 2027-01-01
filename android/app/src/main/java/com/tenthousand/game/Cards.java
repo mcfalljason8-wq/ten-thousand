@@ -117,6 +117,10 @@ final class Cards {
             c.restore();
             return b;
         }
+        if (card >= 52) {
+            joker(c, card == 53, w, t);
+            return b;
+        }
         int suit = card / 13, rank = card % 13 + 1, ink = suit == HEARTS || suit == DIAMONDS ? RED : BLACK;
         for (int k = 0; k < 2; k++) {
             write(c, RANKS[rank], "bold", w * .27f, w * .145f, w * .17f, ink, w * .22f);
@@ -136,6 +140,34 @@ final class Cards {
                 pip(c, suit, w * (.33f + .17f * PIPS[rank][k]), t * (.17f + .11f * PIPS[rank][k + 1]), w * .17f, ink);
         }
         return b;
+    }
+
+    /** The two highest spades of a deck with jokers: a fool's cap, in colors for the big one. */
+    private void joker(Canvas c, boolean big, float w, float t) {
+        int ink = big ? RED : BLACK, rim = big ? 0xffdea63a : 0xff9698a0;
+        int[] horns = big ? new int[]{0xffc6282c, 0xff3060b0, 0xffdea63a} : new int[]{0xff464852, 0xff464852, 0xff82848e};
+        for (int k = 0; k < 2; k++) {
+            for (int i = 0; i < 5; i++) write(c, "JOKER".substring(i, i + 1), "bold", w * .14f, w * .13f, w * (.14f + .135f * i), ink, w);
+            pip(c, SPADES, w * .13f, w * .86f, w * .15f, BLACK);
+            c.rotate(180, w / 2, t / 2);
+        }
+        float x = w / 2, y = t * .47f;
+        for (int side = -1; side < 2; side += 2)
+            cap(c, x, y, w, horns[(side + 1) / 2], rim, .3f * side, -.01f, .19f * side, .17f, .2f * side, .05f, .3f * side, -.01f,
+                    .21f * side, -.12f, .08f * side, -.05f, 0, .17f);
+        cap(c, x, y, w, horns[2], rim, 0, -.25f, -.1f, .17f, -.08f, -.04f, 0, -.25f, .08f, -.04f, .1f, .17f);
+        plate(c, x - .19f * w, y + .15f * w, x + .19f * w, y + .225f * w, w * .03f, ink);
+        write(c, big ? "BIG" : "LITTLE", "bold", w * .13f, x, y + .33f * w, ink, w * .5f);
+    }
+
+    /** One horn of the cap, with a bell at its tip. */
+    private void cap(Canvas c, float x, float y, float w, int color, int bell, float tipX, float tipY, float... at) {
+        Path p = new Path();
+        shape(p, x, y, w, at);
+        fill.setColor(color);
+        c.drawPath(p, fill);
+        fill.setColor(bell);
+        c.drawCircle(x + tipX * w, y + tipY * w, w * .042f, fill);
     }
 
     private void plate(Canvas c, float x1, float y1, float x2, float y2, float r, int color) {
