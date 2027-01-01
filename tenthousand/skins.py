@@ -105,6 +105,15 @@ class Skins:
                 if name == line.name and time.monotonic() - self.asked.get("claim " + s, -99) > 30:
                     self.asked["claim " + s] = time.monotonic()
                     self.claim(line, s)
+        if "earn" in line.can and any(name == line.name for name, _ in cfg.deeds):
+            owed = [[name, deed] for name, deed in cfg.deeds if name != line.name or deed not in line.deeds]
+            if owed != cfg.deeds:
+                cfg.deeds = owed
+                cfg.save()
+            for name, deed in owed:             # done while there was no connection
+                if name == line.name and time.monotonic() - self.asked.get("earn " + deed, -99) > 30:
+                    self.asked["earn " + deed] = time.monotonic()
+                    line.say(t="earn", what=deed)
         if line.skins is not None:
             skins, wear, hold, show, tops = line.skins
             line.skins = None
@@ -143,6 +152,10 @@ class Skins:
         if "sets" in line.can:
             game, level = SETS[s]
             line.say(t="beat", game=game, level=level)
+
+    def signature(self, skin):
+        """Whether it is an avatar that was made for someone, and has a large picture for the show around a game."""
+        return bool(skin) and skin in self.settings.large and not set_of(skin) and self.get(skin) is not None
 
     def forget(self):
         """Signed out: they belong to the account."""

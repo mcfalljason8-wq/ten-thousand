@@ -222,3 +222,50 @@ def test_sizes_of_pictures():
     assert net.size_of(webp) == (1, 1) and net.size_of(lossless) == (800, 400) and net.size_of(extended) == (1200, 790)
     assert net.size_of(picture(100, 64)) == (100, 64) and net.size_of(b"GIF89a") is None
     assert net.read_large(extended) and not net.read_large(webp) and not net.read_large(extended + bytes(700_000))
+
+
+@pytest.mark.parametrize("phone", (False, True))
+def test_an_avatar_made_for_someone(world, place, tmp_path, monkeypatch, phone):  # noqa: F811
+    """It is revealed once, together with their emoji, and then shown around every game instead of what they play with."""
+    from tenthousand import emojis as E
+    from tests.test_emojis import SIZES, make
+    folder = tmp_path / "skins"
+    folder.mkdir()
+    (folder / "ann.png").write_bytes(picture())
+    (folder / "plain.png").write_bytes(picture(70, 70))
+    (folder / "large.png").write_bytes(picture(600, 600))
+    (folder / "avatars.json").write_text(json.dumps({"ann": {"picture": "ann.png", "large": "large.png", "for": ["Ann"]},
+                                                     "plain": {"picture": "plain.png", "for": ["Bo"]}}))
+    place.server.skins = server.Skins(folder)
+    touch = Touch() if phone else None
+    made = []
+
+    def app():
+        made.append(1)
+        return touch.phone if phone and len(made) == 1 else world()
+    a, b = N.connect(None, place, make=app)
+    place.server.emojis = E.Folder(make(tmp_path / "em", name="Her Own", notes=SIZES + "Only for: Ann\nReveal: Your signature emoji and avatar!"))
+    for p in place.server.people:           # she is here already when it is added
+        place.server.emojis.tell(p, place.server.gifts)
+    until(lambda: a.overlay == "gift", a, b)
+    assert a.gift.kind == "own" and a.gift.avatar == "ann" and a.gift.when == "Your signature emoji and avatar!"
+    for _ in range(50):
+        tick(a, b, dt=.05)
+    assert a.overlay == "gift" and not b.overlay
+    w, h, wide = a.gift.page
+    tick(a, click=(w / 2, h / 2))
+    tick(a, click=(500, 740) if wide else (200, h - 80))
+    assert not a.overlay
+    until(lambda: place.server.gifts.told == {"ann": ["her-own"]}, a, b)
+    until(lambda: b.ui.skins.big("ann") is not b.ui.skins.get("ann"), a, b)
+    a.scene.wire.say(t="start")
+    until(lambda: a.intro and b.intro, a, b)
+    for x in (a, b):
+        assert [(p.kind, p.skin) for p in x.intro.players] == [("face", "ann"), ("dice", "")], "his has no large one"
+    for _ in range(140):
+        for x in (a, b):
+            x.intro and x.intro.draw(.05)
+    podium = show.Podium(b, [show.Entry("Ann", "", "cards", "", (), "5", 1), show.Entry("Bo", "", "cards", "", (), "3", 2)], "Ann wins!")
+    assert podium.cards and podium.players[0].kind == "face"
+    for _ in range(100):
+        podium.draw(.05)

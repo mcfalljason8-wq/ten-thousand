@@ -4,7 +4,8 @@
                               README.txt                may say "Frame size: 256 x 256", "Frames: 12" and "Frame duration: 200 ms"
 One that is only given out on certain days has a line there like "Limited edition unlock: January 1, 2027", or with two days, the
 first and the last. Whoever is signed in then may use it from then on (gifts.py), and everyone else sees it when they do.
-With a line like "Only for: Ann, Bo" only these accounts can use it.
+With a line like "Only for: Ann, Bo" only these accounts can use it, and with "Reveal: Your signature emoji is here" as well they
+are shown it once, with these words. With "Earned by: royal flush" it is for whoever has done that.
 In the chat an emoji is a line with nothing but :its name:, and that is what older versions show.
 The server hands them out in parts; a device keeps them. No drawing in here."""
 import base64
@@ -18,7 +19,7 @@ from collections import namedtuple
 from datetime import date
 
 from .accounts import key_of
-from .gifts import in_words
+from .gifts import DEEDS, in_words
 from .net import read_text, size_of
 
 log = logging.getLogger("tenthousand")
@@ -91,6 +92,23 @@ def read_owners(folder):
     return None
 
 
+def read_note(folder, what):
+    """What follows "what:" in the notes of the emoji in this folder, or "" if nothing does."""
+    for path in sorted(p for p in folder.iterdir() if p.suffix.lower() == ".txt"):
+        line = re.search(rf"^\W*{what}[ \t]*:(.*)$", path.read_text("utf-8-sig", "replace"), re.IGNORECASE | re.MULTILINE)
+        if line:
+            return line[1].strip()
+    return ""
+
+
+def read_deed(folder):
+    """What the emoji in this folder is earned with, None if it is not, or a ValueError."""
+    deed = read_note(folder, "earned by").strip(" .").lower()
+    if deed and deed not in DEEDS:
+        raise ValueError(f"it cannot be earned by {deed}, only by {' or '.join(DEEDS)}")
+    return deed or None
+
+
 def read_folder(folder):
     """(key, About, sheet, sound) of the emoji in this folder, or a ValueError that says what is wrong."""
     files = sorted(p for p in folder.iterdir() if p.is_file())
@@ -127,6 +145,8 @@ class Folder:
         self.folder, self.seen, self.all, self.data = folder, None, {}, {}      # data: key -> {"sheet": bytes, "sound": bytes}
         self.limited = {}                       # key -> the first and the last day it is given out
         self.only = {}                          # key -> the accounts it is for, and nobody else
+        self.earned = {}                        # key -> what it is earned with
+        self.reveal = {}                        # key -> what those it is for are told, once
         self.look()
 
     def look(self):
@@ -138,10 +158,11 @@ class Folder:
             folders, stamp = [], []
         if stamp == self.seen:
             return False
-        self.seen, found, data, limited, only = stamp, {}, {}, {}, {}
+        self.seen, found, data, limited, only, earned, reveal = stamp, {}, {}, {}, {}, {}, {}
         for folder in folders[:MOST]:
             try:
-                days, owners, (key, about, sheet, sound) = read_days(folder), read_owners(folder), read_folder(folder)
+                days, owners, deed, words = read_days(folder), read_owners(folder), read_deed(folder), read_note(folder, "reveal")[:60]
+                key, about, sheet, sound = read_folder(folder)
             except (OSError, ValueError) as e:
                 log.error("the emoji %s is not usable: %s", folder.name, e)
                 if isinstance(e, OSError):      # still being copied
@@ -152,9 +173,13 @@ class Folder:
                 limited[key] = days
             if owners:
                 only[key] = owners
-        if (found, limited, only) == (self.all, self.limited, self.only):
+            if deed:
+                earned[key] = deed
+            if owners and words:
+                reveal[key] = words
+        if (found, limited, only, earned, reveal) == (self.all, self.limited, self.only, self.earned, self.reveal):
             return False
-        self.all, self.data, self.limited, self.only = found, data, limited, only
+        self.all, self.data, self.limited, self.only, self.earned, self.reveal = found, data, limited, only, earned, reveal
         log.info("emojis: %s", ", ".join(about.name for about in found.values()) or "none")
         return True
 
@@ -163,14 +188,22 @@ class Folder:
             return
         locked = [key for key in self.all if not self.may(person.key, key, gifts)]
         if "gifts" in person.can:
-            person.send(t="gifts", locked=locked, news=[[key, in_words(self.limited[key])] for key in gifts.news(person.key, self.limited)])
+            person.send(t="gifts", locked=locked, news=[[key, in_words(self.limited[key])] for key in gifts.news(person.key, self.limited)],
+                        awards=self.awards(person.key, gifts), deeds=[deed for deed in DEEDS if gifts.has(person.key, deed)])
             person.send(t="emojis", all=self.all)
         else:                                   # it would offer them all
             person.send(t="emojis", all={key: about for key, about in self.all.items() if key not in locked})
 
+    def awards(self, who, gifts):
+        """[[key, kind, what to say]] of the others that are theirs and that they were not shown yet."""
+        new = [key for key in self.all if self.may(who, key, gifts) and key not in gifts.told.get(who, [])]
+        return ([[key, "earned", DEEDS[self.earned[key]]] for key in new if key in self.earned]
+                + [[key, "own", self.reveal[key]] for key in new if key in self.reveal and key not in self.earned])
+
     def may(self, who, key, gifts):
         """Whether this account can use it."""
-        return (key not in self.limited or gifts.has(who, key)) and who in self.only.get(key, (who,))
+        return ((key not in self.limited or gifts.has(who, key)) and (key not in self.earned or gifts.has(who, self.earned[key]))
+                and who in self.only.get(key, (who,)))
 
     def locked(self, text, who, gifts):
         """Whether this line of the chat is an emoji that they do not have."""
@@ -194,7 +227,7 @@ class Emojis:
         self.ready = None                       # what "all" found, until something changes
         self.failed = set()                     # digests that did not arrive as they should
         self.locked = set()                     # those we can see, but not use
-        self.news = []                          # [(key, when it was given out)] of those we got and were not shown yet
+        self.news = []                          # [(key, kind, when it was given out or what to say)] of those we got and were not shown yet
         with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
             self.sent = read_all(json.loads((kept / "emojis.json").read_text("utf-8")))
             self.locked = set(json.loads((kept / "locked.json").read_text("utf-8")))
@@ -242,7 +275,7 @@ class Emojis:
         if self.coming and (self.coming[0] is not line or time.monotonic() - self.coming[4] > self.WAIT):
             self.coming = None
         if not self.coming and "emojis" in line.can:
-            first = [key for key, _ in self.news if key in self.sent]       # we are about to be shown those
+            first = [key for key, *_ in self.news if key in self.sent]       # we are about to be shown those
             key = next((key for key, about in [*((key, self.sent[key]) for key in first), *self.sent.items()] if about.digest not in self.failed and not self.here(key)), None)
             if key:
                 self.coming = [line, key, "sheet", {"sheet": b"", "sound": b""}, 0]

@@ -117,6 +117,12 @@ class Holdem:
         return [p for p in ((start + 1 + k) % n for k in range(n)) if p in self.dealt]
 
     @property
+    def royals(self):
+        """Who has a royal flush and has not folded, whether they have to show it or not."""
+        return [p for p in self.live if len(self.board) > 2 and all(c < 52 for c in self.hands[p])
+                and strength(self.hands[p] + self.board) == (STRAIGHT_FLUSH, 14)]
+
+    @property
     def live(self):
         """Who has not folded."""
         return [p for p in self.dealt if p not in self.folded]

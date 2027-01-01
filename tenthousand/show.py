@@ -19,7 +19,7 @@ PLACES = {1: "1st", 2: "2nd", 3: "3rd"}
 NIGHT, GOLD, WHITE = (15, 11, 20), (255, 214, 110), (255, 250, 236)
 CONFETTI = (BRASS, CREAM, (206, 78, 62), (62, 152, 144), (120, 134, 200))
 
-# kind: "dice", "cards" or "bone", the back of a domino; skin: the picture on them; paint: body and pips of the dice without one.
+# kind: "dice", "cards", "bone", the back of a domino, or "face", an avatar that was made for them; skin: the picture on them; paint: body and pips of the dice without one.
 Entry = namedtuple("Entry", "name note kind skin paint score place", defaults=("", 0))
 
 
@@ -43,7 +43,9 @@ def blend(a, b, u):
 class Stage:
     def __init__(self, app, players):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
-        self.players = players
+        self.cards = bool(players) and players[0].kind == "cards"
+        avatars = [app.avatar(p.name) for p in players]
+        self.players = [p._replace(kind="face", skin=skin) if skin else p for p, skin in zip(players, avatars)]
         self.t, self.cues = 0.0, []             # cues: (when, what happens), in order
         self.jolt = self.flash = 0.0
         self.bits = []                          # sparks: [x, y, vx, vy, seconds left, color, size]
@@ -117,6 +119,8 @@ class Stage:
         ui, base = self.ui, base or size
         if p.kind == "tile":                    # its paint is the tile and the colors
             ui.bone(*p.paint, x, y, size * .5, turn + 8 * math.sin(self.t * 1.3 + len(p.name)), alpha)
+        elif p.kind == "face":
+            ui.picture("dice", p.skin, x, y, base * (.8 if self.cards else 1), size / base, turn, alpha)
         elif p.kind == "dice" and not ui.skins.get(p.skin):
             r = dice3d.rot((.35, 1, .3), self.t * 1.5 + len(p.name))
             ui.big_die(x, y, size * .56, dice3d.mul(r, dice3d.FACE_UP[5]), *p.paint)
@@ -168,7 +172,7 @@ class Versus(Stage):
     def slots(self):
         """[(x, y, size, y of the name, size of the name, width of the name)] for all of them together."""
         w, h, wide = self.page
-        n, cards = len(self.players), self.players[0].kind == "cards"
+        n, cards = len(self.players), self.cards
         if wide and n == 2:
             return [(x, 378, 430, 646, 50, 520) for x in (310, 970)]
         if wide:
@@ -363,17 +367,24 @@ class Prize(Stage):
 
 
 class Gift(Stage):
-    """An emoji that is only given out on certain days was obtained: it lands, and plays once."""
+    """An emoji that not everybody has was obtained: it lands, and plays once. kind: "day" for one that is only given out on
+    certain days, "earned" for something rare, "own" for one that was made for them, perhaps with an avatar."""
     LANDS, FROM = .9, 1.5                       # when
+    SAYS = {"day": ("One time only!", "You have obtained a one-time-only emoji", (44, 150, 88)),
+            "earned": ("Legendary!", "You have earned a legendary emoji", (150, 96, 20)),
+            "own": ("Just for you!", "", (78, 62, 190))}
 
-    def __init__(self, app, key, when):
+    def __init__(self, app, key, when, kind="day", avatar=""):
         super().__init__(app, [])
-        self.key, self.when = key, when
+        self.key, self.when, self.kind, self.avatar = key, when, kind, avatar
         self.name, self.plays = app.ui.emotes.emojis.all[key].name, app.ui.emotes.length(key)
         self.end = self.FROM + self.plays
         self.cue(0, lambda: self.sounds.play("drums", .8))
         self.cue(self.LANDS, lambda: self.sounds.play("whoosh", .6))
         self.cue(self.LANDS + .24, lambda: self.slam(*self.middle[:2], GOLD))
+        if avatar:                              # lands beside it
+            self.cue(self.LANDS + .3, lambda: self.sounds.play("whoosh", .6))
+            self.cue(self.LANDS + .54, lambda: self.slam(*self.beside[1], GOLD, .8))
         self.play()
 
     def play(self):
@@ -392,6 +403,15 @@ class Gift(Stage):
         """(x, y, size)"""
         w, h, wide = self.page
         return (640, 392, 400) if wide else (w / 2, h * .45, 560)
+
+    @property
+    def beside(self):
+        """Where the emoji is and where the avatar, and the size of both."""
+        x, y, size = self.middle
+        if not self.avatar:
+            return (x, y), None, size
+        apart, size = (225, 380) if self.page[2] else (172, 330)
+        return (x - apart, y), (x + apart, y), size
 
     def draw(self, dt):
         """True when they have seen it."""
@@ -412,10 +432,16 @@ class Gift(Stage):
         return ui.button(yes, "It's mine!", True, True, size, (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_ESCAPE))
 
     def paint(self):
-        ui, (w, h, wide), (x, y, size) = self.ui, self.page, self.middle
-        self.rays(x, y, (44, 150, 88))
-        self.big_text("One time only!", w / 2, 78 if wide else 100, 80 if wide else 92, GOLD, w - 60, 255, (20, 60, 34))
-        ui.text("You have obtained a one-time-only emoji", w / 2, 146 if wide else 188, "bold", 25 if wide else 33, WHITE, "center")
+        ui, (w, h, wide), (title, line, color) = self.ui, self.page, self.SAYS[self.kind]
+        self.rays(*self.middle[:2], color)
+        (x, y), other, size = self.beside
+        self.big_text(title, w / 2, 78 if wide else 100, 80 if wide else 92, GOLD, w - 60, 255, blend(NIGHT, color, .4))
+        line, big = line or self.when, 25 if wide else 33
+        ui.text(line, w / 2, 146 if wide else 188, "bold", min(big, big * (w - 50) / max(1, ui.width(line, "bold", big))), WHITE, "center")
+        fall = min(1, (self.t - self.LANDS - .3) / .24)
+        if other and fall > 0:
+            ui.glow(*other, size * .8, GOLD, .5 * fall)
+            ui.picture("dice", self.avatar, other[0], other[1] + 4 * math.sin(self.t * 1.7 + 2) * (fall == 1), size, between(2.2, 1, fall * fall))
         fall = min(1, (self.t - self.LANDS) / .24)
         if fall > 0:
             ui.glow(x, y, size * .8, GOLD, .5 * fall)
@@ -425,7 +451,8 @@ class Gift(Stage):
         if a:
             below = y + size / 2 + (34 if wide else 62)
             self.big_text(self.name, w / 2, below, 46 if wide else 56, WHITE, w - 60, a)
-            words = [f"Only for those who were signed in on {self.when}.", "It is yours to keep."]
+            words = [{"day": f"Only for those who were signed in on {self.when}.", "earned": self.when, "own": "Nobody else can use them."}[self.kind],
+                     "They are yours to keep." if self.kind == "own" else "It is yours to keep."]
             for k, line in enumerate([" ".join(words)] if wide else words):
                 ui.text(ui.fit(line, "ui", 20 if wide else 28, w - 40), w / 2, below + (44 if wide else 62) + 40 * k, "ui", 20 if wide else 28, CREAM, "center", a)
         self.sparks()

@@ -274,7 +274,7 @@ class Seat:
 class Room:
     game, title = "dice", "10,000"
     least = 2                               # seats it takes to start
-    win = None                              # set by the server: a person here has beaten computers
+    win = earn = None                       # set by the server: a person here has beaten computers, or done something rare
     settled = False                         # that has been seen to
     extra = {}                              # what else there is to know about the table
 
@@ -822,6 +822,9 @@ class HoldemRoom(RummyRoom):
     def publish(self, event, person=None):
         super().publish(event, person)
         if event and self.match.game.phase == "over" and event["do"] in ("go", "quit"):
+            for i in self.match.game.royals:
+                if self.seats[i].person and not self.seats[i].cpu:
+                    self.earn(self.seats[i].person, "royal flush")
             self.count(event["do"] == "go")
 
     def count(self, hand):
@@ -970,7 +973,11 @@ class Server:
             if not self.win(person, str(msg.get("game")), str(msg.get("level"))):
                 self.skins.tell(person)
         elif kind == "shown" and "emoji" in msg:
-            self.gifts.tell(person.key, str(msg["emoji"]))
+            emoji, all_ = str(msg["emoji"]), self.emojis
+            self.gifts.tell(person.key, emoji, (emoji in all_.earned or emoji in all_.reveal) and all_.may(person.key, emoji, self.gifts))
+        elif kind == "earn":                    # alone, on their own device; said again until we know it
+            if not self.earn(person, str(msg.get("what"))):
+                self.emojis.tell(person, self.gifts)
         elif kind == "shown":
             self.skins.wins.tell(person.key, str(msg.get("set")))
         elif kind == "invite":
@@ -1026,6 +1033,18 @@ class Server:
         for person in told:
             self.emojis.tell(person, self.gifts)
         return told
+
+    def earn(self, person, deed):
+        """They did something rare. True if that is new."""
+        if not self.gifts.did(person.key, deed):
+            return False
+        log.info("%s did it: %s", person.key, deed)
+        for emoji, what in self.emojis.earned.items():
+            if what == deed and "emojis" in person.can:
+                update = "" if "earn" in person.can else " Update the game to see it in full."
+                person.send(t="note", why=f"You earned an emoji: {self.emojis.all[emoji].name}!{update}")
+        self.emojis.tell(person, self.gifts)
+        return True
 
     def give_today(self):
         today = self.gifts.today().isoformat()
@@ -1092,7 +1111,7 @@ class Server:
         kind = ROOMS.get(str(msg.get("game")), Room)
         rules = kind.read_rules(msg["rules"] if isinstance(msg.get("rules"), dict) else {})
         room = kind(self.next_room, rules, self.clock, self.rng)
-        room.win = self.win
+        room.win, room.earn = self.win, self.earn
         if kind is HoldemRoom:
             room.purses, room.tell_purse, room.prize = self.purses, self.tell_purse, self.prize
             if rules.pro and self.purses.has(person.key) < rules.chips:
@@ -1194,7 +1213,7 @@ class Server:
         person.wish = read_skin(msg.get("skin")), read_skin(msg.get("back")), read_skin(msg.get("bone"))
         person.face = read_skin(msg.get("face"))
         self.people.add(person)
-        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners", "emojis", "gifts"], name=name, token=token)
+        person.send(t="welcome", v=VERSION, games=list(ROOMS), can=["throw", "watch", "hall", "pro", "sets", "banners", "emojis", "gifts", "earn"], name=name, token=token)
         self.skins.tell(person)
         self.banners.tell(person)
         if person not in self.give_today():

@@ -232,7 +232,7 @@ def test_only_on_that_day_and_for_good(still, tmp_path):
     ann = able(still, "Ann", "emojis", "gifts")
     still.give_today()
     still.give_today()
-    assert ann.last("gifts") == {"t": "gifts", "locked": [], "news": [["queen-2027", "January 1, 2027"]]}
+    assert ann.last("gifts") == {"t": "gifts", "locked": [], "news": [["queen-2027", "January 1, 2027"]], "awards": [], "deeds": []}
     assert sum(m["t"] == "gifts" for m in ann.got) == 1
     still.gifts.today = lambda: date(2027, 1, 2)
     bo = able(still, "Bo", "emojis", "gifts")
@@ -376,3 +376,131 @@ def test_the_picture_keeps_up_with_the_sound(monkeypatch):
     now[0] += .8
     playing.update(.05)
     assert not playing.now
+
+
+# ---- those that are earned, or made for someone -------------------------------------------------
+SIZES = "Frames: 11\nFrame size: 32 x 32. Frame duration: 100 ms\n"
+ROYAL = [9, 10, 11, 12, 0]                                      # 10, J, Q, K and A of the first suit
+
+
+@pytest.fixture
+def special(tmp_path):
+    """A folder with one for a royal flush and one for Ann alone."""
+    make(tmp_path / "em", name="Legend", notes=SIZES + "Earned by: Royal Flush.")
+    make(tmp_path / "em", name="Her Own", notes=SIZES + "Only for: Ann\nReveal: Your signature emoji and avatar are here!")
+    return E.Folder(make(tmp_path / "em"))
+
+
+def test_notes_about_who_gets_it(tmp_path, special, caplog):
+    assert special.earned == {"legend": "royal flush"} and special.only == {"her-own": {"ann"}}
+    assert special.reveal == {"her-own": "Your signature emoji and avatar are here!"}
+    make(tmp_path / "em", name="Wrong", notes=SIZES + "Earned by: luck")
+    assert special.look() is False and "wrong" not in special.all and "luck" in caplog.text, "not for everybody by mistake"
+
+
+def test_earned_once_and_for_good(still, tmp_path, special):
+    still.emojis, still.gifts = special, Gifts(tmp_path / "gifts.json", lambda: DAY)
+    can = "emojis", "gifts", "earn"
+    ann, bo, old = able(still, "Ann", *can), able(still, "Bo", *can), able(still, "Old", "emojis", "gifts")
+    still.emojis.tell(bo.person, still.gifts)
+    assert bo.last("gifts")["locked"] == ["her-own", "legend"] and not bo.last("gifts")["awards"]
+    assert ann.last("gifts")["awards"] == [["her-own", "own", "Your signature emoji and avatar are here!"]]
+    bo.say(t="hall", text=":Legend:")
+    assert "not one of yours" in bo.last("note")["why"]
+    bo.say(t="earn", what="nothing")
+    bo.say(t="earn", what=["royal flush"])
+    assert not still.gifts.got
+    bo.say(t="earn", what="royal flush")
+    assert "You earned an emoji: Legend!" == bo.last("note")["why"]
+    told = bo.last("gifts")
+    assert told["locked"] == ["her-own"] and told["deeds"] == ["royal flush"]
+    assert told["awards"] == [["legend", "earned", "You scored a royal flush in Texas Hold ’Em."]]
+    count = len(bo.got)
+    bo.say(t="earn", what="royal flush")
+    assert [m["t"] for m in bo.read().got[count:]] == ["gifts", "emojis"], "said again, as the answer may have been lost"
+    bo.say(t="shown", emoji="her-own")
+    bo.say(t="shown", emoji="happy-ace")
+    assert not still.gifts.told
+    bo.say(t="shown", emoji="legend")
+    ann.say(t="shown", emoji="her-own")
+    again = Gifts(tmp_path / "gifts.json")
+    assert again.told == {"bo": ["legend"], "ann": ["her-own"]} and again.has("bo", "royal flush")
+    for who in (ann, bo):
+        still.emojis.tell(who.person, again)
+        assert not who.last("gifts")["awards"]
+    still.emojis.tell(old.person, again)
+    old.say(t="earn", what="royal flush")
+    assert "Update the game" in old.last("note")["why"] and "legend" not in old.last("gifts")["locked"]
+
+
+def test_who_has_a_royal_flush():
+    from tenthousand import holdem as H
+    g = H.Holdem(["Ann", "Bo", "Cy"], 500)
+    g.deal()
+    g.hands, g.board = [ROYAL[:2], [20, 21], [30, 31]], [*ROYAL[2:], 40, 41]
+    assert g.royals == [0]
+    g.board = ROYAL[2:]
+    assert g.royals == [0], "also if the others have given up before the last card"
+    g.folded.add(0) if isinstance(g.folded, set) else g.folded.append(0)
+    assert g.royals == []
+    g.board = ROYAL
+    assert g.royals == [1, 2], "all of it on the table"
+    g.hands[1] = [60, 61]
+    assert g.royals == [2], "cards nobody has shown us"
+    g.board = []
+    assert g.royals == []
+
+
+def test_a_royal_flush_in_a_room(still, special):
+    from tenthousand import holdem as H
+    still.emojis = special
+    ann, bo = able(still, "Ann", "emojis", "gifts", "earn"), able(still, "Bo", "emojis", "gifts", "earn")
+    for g in (ann, bo):
+        g.person.games.add("holdem")
+    ann.say(t="create", game="holdem", rules={})
+    room = ann.person.room
+    bo.say(t="join", room=room.id)
+    ann.say(t="start")
+    game = room.match.game
+    game.hands[:] = [[20, 34], ROYAL[:2]]
+    game.deck[:] = [c for c in game.deck if c not in ROYAL] + [40, 41]
+    game.board[:] = ROYAL[2:]
+    game.phase = H.FLOP
+    for _ in range(40):
+        if game.phase == H.OVER:
+            break
+        if game.current is None:
+            still.clock.now += 9
+            room.tick()
+            continue
+        who = (ann, bo)[game.current]
+        who.say(t="want", g=room.game_no, do="call" if game.to_call else "check", n=room.match.step)
+    assert game.phase == H.OVER
+    assert set(still.gifts.got["royal flush"]) == {"bo"} and "Legend" in bo.last("note")["why"]
+
+
+@pytest.mark.parametrize("phone", (False, True))
+def test_a_royal_flush_alone(world, place, tmp_path, special, phone):  # noqa: F811
+    """Even without a connection: the server hears of it later."""
+    place.server.emojis = special
+    touch = Touch() if phone else None
+    a = touch.phone if phone else world()
+    enter(a, place, "Bo")
+    until(lambda: a.line and a.line.on and len(a.ui.emotes.emojis.all) == 3, a)
+    line, a.line = a.line, None
+    a.go_holdem()
+    a.scene.start(a.scene.players)
+    a.intro = None
+    game = a.scene.game
+    me = a.scene.ME
+    game.hands[me], game.board = ROYAL[:2], [*ROYAL[2:], 40, 41]
+    a.scene.score()
+    a.scene.score()
+    assert a.settings.deeds == [["Bo", "royal flush"]] and A.Settings().deeds == a.settings.deeds
+    a.go_home()
+    a.line = line
+    until(lambda: a.overlay == "gift", a)
+    assert a.gift.kind == "earned" and not a.gift.avatar
+    until(lambda: a.settings.deeds == [], a)
+    for _ in range(40):
+        tick(a, dt=.05)

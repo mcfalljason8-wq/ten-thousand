@@ -650,6 +650,8 @@ class HoldemTable(CardTable):
         game, me = self.game, self.ME
         if me not in game.dealt:
             return
+        if me in game.royals and not self.wire:                     # online the server sees it
+            self.app.earn("royal flush")
         self.row = self.row + 1 if game.won[me] > 0 and any(me in who for _, who in game.results) else 0
         self.lowest = min(self.lowest, game.stacks[me])
         if game.won[me]:

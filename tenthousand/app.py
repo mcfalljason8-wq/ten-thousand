@@ -26,6 +26,7 @@ from .holdem_match import BUYS, STAKES
 from .colors import SWATCHES, Picker, contrast  # noqa: F401
 from .domino import KINDS as DOMINOES
 from .emojis import Emojis, Folder
+from .gifts import DEEDS
 from .emotes import Emotes
 from .domino_table import CLASSIC, DominoSetup, DominoTable
 from .spades_table import SpadesSetup, SpadesTable
@@ -84,6 +85,7 @@ class Settings:
         self.banners = {}               # what the server has for the first screen: {game: [digest, whether it is still to come]}
         self.sets, self.won = [], []    # the sets there are pictures for, and those we have won
         self.owed = []                  # [account, set]: won, but the server does not know yet
+        self.deeds = []                 # [account, what it did]: the same for what earns an emoji
         self.token = ""                 # keeps this device signed in; the password is not kept
         try:
             data = json.loads(settings_path().read_text("utf-8"))
@@ -137,6 +139,7 @@ class Settings:
             self.top = pictures["top"] if pictures.get("top") in self.tops else ""
             self.sets, self.won = ([s for s in net.SETS if s in pictures.get(name, [])] for name in ("sets", "won"))
             self.owed = [[str(name), s] for name, s in pictures.get("owed", []) if s in net.SETS]
+            self.deeds = [[str(name), deed] for name, deed in pictures.get("deeds", []) if deed in DEEDS]
             self.banners = {game: [str(digest), soon is True] for game, (digest, soon) in data.get("banners", {}).items() if game in net.BANNERS}
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
@@ -149,7 +152,7 @@ class Settings:
                  "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino, "spades": self.spades, "tiles": self.tiles[2:],
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
                            "hold": self.hold, "back": self.back, "show": self.show, "face": self.face, "tops": self.tops, "top": self.top,
-                           "sets": self.sets, "won": self.won, "owed": self.owed},
+                           "sets": self.sets, "won": self.won, "owed": self.owed, "deeds": self.deeds},
                  "banners": self.banners,
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
@@ -1680,6 +1683,19 @@ class App:
             if self.line and self.line.on:
                 self.ui.skins.claim(self.line, s)
 
+    def earn(self, deed):
+        """We did something rare here. It counts for the account that is signed in."""
+        cfg = self.settings
+        if cfg.token and [cfg.user, deed] not in cfg.deeds:
+            cfg.deeds.append([cfg.user, deed])          # skins.py tells the server
+            cfg.save()
+
+    def avatar(self, name):
+        """The avatar made for this player, which the show around a game has instead of what they play with, or ""."""
+        line = self.scene.wire
+        skin = line.looks.get(name, ("", "", ""))[2] if line else self.settings.face if name == self.ui.emotes.me else ""
+        return skin if self.ui.skins.signature(skin) else ""
+
     def go_rewards(self):
         self.overlay, self.scene = None, Rewards(self)
 
@@ -1693,9 +1709,12 @@ class App:
         if (not (news or emojis.news) or self.overlay or self.intro or isinstance(scene, Playing) and scene.mode != "over"
                 or getattr(scene, "podium", None) and not scene.podium.done or getattr(scene, "stage", None)):
             return
-        for key, when in emojis.news:
-            if key in emojis.all and self.ui.emotes.load(key):
-                self.gift, self.overlay = Gift(self, key, when), "gift"
+        for key, kind, words in emojis.news:
+            avatar = self.settings.face if kind == "own" else ""
+            path = avatar and avatar in self.settings.large and self.ui.skins.big_path(avatar)
+            if key in emojis.all and self.ui.emotes.load(key) and not (path and not path.exists()):
+                self.gift = Gift(self, key, words, kind, avatar if self.ui.skins.signature(avatar) else "")
+                self.overlay = "gift"
                 return
         if not news:
             return

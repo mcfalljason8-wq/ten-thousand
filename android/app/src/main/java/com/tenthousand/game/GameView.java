@@ -132,6 +132,29 @@ public class GameView extends View {
         }
     };
 
+    // Single pictures cut from those, so that a screen full of emojis does not need all the sheets at once
+    private final LruCache<String, Bitmap> cut = new LruCache<>(24_000_000) {
+        @Override
+        protected int sizeOf(String name, Bitmap b) {
+            return b.getAllocationByteCount();
+        }
+    };
+
+    /** The picture in this column and row of a sheet, or null. */
+    private Bitmap cut(String name, int column, int row, float columns, float rows) {
+        String key = name + " " + column + " " + row;
+        Bitmap b = cut.get(key);
+        if (b != null) return b;
+        Bitmap all = sheet(name);
+        if (all == null) return null;
+        int w = Math.round(all.getWidth() / columns), h = Math.round(all.getHeight() / rows);
+        int x = Math.max(0, Math.min(all.getWidth() - w, column * w)), y = Math.max(0, Math.min(all.getHeight() - h, row * h));
+        b = Bitmap.createBitmap(all, x, y, w, h);
+        if (b != all) b.setHasMipMap(true);
+        cut.put(key, b);
+        return b;
+    }
+
     boolean emoji(String name, String path) {
         sheets.put(name, path);
         moving.remove(name);
@@ -376,14 +399,12 @@ public class GameView extends View {
                 break;
             }
             case "E": {                 // a picture of an emoji: middle x, y, width, its column and row, how many of those there are, name
-                Bitmap b = sheet(a[8]);
+                Bitmap b = cut(a[8], Integer.parseInt(a[4]), Integer.parseInt(a[5]), num(a[6]), num(a[7]));
                 if (b == null) break;
-                float w = b.getWidth() / num(a[6]), h = b.getHeight() / num(a[7]), half = num(a[3]) / 2;
-                int column = Integer.parseInt(a[4]), row = Integer.parseInt(a[5]);
-                Rect part = new Rect(Math.round(column * w), Math.round(row * h), Math.round((column + 1) * w), Math.round((row + 1) * h));
+                float half = num(a[3]) / 2;
                 box.set(num(a[1]) - half, num(a[2]) - half, num(a[1]) + half, num(a[2]) + half);
                 large.setAlpha(255);
-                c.drawBitmap(b, part, box, large);
+                c.drawBitmap(b, null, box, large);
                 break;
             }
             case "S": {

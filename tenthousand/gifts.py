@@ -1,6 +1,7 @@
-"""Emojis that are only given out on certain days, to everyone who is signed in then. They are theirs for good.
+"""Emojis that not everybody has: those given out on certain days to everyone who is signed in then, and those that are
+earned with something rare. They are theirs for good.
 
-The days are in the notes of the emoji (emojis.py). Who got one is in gifts.json beside the server."""
+The days and deeds are in the notes of the emoji (emojis.py). Who got one, or did what, is in gifts.json beside the server."""
 import json
 from datetime import date
 from pathlib import Path
@@ -14,10 +15,14 @@ def in_words(days):
     return first if first == last else f"{first} to {last}"
 
 
+# what an emoji can be earned with, and what whoever did it is told
+DEEDS = {"royal flush": "You scored a royal flush in Texas Hold ’Em."}
+
+
 class Gifts:
     def __init__(self, path=None, today=date.today):
         self.path, self.today = path and Path(path), today
-        self.got = {}                           # emoji -> {key of the account: the day}
+        self.got = {}                           # emoji, or a deed -> {key of the account: the day}
         self.told = {}                          # key of the account -> the emojis they have been shown
         if self.path and self.path.exists():
             data = json.loads(self.path.read_text("utf-8"))
@@ -40,6 +45,14 @@ class Gifts:
             self.save()
         return new
 
+    def did(self, key, deed):
+        """Remember it, also if there is no emoji for it yet. True if it is new."""
+        if deed not in DEEDS or self.has(key, deed):
+            return False
+        self.got.setdefault(deed, {})[key] = self.today().isoformat()
+        self.save()
+        return True
+
     def has(self, key, emoji):
         return key in self.got.get(emoji, {})
 
@@ -47,7 +60,8 @@ class Gifts:
         """Those they have and were not shown yet."""
         return [emoji for emoji in limited if self.has(key, emoji) and emoji not in self.told.get(key, [])]
 
-    def tell(self, key, emoji):
-        if self.has(key, emoji) and emoji not in self.told.get(key, []):
+    def tell(self, key, emoji, theirs=False):
+        """They were shown it. theirs: it is known that they have it."""
+        if (theirs or self.has(key, emoji)) and emoji not in self.told.get(key, []):
             self.told[key] = [*self.told.get(key, []), emoji]
             self.save()
