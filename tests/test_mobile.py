@@ -459,13 +459,17 @@ def test_spades_phone_against_pc(world, place, monkeypatch, phone_runs):
         app.settings.game = "spades"
         app.settings.spades.update(target=100, jokers=True)
         return app
-    apps = N.connect(None, place, ("Ann", "Bo"), Rules(), 2, make)
+    apps = N.connect(None, place, ("Ann", "Bo"), Rules(), 0, make)
     touch.go()
-    assert "Ann and Computer" in touch.labels(), "who plays with whom"
+    assert "Ann and Bo" in touch.labels(), "who plays with whom"
+    assert ("Change partners" in touch.labels()) == phone_runs
     if phone_runs:
-        before = [p[0] for p in touch.phone.line.players]
         touch.tap("Change partners")
-        until(lambda: [p[0] for p in touch.phone.line.players] != before, *apps)
+        until(lambda: touch.phone.scene.sides == ["Ann and a computer", "Bo and a computer"], *apps)
+        touch.go()
+        assert "Bo and a computer" in touch.labels()
+        touch.tap("Change partners")
+        until(lambda: "Ann and Bo" in touch.phone.scene.sides, *apps)
     apps[0].scene.wire.say(t="start")
     until(lambda: all(isinstance(a.scene, GT.SpadesTable) for a in apps), *apps)
     assert isinstance(touch.phone.scene, M.SpadesTable)

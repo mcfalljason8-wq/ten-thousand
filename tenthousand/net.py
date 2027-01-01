@@ -247,6 +247,7 @@ class Online:
     def forget_room(self):
         self.room, self.players, self.rules = None, [], Rules()
         self.wearing, self.holding = [], []     # per seat: the picture on their dice, and on the back of their cards
+        self.order = []
         self.bone = ""                          # the picture on the back of the dominoes on the table
         self.tops = []                          # per seat: the one on the back of their own
         self.thrown = []                        # [seat, die] in the roll-off
@@ -483,6 +484,8 @@ class Online:
             self.rules, self.watching = read_any(self.game, msg["rules"]), you < 0
             self.watchers = [read_name(n) for n in msg.get("watchers", [])[:50]]
             self.log, self.view, self.step = list(msg.get("log", [])), msg.get("view"), int(msg.get("n", 0))
+            order = msg.get("order")                # how they will sit in a game of Spades, -1 for a computer that is not here yet
+            self.order = order if isinstance(order, list) and len(order) == 4 and all(type(i) is int and -1 <= i < len(players) for i in order) else []
             self.players, self.you, self.owner = players, you, owner
             self.wearing = [read_skin(p[5]) if len(p) > 5 else "" for p in msg["players"]]
             self.holding = [read_skin(p[6]) if len(p) > 6 else "" for p in msg["players"]]

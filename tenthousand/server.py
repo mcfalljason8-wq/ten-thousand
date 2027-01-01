@@ -689,16 +689,64 @@ class DominoRoom(RummyRoom):
 
 
 class SpadesRoom(RummyRoom):
-    """Always for four: computers take the seats that are empty when it starts."""
+    """Always for four: computers take the seats that are empty when it starts. Partners sit across from each other, and
+    whoever runs the room chooses theirs. Until then it is the first person who came in."""
     game, title, least = "spades", "Spades", 1
     read_rules = staticmethod(read_spades)
+    mate = None                             # the seat that was chosen, or False for a computer that takes an empty one
+    came = 0                                # how many have come in
+
+    def add(self, *who):
+        super().add(*who)
+        self.came += 1
+        self.seats[-1].came = self.came
+
+    @property
+    def others(self):
+        """(who is dealt with first, the rest as they came in)"""
+        me = next((s for s in self.seats if s.key), self.seats[0])
+        return me, sorted((s for s in self.seats if s is not me), key=lambda s: s.came)
+
+    @property
+    def partner(self):
+        """The seat of the one across from whoever runs the room, or None for an empty one."""
+        _, rest = self.others
+        if self.mate in rest:
+            return self.mate
+        if self.mate is False:
+            return rest[-1] if len(rest) == FOUR - 1 else None
+        return next((s for s in rest if s.key), rest[0] if rest else None)
+
+    @property
+    def order(self):
+        """The four seats as they will be at the table, None for those that are empty."""
+        (me, rest), mate = self.others, self.partner
+        left, right, *_ = [*(s for s in rest if s is not mate), None, None]
+        return [me, left, mate, right]
+
+    @property
+    def extra(self):
+        return {} if self.match or not self.seats else {"order": [self.seats.index(s) if s else -1 for s in self.order]}
+
+    def show(self):
+        if not self.match and self.full:    # older versions go by the seats
+            self.seats = self.order
+        super().show()
+
+    def swap(self):
+        if self.match is None:
+            choices = [*self.others[1], *[False] * (not self.full)]
+            self.mate = choices[(choices.index(self.partner or False) + 1) % len(choices)]
+            self.show()
 
     def begin(self):
         self.match = SpadesMatch([s.name for s in self.seats], self.rules, self.clock, self.rng)
 
     def start(self):
         """Whoever left gives their seat to a computer, so that the others keep their partners."""
-        seats, self.seats = self.seats, [s for s in self.seats if s.person or s.key is None]
+        seats = self.seats if self.match else self.order
+        self.seats = [s for s in self.seats if s.person or s.key is None]
+        self.seats.sort(key=seats.index)
         for i, s in enumerate(seats):
             if s not in self.seats:
                 self.add("Computer", IVORY, PIP)

@@ -351,11 +351,19 @@ class Lobby(RummyOptions):
         wire = self.wire
         if wire.game == "spades":
             names = [*(p[0] for p in wire.players), *["a computer"] * 3][:4]
+            if wire.order:                          # an older server goes by the seats
+                names = [wire.players[i][0] if i >= 0 else "a computer" for i in wire.order]
             return [" and ".join(names[k::2]) for k in (0, 1)]
         if wire.game != "domino" or not wire.rules.partners or len(wire.players) != 4:
             return []
         names = [p[0] for p in wire.players]
         return [f"{names[k]} and {names[k + 2]}" for k in (0, 1)]
+
+    @property
+    def can_swap(self):
+        """Whether I may change who plays with whom."""
+        wire = self.wire
+        return wire.runs and (wire.full or bool(wire.order) and len(wire.players) > 1)
 
     def draw_face(self, x, y, name, body, pips):
         """What stands next to a name."""
@@ -566,7 +574,7 @@ class Lobby(RummyOptions):
                 ui.text("Partners", 92, 512, "handb", 22, INK)
                 for k, pair in enumerate(self.sides):
                     ui.text(ui.fit(pair, "hand", 19, 290), 92, 544 + 28 * k, "hand", 19, INK)
-                if wire.runs and wire.full and ui.button((400, 530, 168, 44), "Change partners", wire.on, size=17, ink=True):
+                if self.can_swap and ui.button((400, 530, 168, 44), "Change partners", wire.on, size=17, ink=True):
                     wire.say(t="swap")
             if not wire.full:
                 if ui.button((92, 632, 220, 46), "Invite someone", wire.on, size=18, ink=True):

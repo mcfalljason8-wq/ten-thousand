@@ -2505,7 +2505,7 @@ class OnlineLobby(RummyOptions, Lobby):
             if self.sides:
                 for k, pair in enumerate(self.sides):
                     ui.text(ui.fit(pair, "hand", 27, 380), 50, end + 20 + 38 * k, "hand", 27, INK)
-                if wire.runs and wire.full and ui.button((436, end + 6, 240, 66), "Change partners", wire.on, size=26, ink=True):
+                if self.can_swap and ui.button((436, end + 6, 240, 66), "Change partners", wire.on, size=26, ink=True):
                     wire.say(t="swap")
                 end += 80
         bottom = ui.H - 226

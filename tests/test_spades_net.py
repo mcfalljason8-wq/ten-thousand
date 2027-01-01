@@ -25,6 +25,9 @@ def full(server, *names, start=True, **rules):
     room = next(reversed(server.rooms.values()))
     for g in guests[1:]:
         g.say(t="join", room=room.id)
+    # in these tests they sit in the order in which they came
+    room.mate = next((s for s in room.seats if s.name == names[2]), None) if len(names) > 2 else False
+    room.show()
     if start:
         guests[0].say(t="start")
     return room, guests
@@ -147,6 +150,51 @@ def test_computers_fill_the_table_and_partners_stay_together(still):
     assert room.seats[2].name == "Cy" and len({s.name for s in room.seats}) == 4 and room.match.game.winner is None
     alone, (di,) = full(still, "Di")
     assert len(alone.match.game.hands) == 4
+
+
+def test_friends_can_play_together(still):
+    def sides(guest):
+        msg = guest.last("lobby")
+        names = [msg["players"][i][0] if i >= 0 else "-" for i in msg["order"]]
+        return {frozenset(names[::2]), frozenset(names[1::2])}
+    ann, bo, cy, di = guests = [Guest(still, n) for n in ("Ann", "Bo", "Cy", "Di")]
+    for g in guests:
+        g.person.games.add("spades")
+    ann.say(t="create", game="spades", rules={})
+    room = ann.person.room
+    bo.say(t="join", room=room.id)
+    assert sides(ann) == sides(bo) == {frozenset(("Ann", "Bo")), frozenset("-")}, "the first friend is the partner"
+    bo.say(t="swap")
+    assert {"Ann", "Bo"} in sides(ann), "only whoever runs it"
+    ann.say(t="swap")
+    assert sides(bo) == {frozenset(("Ann", "-")), frozenset(("Bo", "-"))}, "or they play against each other"
+    ann.say(t="swap")
+    assert {"Ann", "Bo"} in sides(bo)
+    ann.say(t="start")
+    assert [s.name for s in room.seats[::2]] == ["Ann", "Bo"] and all(s.cpu for s in room.seats[1::2])
+    assert "order" not in ann.last("start") and ann.last("start")["you"] == 0 and bo.last("start")["you"] == 2
+    ann.say(t="stop")
+    assert {"Ann", "Bo"} in sides(ann) and len(room.seats) == 4, "and again after the game"
+    for _ in range(2):
+        ann.say(t="kick", seat=next(i for i, s in enumerate(room.seats) if s.cpu))
+    cy.say(t="join", room=room.id)
+    assert sides(ann) == {frozenset(("Ann", "Bo")), frozenset(("Cy", "-"))}
+    seen = []
+    for _ in range(3):
+        ann.say(t="swap")
+        seen.append(next(set(s) - {"Ann"} for s in sides(ann) if "Ann" in s))
+    assert sorted(map(list, seen)) == [["-"], ["Bo"], ["Cy"]]
+    while {"Ann", "Cy"} not in sides(ann):
+        ann.say(t="swap")
+    di.say(t="join", room=room.id)
+    assert {"Ann", "Cy"} in sides(di) and room.full and room.seats[2].name == "Cy", "older versions go by the seats"
+    bo.say(t="leave")
+    assert {"Ann", "Cy"} in sides(di)
+    cy.say(t="leave")
+    assert {"Ann", "Di"} in sides(di), "their partner has gone"
+    ann.say(t="leave")
+    di.say(t="start")
+    assert room.match and room.seats[0].name == "Di" and len(room.seats) == 4
 
 
 @pytest.mark.parametrize("game", ["rummy", "holdem", "domino", "spades"])
@@ -288,7 +336,7 @@ def play(apps, stop, seconds=50):
 def test_whole_games(world, place, quick, names, options):  # noqa: F811
     apps = spades(world, place, names, **options)
     tables = [a.scene for a in apps]
-    assert [s.ME for s in tables] == list(range(len(names))) and all(s.seen for s in tables)
+    assert [s.ME for s in tables] == [0, 2, 1, 3][:len(names)] and all(s.seen for s in tables)
     play(apps, lambda: all(a.scene.mode == "over" and a.scene.game.winners for a in apps))
     time.sleep(.1)
     tick(*apps)
@@ -317,7 +365,8 @@ def test_looking_at_my_cards(world, place, quick):  # noqa: F811
     until(lambda: all(a.scene.game.totals == [0, 150] for a in apps), *apps)
     s = ann.scene
     until(lambda: s.bidding, *apps)
-    assert not s.seen and all(c >= 54 for c in s.game.hands[0]) and apps[1].scene.seen
+    assert not s.seen and all(c >= 54 for c in s.game.hands[0])
+    assert not apps[1].scene.seen, "their partner is as far behind"
     same(apps, place)
     s.act_look()
     until(lambda: s.seen, *apps)
