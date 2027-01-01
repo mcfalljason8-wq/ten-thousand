@@ -279,7 +279,7 @@ def play_domino(seconds, stop=lambda: False):
             x, y, w, h = places[0]
             press_at(x + w / 2, y + h / 2)
             continue
-        tiles = [(float(a[1]), float(a[2]), float(a[3]), a[13]) for a in lines if a[0] == "M" and len(a) == 15 and a[6] != "-1"]
+        tiles = [(float(a[1]), float(a[2]), float(a[3]), a[13]) for a in lines if a[0] == "M" and len(a) == 16 and a[6] != "-1"]
         if tiles and any(t.startswith("Your turn") or t.startswith("You start") for t in seen):
             low = max(y for _, y, _, _ in tiles)        # mine are the lowest; those that fit are not dim
             mine = [(x, y) for x, y, w, alpha in tiles if y > low - 2 * w and alpha == "255"]
