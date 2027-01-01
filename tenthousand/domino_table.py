@@ -18,6 +18,7 @@ YARD = (52, 553)                                    # the boneyard, in a row at 
 HAND = (30, 712, 920)                               # my tiles: left, middle, width
 SMALL, HELD, BIG = 17, 15, 50
 GOLD = (206, 160, 84)
+RIM = (30, 22, 20)                                  # around a picture on the back
 SPOTS = {0: (), 1: ((1, 1),), 2: ((0, 0), (2, 2)), 3: ((0, 0), (1, 1), (2, 2)), 4: ((0, 0), (0, 2), (2, 0), (2, 2)),
          5: ((0, 0), (0, 2), (1, 1), (2, 0), (2, 2)), 6: ((0, 0), (0, 1), (0, 2), (2, 0), (2, 1), (2, 2))}
 HELP = ("The highest double starts. Lay a tile so that the touching numbers match.",
@@ -82,28 +83,41 @@ def trim(body, back=False):
 
 class Bones:
     """Pictures of the tiles, upright, with the lower number at the top."""
-    def __init__(self, ui, paint=CLASSIC):
-        self.ui, self.made, self.paint = ui, {}, paint
+    def __init__(self, ui, paint=CLASSIC, back=""):
+        self.ui, self.made, self.paint, self.back = ui, {}, paint, back         # back: the picture on the back, if there is one
 
     def get(self, tile, width, turn=0):
         """tile None is the back. width in pixels, turn in degrees against the clock."""
         paint = tuple(map(tuple, self.paint))
+        art = self.ui.skins.get(self.back) if tile is None and self.back else None
+        if art:
+            paint = paint, art
         key = tile, width, round(turn) % 360, paint
         if key not in self.made:
             if len(self.made) > 700:
                 self.made.clear()
-            up = self.made.get((tile, width, 0, paint)) or self.make(tile, width, *paint)
+            up = self.made.get((tile, width, 0, paint)) or self.make(tile, width, *(paint[0] if art else paint), art)
             self.made[(tile, width, 0, paint)] = up
             self.made[key] = up if not key[2] else pygame.transform.rotate(up, key[2]) if key[2] % 90 == 0 else pygame.transform.rotozoom(up, key[2], 1)
         return self.made[key]
 
     @staticmethod
-    def make(tile, w, ivory, pip, back):
+    def make(tile, w, ivory, pip, back, art=None):
         k = 6 if w < 30 else 4
         W = w * k
         s = pygame.Surface((W, 2 * W), pygame.SRCALPHA)
         r, body = W // 6, back if tile is None else ivory
         edge, gold = trim(body, tile is None)
+        if tile is None and art:                    # a picture that fills it, inside a thin dark rim
+            e = max(k // 2, W // 22)
+            s.fill((255, 255, 255, 0))
+            pygame.draw.rect(s, (255, 255, 255), (e, e, W - 2 * e, 2 * W - 2 * e), border_radius=r - e // 2)
+            s.blit(pygame.transform.smoothscale(art.convert_alpha(), (W, 2 * W)), (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            whole = pygame.Surface((W, 2 * W), pygame.SRCALPHA)
+            whole.fill((*RIM, 0))
+            pygame.draw.rect(whole, RIM, (0, 0, W, 2 * W), border_radius=r)
+            whole.blit(s, (0, 0))
+            return pygame.transform.smoothscale(whole, (w, 2 * w))
         s.fill((*edge, 0))
         pygame.draw.rect(s, edge, (0, 0, W, 2 * W), border_radius=r)
         e = max(k // 2, W // 22)
@@ -330,11 +344,22 @@ class DominoSetup(DominoOptions, Picker, RummySetup):
     def show_bones(self, *tiles):
         """[(tile or None for a back, x, y, width, turn)]"""
         for tile, x, y, w, turn in tiles:
-            self.ui.bone(tile, self.painted[2:], x, y, w, turn, 255, True)
+            self.ui.bone(tile, self.painted[2:], x, y, w, turn, 255, True, self.app.settings.top)
 
     def show_painted(self, player):
         sway = 5 * math.sin(self.turn * 1.4)
         self.show_bones((None, 500, 330, 72, -14 - sway), (D.TILES.index((5, 6)), 396, 372, 84, 8 + sway))
+
+    def choose_top(self, r, size):
+        """A button for the picture on the backs, once there is one to choose."""
+        cfg = self.app.settings
+        if cfg.tops and self.ui.button(r, f"Back: {cfg.top_name}", size=size, ink=True):
+            cfg.next_top()
+            if self.app.line:
+                self.app.line.look(*cfg.look)
+
+    def more_paint(self, player):
+        self.choose_top((322, 548, 244, 42), 18)
 
     def draw_mine(self, y):
         self.show_bones((27, 530, y, 21, 0), (None, 555, y, 21, 0))
@@ -378,7 +403,7 @@ class DominoTable(CardTable):
         pygame.key.set_repeat()
         self.rng = rng or random.Random()
         self.game = D.Dominoes(names, target, kind, partners, muggins, self.rng)
-        self.level, self.bones = ai.LEVELS[level], self.BONES(self.ui, app.settings.tiles[2:])
+        self.level, self.bones = ai.LEVELS[level], self.BONES(self.ui, app.settings.tiles[2:], app.settings.top)
         self.people, self.bots = [self.ME], len(names) > 1
         self.broken = 0                             # records of the whole game
         self.new_hand()
@@ -389,7 +414,7 @@ class DominoTable(CardTable):
         t = cls.__new__(cls)
         t.app, t.ui, t.sounds, t.wire, t.ME = app, app.ui, app.sounds, wire, wire.you
         pygame.key.set_repeat()
-        t.rng, t.level, t.bones, t.broken = random.Random(), ai.LEVELS[wire.rules.level], cls.BONES(t.ui, wire.rules.colors), 0
+        t.rng, t.level, t.bones, t.broken = random.Random(), ai.LEVELS[wire.rules.level], cls.BONES(t.ui, wire.rules.colors, wire.bone), 0
         t.people = [] if wire.watching else [i for i, p in enumerate(wire.players) if not p[1]]     # nothing for my record book if I only watch
         t.bots = any(p[1] for p in wire.players)
         t.game = Seen([p[0] for p in wire.players], wire.rules, None if wire.watching else wire.you)
@@ -619,6 +644,8 @@ class DominoTable(CardTable):
         self.record("d_close", total - second, me, rest)
         self.record("d_quick", len(game.rounds), me, rest)
         if self.bots:
+            if not self.wire:                       # online the server notices
+                self.app.beat("domino", self.level.name.lower())
             self.record("d_level", list(ai.LEVELS.values()).index(self.level) + 1, me, rest)
 
     # -- time --

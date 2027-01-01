@@ -1,7 +1,8 @@
 """The first screen: every game there is, and the way to the others online.
 
 Another game needs a line in CHOICES, a picture assets/banner-<key>.jpg, 16 by 9, and an App.go_... for
-its own setup screen. Without one it is still to come."""
+its own setup screen. Without one it is still to come. The server may have other pictures (skins.py), and may say
+that a game is still to come."""
 from collections import namedtuple
 
 import pygame
@@ -47,7 +48,14 @@ class Home:
         names = [p["name"] for p in line.people]
         return "Online now: " + ", ".join(names) if names else "Nobody else is online right now."
 
+    def soon(self, choice):
+        """Whether it cannot be played yet."""
+        return not choice.go or self.ui.skins.soon(choice.key)
+
     def open(self, choice):
+        if self.soon(choice):
+            self.app.notice = [f"{choice.name} is coming soon", 3.0]
+            return
         self.app.settings.save()
         getattr(self.app, choice.go)()
 
@@ -73,12 +81,10 @@ class Home:
         ui.screen.blit(app.backdrop("home"), (0, 0))
         ui.text("Pick a game", 58, 84, "display", 64)
         for i, (choice, r) in enumerate(self.tiles()):
-            hot = bool(choice.go) and ui.over(r)
+            hot = not self.soon(choice) and ui.over(r)
             self.draw_banner(choice.key, r)
             if hot:
                 ui.box(r, BRASS, 14, (255, 226, 160), 4, 46)
-            if not choice.go:
-                continue
             if ui.clicked(r) or ui.take((pygame.K_1 + i, pygame.K_KP1 + i)):
                 ui.on_tap()
                 self.open(choice)
@@ -106,10 +112,10 @@ class Home:
             app.running = False
 
     def draw_banner(self, key, r):
-        ui, at = self.ui, self.ui.rect(r)
-        kept = key, at.size
+        ui, at, other = self.ui, self.ui.rect(r), self.ui.skins.banner(key)
+        kept = key, at.size, other
         if kept not in self.pictures:
-            art = pygame.image.load(str(ASSETS / f"banner-{key}.jpg")).convert()
+            art = other or pygame.image.load(str(ASSETS / f"banner-{key}.jpg")).convert()
             img = pygame.transform.smoothscale(art, at.size).convert_alpha()
             shape = pygame.Surface(at.size, pygame.SRCALPHA)
             pygame.draw.rect(shape, (255, 255, 255), shape.get_rect(), border_radius=ui.px(14))

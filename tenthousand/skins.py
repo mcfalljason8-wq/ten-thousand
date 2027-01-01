@@ -1,6 +1,6 @@
-"""Pictures on dice, on the back of cards and next to names. The server says who may use which ones and hands them out; this device
+"""Pictures on dice, on the back of cards and dominoes, next to names and of the games themselves. The server says who may use which ones and hands them out; this device
 keeps them, so that they also work without a connection. None of them are part of the game itself."""
-from .net import SETS, read_large, read_picture
+from .net import SETS, read_banner, read_large, read_picture
 
 
 def set_of(skin):
@@ -17,7 +17,7 @@ class Skins:
         self.large = {}                         # skin -> its large picture
         self.asked = {}                         # (line, skin) we are waiting for
         self.news = []                          # sets we have won and have not been shown yet
-        for skin in settings.wear + settings.hold + settings.show:
+        for skin in settings.wear + settings.hold + settings.show + settings.tops:
             self.get(skin)
 
     def path(self, skin):
@@ -46,9 +46,54 @@ class Skins:
                 self.large[skin] = picture
         return self.large.get(skin) or self.get(skin)
 
+    # -- the pictures of the games on the first screen --
+    def soon(self, game):
+        """Whether the server says that this game is still to come."""
+        return self.settings.banners.get(game, ("", False))[1]
+
+    def banner_path(self, game):
+        about = self.settings.banners.get(game)
+        return about and self.folder / f"banner-{game}-{about[0]}.picture"
+
+    def banner(self, game):
+        """The server's picture of a game, or None to show our own."""
+        name = "banner-" + game
+        if name not in self.pictures:
+            path = self.banner_path(game)
+            picture = self.load(name, path) if path and path.exists() else None
+            if picture:
+                self.pictures[name] = picture
+        return self.pictures.get(name)
+
+    def keep_banners(self, line):
+        cfg = self.settings
+        if line.banners is not None:
+            for game in {*cfg.banners, *line.banners}:
+                if cfg.banners.get(game) != line.banners.get(game):
+                    self.pictures.pop("banner-" + game, None)
+            cfg.banners, line.banners = line.banners, None
+            cfg.save()
+        while line.prints:
+            game, data = line.prints.popleft()
+            if game in cfg.banners and read_banner(data) == cfg.banners[game][0]:
+                self.keep(self.banner_path(game), data)
+        for game, (digest, _) in cfg.banners.items():
+            if "banners" in line.can and self.asked.get("banner " + game) != (line, digest) and not self.banner_path(game).exists():
+                self.asked["banner " + game] = line, digest
+                line.say(t="banner", id=game)
+
+    @staticmethod
+    def keep(path, data):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        except OSError:
+            pass
+
     def keep_up(self, line):
         """Every frame while signed in: what the server says about them, and what we still need."""
         cfg = self.settings
+        self.keep_banners(line)
         if line.sets is not None:
             (cfg.sets, cfg.won, self.news), line.sets = line.sets, None
             cfg.owed = [[name, s] for name, s in cfg.owed if name != line.name or s not in cfg.won]
@@ -57,9 +102,9 @@ class Skins:
                 if name == line.name:
                     self.claim(line, s)
         if line.skins is not None:
-            skins, wear, hold, show = line.skins
+            skins, wear, hold, show, tops = line.skins
             line.skins = None
-            for skin in [s for s in self.pictures if skins.get(s) != cfg.skins.get(s)]:
+            for skin in [s for s in self.pictures if not s.startswith("banner-") and skins.get(s) != cfg.skins.get(s)]:
                 del self.pictures[skin]
             for skin in [s for s in self.large if line.large.get(s) != cfg.large.get(s)]:
                 del self.large[skin]
@@ -69,21 +114,19 @@ class Skins:
                 cfg.face = next((s for s in show if s not in cfg.show and not set_of(s)), "")
             if cfg.back not in hold:
                 cfg.back = next((s for s in hold if s not in cfg.hold and not set_of(s)), "")
-            cfg.skins, cfg.wear, cfg.hold, cfg.show, cfg.large = skins, wear, hold, show, line.large
+            if cfg.top not in tops:
+                cfg.top = next((s for s in tops if s not in cfg.tops and not set_of(s)), "")
+            cfg.skins, cfg.wear, cfg.hold, cfg.show, cfg.tops, cfg.large = skins, wear, hold, show, tops, line.large
             cfg.save()
             line.look(*cfg.look)
         while line.pictures:
             skin, data, large = line.pictures.popleft()
             path = self.big_path(skin) if large else self.path(skin)
             if path and (read_large(data) == cfg.large[skin] if large else read_picture(data) == cfg.skins[skin][1]):
-                try:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                except OSError:
-                    pass
+                self.keep(path, data)
         news = (line.purse or {}).get("news") or {"ranking": []}
         faces = {look[2] for look in line.looks.values()} | {skin for row in news["ranking"] for skin in row[4:]}
-        for skin in {*cfg.wear, *cfg.hold, *cfg.show, *line.wearing, *line.holding, *faces} & set(cfg.skins):
+        for skin in {*cfg.wear, *cfg.hold, *cfg.show, *cfg.tops, line.bone, *line.wearing, *line.holding, *faces} & set(cfg.skins):
             if self.asked.get(skin) != (line, cfg.skins[skin]) and self.get(skin) is None:
                 self.asked[skin] = line, cfg.skins[skin]
                 line.say(t="skin", id=skin)
@@ -101,4 +144,4 @@ class Skins:
         """Signed out: they belong to the account."""
         cfg = self.settings
         cfg.won, self.news = [], []
-        cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.show, cfg.face = [], "", [], "", [], ""
+        cfg.wear, cfg.skin, cfg.hold, cfg.back, cfg.show, cfg.face, cfg.tops, cfg.top = [], "", [], "", [], "", [], ""

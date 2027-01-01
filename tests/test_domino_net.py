@@ -174,7 +174,7 @@ def test_rules_from_others():
     r = net.read_any("domino", {"kind": "chess", "target": 10 ** 9, "level": [], "partners": 1, "muggins": "yes", "colors": [[1, 2, 3], "x"]})
     assert r == DM.DominoRules("fives", 10_000, "easy", False, False, ((1, 2, 3), *DM.CLASSIC[1:]))
     assert net.read_any("domino", {"colors": 5}).colors == DM.CLASSIC
-    assert all(game in net.REWARDED for game, _ in net.SETS.values()) and len(net.SETS) == 9
+    assert all(game in net.REWARDED for game, _ in net.SETS.values()) and len(net.SETS) == 12
 
 
 def test_a_view_that_makes_no_sense(still):

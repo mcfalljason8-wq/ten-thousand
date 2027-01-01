@@ -7,6 +7,7 @@ import pygame
 import pytest
 
 from tenthousand import app as A
+from tenthousand import domino as D
 from tenthousand import holdem as H
 from tenthousand import server as S
 from tenthousand.net import PARTS, SETS
@@ -21,12 +22,11 @@ from tests.test_server import CODE, Clock, Guest, full
 def folder_with(path, sets):
     path.mkdir(exist_ok=True)
     for n, use in enumerate(PARTS):
-        (path / f"{use}.png").write_bytes(picture(100, 140) if use == "cards" else picture(64 + n, 64 + n))
-    pieces = {use: f"{use}.png" for use in PARTS}
+        (path / f"{use}.png").write_bytes(picture(100, 140) if use == "cards" else picture(64, 128) if use == "bone" else picture(64 + n, 64 + n))
     games = {}
     for s in sets:
         game, level = SETS[s]
-        games.setdefault(game, {})[level] = pieces
+        games.setdefault(game, {})[level] = {use: f"{use}.png" for use in PARTS if use != "bone" or game == "domino"}
     (path / "rewards.json").write_text(json.dumps(games))
     return path
 
@@ -82,7 +82,7 @@ def test_broken_rewards_change_nothing(still, tmp_path):
     file, before = tmp_path / "skins" / "rewards.json", list(still.skins.all)
     assert len(before) == 9
     for wrong in ({"chess": {"easy": {"dice": "dice.png"}}}, {"dice": {"easy": {"dice": "cards.png"}}}, {"dice": {"easy": {"cards": "dice.png"}}},
-                  {"dice": {"easy": {"dice": "none.png"}}}, {"dice": []}, []):
+                  {"dice": {"easy": {"dice": "none.png"}}}, {"domino": {"easy": {"bone": "cards.png"}}}, {"domino": {"easy": {"face": "bone.png"}}}, {"dice": []}, []):
         file.write_text(json.dumps(wrong))
         still.skins.seen = []
         assert not still.skins.look() and list(still.skins.all) == before
@@ -185,7 +185,7 @@ def test_winning_and_wearing(world, ready, phone):  # noqa: F811
     tick(a, click=(x + w - 50, y + 24))
     assert a.settings.skin == "rummy-hard-dice"
     tick(a, click=(x + w - 50, y + 24))
-    assert a.settings.look[2:] == ("", "", "")
+    assert a.settings.look[2:] == ("", "", "", "")
     tick(a, click=dict(a.scene.cells).get("rummy-medium")[:2])
     tick(a, keys=[pygame.K_ESCAPE])
     assert isinstance(a.scene, A.Home)
@@ -236,3 +236,109 @@ def test_only_my_own_wins_count(world, winner, counts):  # noqa: F811
         p.history = [p.total]
     table.finish()
     assert a.settings.owed == ([["Ann", f"dice-{table.rules.level}"]] if counts else [])
+
+
+def test_a_set_for_dominoes(still, tmp_path):
+    folder_with(tmp_path / "skins", ["domino-hard"])
+    still.check_skins()
+    ann = able(still, "Ann")
+    ann.say(t="beat", game="domino", level="hard")
+    skins = ann.last("skins")
+    assert skins["tops"] == ["domino-hard-bone"] and list(skins["bones"]) == ["domino-hard-bone"] and skins["wear"] == ["domino-hard-dice"]
+    assert not any("bone" in s for kind in ("skins", "backs", "faces") for s in skins[kind]), "older versions could not use it"
+    ann.say(t="look", bone="domino-hard-bone", back="domino-hard-bone", skin="domino-hard-cards")
+    assert (ann.person.bone, ann.person.back, ann.person.skin) == ("domino-hard-bone", "", "")
+    bo = able(still, "Bo")
+    bo.say(t="look", bone="domino-hard-bone")
+    assert bo.person.bone == "" and bo.last("skins")["tops"] == []
+
+
+@pytest.mark.parametrize("people, partners, winner, who", [
+    (("Ann",), False, 0, ["ann"]), (("Ann",), False, 1, []), (("Ann", "Bo"), False, 1, ["bo"]),
+    (("Ann", "Bo"), True, 0, ["ann"]),                          # with a computer, against Bo and a computer
+    (("Ann", "Bo", "Cy"), True, 2, ["ann", "cy"]),              # both of them, against Bo and a computer
+    (("Ann", "Bo", "Cy"), True, 1, []),                         # Bo's partner was the only computer
+    (("Ann", "Bo", "Cy", "Di"), True, 0, [])])
+def test_winning_dominoes_in_a_room(still, people, partners, winner, who):
+    from tests.test_domino_net import full as dominoes
+    room, _ = dominoes(still, *people, computers=(4 if partners else 3) - len(people), kind="draw", partners=partners, level="medium")
+    game = room.match.game
+    game.phase, game.best, game.rounds = D.OVER, winner, [[[0, 100 * (p in game.side(winner))] for p in range(len(game.names))]]
+    game.totals, game.winners = [100 * (p in game.side(winner)) for p in range(len(game.names))], game.side(winner)
+    for _ in range(2):
+        room.publish({"do": "knock", "who": 0})
+    assert [key for key in ("ann", "bo", "cy", "di") if still.skins.wins.of(key) == ["domino-medium"]] == who
+
+
+@pytest.mark.parametrize("phone", [False, True])
+def test_winning_at_dominoes(world, ready, phone, tmp_path):  # noqa: F811
+    place, _ = ready  # noqa: F811
+    folder_with(tmp_path / "skins", ["domino-easy", "rummy-hard"])
+    place.server.skins = S.Skins(tmp_path / "skins")
+    a = Touch().phone if phone else world()
+    enter(a, place, "Ann")
+    until(lambda: a.line and a.line.on and a.settings.sets, a)
+    a.settings.domino.update(kind="draw", level="easy", computers=3, partners=True)
+    a.go_domino()
+    a.scene.start(a.scene.players)
+    a.intro, table = None, a.scene
+    game = table.game
+    game.phase, game.best, game.rounds = D.OVER, 2, [[[0, 100 * (p in (0, 2))] for p in range(4)]]
+    game.totals, game.winners = [100, 0, 100, 0], [0, 2]
+    table.ended()
+    until(lambda: place.server.skins.wins.of("ann") == ["domino-easy"] and a.ui.skins.news, a)
+    a.go_home()
+    until(lambda: a.overlay == "prize", a)
+    assert [use for use, _ in a.prize.pieces] == list(PARTS) and len({spot[:2] for spot in a.prize.spots}) == 4
+    for _ in range(30):
+        tick(a)
+    a.prize.t = a.prize.end
+    tick(a, keys=[pygame.K_RETURN] if not phone else (), click=(200, a.ui.H - 80) if phone else None)
+    assert a.settings.top == "domino-easy-bone" and a.settings.skin == "domino-easy-dice"
+    until(lambda: place.server.find("ann").bone == "domino-easy-bone", a)
+    a.go_rewards()
+    assert a.scene.game == "domino"
+    x, y, w, h = dict(a.scene.cells)["domino-easy"]
+    for wears in ("", "domino-easy-bone"):
+        tick(a, click=(x + w * .87, y + h * .6))
+        assert a.settings.top == wears and a.settings.back == "domino-easy-cards"
+    assert A.Settings().top == "domino-easy-bone"
+    # My own set in a game alone, and the button where its colors are chosen
+    a.go_domino()
+    a.scene.start(a.scene.players)
+    a.intro = None
+    assert a.scene.bones.back == "domino-easy-bone"
+    tick(a)
+    if phone:
+        assert any(line.startswith("M\t") and line.endswith("\tdomino-easy-bone") for line in a.ui.out)
+    a.go_domino()
+    a.scene.show_part(2)
+    a.overlay = "dice"
+    tick(a, click=(200, max(20, a.ui.H / 2 - 610) + 1010) if phone else (440, 570))
+    assert a.settings.top == ""
+    until(lambda: place.server.find("ann").bone == "", a)
+    a.sign_out()
+    assert not a.settings.tops
+
+
+def test_the_back_of_the_set_on_the_table(world, ready, tmp_path):  # noqa: F811
+    """Everyone sees that of whoever opened the room, if they may use it."""
+    from tenthousand.domino_table import DominoTable
+    from tests.test_domino_net import dominoes
+    place, _ = ready  # noqa: F811
+    folder_with(tmp_path / "skins", ["domino-hard"])
+    place.server.skins = S.Skins(tmp_path / "skins")
+    for key in ("ann", "bo"):
+        place.server.skins.wins.add(key, "domino", "hard")
+    apps = dominoes(world, place, ("Ann", "Bo"), 1, kind="draw")
+    assert [a.scene.bones.back for a in apps] == ["", ""]
+    until(lambda: apps[0].settings.tops, *apps)
+    apps[0].settings.put_on("bone", "domino-hard-bone")
+    apps[0].line.look(*apps[0].settings.look)
+    until(lambda: place.server.find("ann").bone, *apps)
+    assert place.room.extra == {"bone": ""}, "not in the middle of a game"
+    apps[0].line.say(t="stop")
+    until(lambda: all(getattr(a.scene, "where", "") == "room" for a in apps), *apps)
+    apps[0].line.say(t="start")
+    until(lambda: all(isinstance(a.scene, DominoTable) and a.scene.bones.back == "domino-hard-bone" for a in apps), *apps)
+    until(lambda: all(a.ui.skins.get("domino-hard-bone") for a in apps), *apps)

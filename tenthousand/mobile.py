@@ -99,6 +99,9 @@ class Screen(UI):
             self.put("G", float(x), float(y), float(radius * self.s), self.ink(color, 255 * strength))
 
     def picture(self, kind, skin, x, y, w, scale=1.0, turn=0.0, alpha=255):
+        if kind == "bone":
+            self.tile(None, domino_table.CLASSIC, x, y, w * scale, turn, alpha, back=skin)
+            return
         x, y = self.pt(x, y)
         self.put("I", float(x), float(y), float(w * self.s), f"{scale:.4f}", f"{turn:.2f}", int(alpha), kind, self.skins.big(skin) or "")
 
@@ -106,8 +109,8 @@ class Screen(UI):
         self.die(x, y, side, r, body, pips)
 
     def banner(self, key, r, name):
-        """The picture of a game; name is for whoever cannot see it."""
-        self.put("N", *self.area(r), float(14 * self.s), key, name)
+        """The picture of a game, the server's if it has one; name is for whoever cannot see it."""
+        self.put("N", *self.area(r), float(14 * self.s), key, name, self.skins.banner(key) or "")
 
     def wood(self):
         self.put("W")
@@ -138,18 +141,18 @@ class Screen(UI):
         self.put("C", float(x), float(y), float(w * self.s), f"{share:.3f}", -1 if card is None else card, int(dim),
                  card is None and self.skins.get(back) or "")
 
-    def bone(self, tile, paint, x, y, w, turn, alpha=255, shadow=False):
-        self.tile(tile, paint, x, y, w, turn, alpha, shadow)
+    def bone(self, tile, paint, x, y, w, turn, alpha=255, shadow=False, back=""):
+        self.tile(tile, paint, x, y, w, turn, alpha, shadow, back=back)
 
-    def tile(self, tile, paint, x, y, w, turn=0, alpha=255, shadow=False, share=1.0):
-        """A domino, or its back if tile is None. share: how much of its width shows while it turns over."""
-        ivory, pip, back = paint
-        body = back if tile is None else ivory
+    def tile(self, tile, paint, x, y, w, turn=0, alpha=255, shadow=False, share=1.0, back=""):
+        """A domino, or its back if tile is None, with the picture called back if there is one. share: how much of its width shows while it turns over."""
+        body, pip = paint[2] if tile is None else paint[0], paint[1]
+        art = tile is None and back and (self.skins.big if w * self.s > 180 else self.skins.get)(back) or ""
         edge, gold = domino_table.trim(body, tile is None)
         a, b = (-1, -1) if tile is None else D.TILES[tile]
         x, y = self.pt(x, y)
         self.put("M", float(x), float(y), float(w * self.s), f"{turn:.1f}", f"{share:.3f}", a, b, self.ink(body), self.ink(edge), self.ink(gold),
-                 self.ink(pip), self.ink([(p + q) / 2 for p, q in zip(body, pip)]), int(alpha), int(shadow))
+                 self.ink(pip), self.ink([(p + q) / 2 for p, q in zip(body, pip)]), int(alpha), int(shadow), art)
 
     def shadow(self, x, y, side, soft):
         x, y = self.pt(x, y)
@@ -565,8 +568,6 @@ class Home(home.Home):
             ui.text(f"v{VERSION}", 686, 80, "ui", 24, SOFT, "midright")
         for choice, r in self.tiles():
             ui.banner(choice.key, r, choice.name)
-            if not choice.go:
-                continue
             if ui.held and ui.over(r):
                 ui.box(r, BRASS, 14, alpha=60)
             if ui.clicked(r):
@@ -1593,6 +1594,9 @@ class DominoSetup(DominoOptions, PhonePicker, CardSetup, domino_table.DominoSetu
         sway = 5 * math.sin(self.turn * 1.4)
         self.show_bones((None, 262, y + 258, 82, -14 - sway), (D.TILES.index((5, 6)), 150, y + 276, 94, 8 + sway))
 
+    def more_paint(self, player, y):
+        self.choose_top((60, y + 978, 292, 84), 28)
+
     def draw_mine(self, y):
         self.show_bones((27, 618, y, 25, 0), (None, 652, y, 25, 0))
         if self.ui.button((400, y - 28, 190, 56), "Colors", size=25, ink=True):
@@ -1614,11 +1618,11 @@ def draw_domino_help(app):
 
 class Tiles:
     """Draws the tiles of one set."""
-    def __init__(self, ui, paint=domino_table.CLASSIC):
-        self.ui, self.paint = ui, paint
+    def __init__(self, ui, paint=domino_table.CLASSIC, back=""):
+        self.ui, self.paint, self.back = ui, paint, back
 
     def draw(self, tile, x, y, width, turn=0, face=1.0, alpha=255, shadow=True):
-        self.ui.tile(tile if face > .5 else None, self.paint, x, y, width, turn, alpha, shadow, 1 if face in (0, 1) else max(.03, abs(2 * face - 1)))
+        self.ui.tile(tile if face > .5 else None, self.paint, x, y, width, turn, alpha, shadow, 1 if face in (0, 1) else max(.03, abs(2 * face - 1)), self.back)
 
 
 class DominoTable(Cards, domino_table.DominoTable):

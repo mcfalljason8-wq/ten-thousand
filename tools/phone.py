@@ -146,13 +146,13 @@ class Platform:
                 screen.blit(img, img.get_rect(center=(x, y)))
             elif kind == "N":
                 x, y, w, h = (round(float(v)) for v in a[:4])
-                banner = pygame.image.load(str(ROOT / f"tenthousand/assets/banner-{a[5]}.jpg"))
+                banner = self.skins[a[7]] if a[7] else pygame.image.load(str(ROOT / f"tenthousand/assets/banner-{a[5]}.jpg"))
                 screen.blit(pygame.transform.smoothscale(banner, (w, h)), (x, y))
             elif kind == "M":
                 x, y, w, turn, share = map(float, a[:5])
                 ends, body, pip = (int(a[5]), int(a[6])), color(a[7])[:3], color(a[10])[:3]
                 back = ends[0] < 0
-                img = self.bones.make(None if back else TILES.index(ends), max(4, round(w)), body, pip, body)
+                img = self.bones.make(None if back else TILES.index(ends), max(4, round(w)), body, pip, body, self.skins[a[14]] if a[14] else None)
                 img = pygame.transform.rotozoom(pygame.transform.smoothscale(img, (max(1, round(img.get_width() * share)), img.get_height())), turn, 1)
                 img.set_alpha(int(a[12]))
                 screen.blit(img, img.get_rect(center=(x, y)))

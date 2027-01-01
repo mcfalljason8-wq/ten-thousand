@@ -285,8 +285,9 @@ public class GameView extends View {
             case "C":
                 cards.draw(c, a);
                 break;
-            case "N": {                 // the picture of a game: area, radius, which
-                Bitmap b = banners.get(a[6]);
+            case "N": {                 // the picture of a game: area, radius, which, its name, the server's picture if there is one
+                Bitmap b = a[8].isEmpty() ? null : dice.skins.get(a[8]);
+                if (b == null) b = banners.get(a[6]);
                 if (b == null) {
                     banners.put(a[6], b = picture("game/banner-" + a[6] + ".jpg"));
                     b.setHasMipMap(true);               // stays smooth when it is drawn smaller
@@ -350,7 +351,8 @@ public class GameView extends View {
     }
 
     /** M, middle x, y, width, turn against the clock, share of the width that shows while it turns over, its two
-     *  numbers or -1 for the back, colors of the body, edge, pin, pips and the line between the halves, alpha, shadow.
+     *  numbers or -1 for the back, colors of the body, edge, pin, pips and the line between the halves, alpha, shadow,
+     *  picture on the back.
      *  Like Bones in tenthousand/domino_table.py. */
     private void domino(Canvas c, String[] a) {
         float w = num(a[3]), share = num(a[5]), h = w / 2, r = w / 6, rim = Math.max(1, w / 22);
@@ -368,6 +370,25 @@ public class GameView extends View {
         }
         c.rotate(-num(a[4]));
         c.scale(share, 1);
+        Bitmap back = a[15].isEmpty() ? null : dice.skins.get(a[15]);
+        if (back != null) {
+            float x = h - rim, y = w - rim;
+            if (back != topOf) {
+                topOf = back;
+                top = new BitmapShader(back, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
+            Matrix fit = new Matrix();
+            fit.setScale(2 * x / back.getWidth(), 2 * y / back.getHeight());
+            fit.postTranslate(-x, -y);
+            top.setLocalMatrix(fit);
+            plate(c, h, w, r, 0xff1e1614, alpha);
+            banner.setShader(top);
+            banner.setAlpha(alpha);
+            c.drawRoundRect(-x, -y, x, y, r - rim / 2, r - rim / 2, banner);
+            banner.setAlpha(255);
+            c.restore();
+            return;
+        }
         plate(c, h, w, r, ink(a[9]), alpha);
         plate(c, h - rim, w - rim, r - rim / 2, ink(a[8]), alpha);
         if (a[6].equals("-1")) {
@@ -400,6 +421,8 @@ public class GameView extends View {
         c.restore();
     }
 
+    private Bitmap topOf;               // the picture on the back of the dominoes, and how it is painted
+    private BitmapShader top;
     private static final int[][] SPOTS = {{}, {4}, {0, 8}, {0, 4, 8}, {0, 2, 6, 8}, {0, 2, 4, 6, 8}, {0, 1, 2, 6, 7, 8}};
 
     private void plate(Canvas c, float halfWidth, float halfHeight, float r, int color, int alpha) {

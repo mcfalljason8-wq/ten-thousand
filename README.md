@@ -86,7 +86,8 @@ while it is running:
 The server can also hand out pictures for dice and for the back of cards, to everybody or to some. Put them in a folder `skins` beside
 the server, with a file `skins.json` that says who may use which. A picture is a PNG, 32 to 512 pixels
 wide. A square one is for dice, best with a transparent background; the pips are always drawn on top of it. One shaped like
-a card, 5 by 7, is for the back of cards:
+a card, 5 by 7, is for the back of cards,
+and one twice as high as wide for the back of dominoes:
 
     {"star": {"name": "Star", "picture": "star.png", "for": ["Ann", "Bob"]},
      "moon": {"name": "Moon", "picture": "moon.png", "for": "everybody"},
@@ -101,15 +102,21 @@ any empty margin, as they are shown small. They are never put on dice, and pictu
 picture needs an id of its own across both files. Without an avatar a plain die in one's own colors stands there.
 
 Sets of pictures can be won: one for each level of each game, for whoever beats the computer at that level once while signed
-in. `rewards.json`, in the same folder, names the pictures of each set. `cards` are for the back of cards, `dice` for dice
-and `face` stands next to a name; any of them may be missing, and each can have a large one as well:
+in. `rewards.json`, in the same folder, names the pictures of each set. `cards` are for the back of cards, `dice` for dice,
+`bone` for the back of dominoes, and `face` stands next to a name; any of them may be missing, and each can have a large one as well:
 
     {"rummy": {"easy": {"cards": "e-cards.png", "dice": "e.png", "face": "e-face.png", "dice-large": "e-large.webp"},
                "hard": {"cards": "h-cards.png"}}}
 
-The games are `dice` (that is 10,000), `rummy` and `holdem`, the levels `easy`, `medium` and `hard`. Who has won what is in
+The games are `dice` (that is 10,000), `rummy`, `holdem` and `domino`, the levels `easy`, `medium` and `hard`. Who has won what is in
 `wins.json` beside the server. Wins count as well while a set has no pictures yet: whoever won it gets them once they are there.
 Players see their sets under Rewards, on the first screen.
+
+A folder `banners` beside the server can have other pictures of the games for the first screen: WebP, PNG or JPEG, 16 by 9, 320 to
+2000 pixels wide and of 700 kB at most. The name of a file starts with that of the game, as in `Rummy Banner.webp`. With "Coming
+Soon" in the name, as in `Spades (Coming Soon) Banner.webp`, the game stays closed for everyone who is signed in, until that file
+is taken away. Then the newest other picture for the game is shown, or the one that is part of the game. Devices notice within
+seconds, and keep what they were told while they are not connected.
 
 Saving `skins.json`, `avatars.json` or `rewards.json` is enough for the server to read them again. Players choose a picture where they choose
 the colors of their dice, or next to their name before a game of Rummy, and everyone at the table sees it. They choose an

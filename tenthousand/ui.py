@@ -242,7 +242,7 @@ class UI:
         self.screen.blit(img, img.get_rect(center=self.pt(x, y)), special_flags=pygame.BLEND_RGB_ADD)
 
     def picture(self, kind, skin, x, y, w, scale=1.0, turn=0.0, alpha=255):
-        """The large picture skin with its middle at x, y: on its own, or as the back of a card. A picture
+        """The large picture skin with its middle at x, y: on its own, or as the back of a card or a domino. A picture
         that is not square takes as much room as one that is w wide and high."""
         art = self.skins.big(skin)
         key = kind, art, self.px(w)
@@ -253,6 +253,9 @@ class UI:
             if kind == "cards":
                 from .rummy_table import Art
                 img = Art(self).make(None, key[2], art)
+            elif kind == "bone":
+                from .domino_table import CLASSIC, Bones
+                img = Bones.make(None, key[2], *CLASSIC, art)
             else:
                 shape = art.get_width() / art.get_height()
                 wide = key[2] * min(1.12, max(.8, math.sqrt(shape)))
@@ -265,11 +268,11 @@ class UI:
 
     bones = None
 
-    def bone(self, tile, paint, x, y, w, turn, alpha=255, shadow=False):
-        """A domino, w wide, with its middle at x, y."""
+    def bone(self, tile, paint, x, y, w, turn, alpha=255, shadow=False, back=""):
+        """A domino, w wide, with its middle at x, y. back: the picture on its back, if it is that we see."""
         from .domino_table import Bones
         self.bones = self.bones or Bones(self)
-        self.bones.paint = paint
+        self.bones.paint, self.bones.back = paint, back
         self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1, alpha, shadow)
 
     def big_die(self, x, y, side, r, body, pips):

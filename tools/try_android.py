@@ -307,6 +307,19 @@ def press(*wanted):
     return False
 
 
+def leave_dominoes():
+    """From a game alone back to the first screen."""
+    if "Play again" not in screen()[1]:
+        if "Menu" not in screen()[1]:
+            adb("shell", "input", "keyevent", "4")
+        else:
+            tap("Menu")
+        tap("End game, change setup")
+    else:
+        tap("Change setup")
+    tap("Back")
+
+
 def picture_for(place, name):
     """Lets someone wear a picture on their dice: an arrow up, red at its left and blue at its right.
     The same one is on the back of their cards."""
@@ -320,6 +333,10 @@ def picture_for(place, name):
     card.fill((240, 200, 60))
     card.blit(s, (61, 4))
     pg.image.save(card, str(folder / "arrow-cards.png"))
+    bone = pg.Surface((200, 400))
+    bone.fill((60, 200, 240))
+    bone.blit(s, (36, 136))
+    pg.image.save(bone, str(folder / "arrow-bone.png"))
     pg.image.save(pg.transform.smoothscale(s, (700, 500)), str(folder / "arrow-large.png"))
     pg.image.save(pg.transform.smoothscale(card, (750, 1050)), str(folder / "arrow-cards-large.png"))
     (folder / "skins.json").write_text(json.dumps({skin: {"name": "Arrow", "picture": f"{skin}.png",
@@ -327,7 +344,8 @@ def picture_for(place, name):
                                                    for skin in ("arrow", "arrow-cards")}))
     (folder / "avatars.json").write_text(json.dumps({"arrow-face": {"name": "Arrow", "picture": "arrow.png", "for": [name]}}))
     (folder / "rewards.json").write_text(json.dumps({"holdem": {"hard": {
-        "cards": "arrow-cards.png", "dice": "arrow.png", "face": "arrow.png", "cards-large": "arrow-cards-large.png", "dice-large": "arrow-large.png"}}}))
+        "cards": "arrow-cards.png", "dice": "arrow.png", "face": "arrow.png", "cards-large": "arrow-cards-large.png", "dice-large": "arrow-large.png"}},
+        "domino": {"easy": {"cards": "arrow-cards.png", "dice": "arrow.png", "face": "arrow.png", "bone": "arrow-bone.png"}}}))
     place.server.skins = S.Skins(folder)
 
 
@@ -457,15 +475,7 @@ def main():
     shot("domino-shuffle")
     play_domino(50)
     shot("domino")
-    if "Play again" not in screen()[1]:
-        if "Menu" not in screen()[1]:
-            adb("shell", "input", "keyevent", "4")
-        else:
-            tap("Menu")
-        tap("End game, change setup")
-    else:
-        tap("Change setup")
-    tap("Back")
+    leave_dominoes()
 
     print("hold 'em alone", flush=True)
     tap("Texas Hold ’Em")
@@ -695,7 +705,30 @@ def main():
     shot("rewards")
     tap("Take off")
     wait(lambda seen: "Use all" in seen and place.server.find("zoe").look[2] == "", "it to be taken off")
+    place.loop.call_soon_threadsafe(lambda: place.server.win(place.server.find("zoe"), "domino", "easy"))
     tap("Back")
+    wait(lambda seen: "You won a new set!" in seen and "Put them on" in seen, "the set for Dominoes")
+    drawn("^M\t.*\tdomino-easy-bone", "the back of a domino in the show")
+    shot("won-dominoes")
+    tap("Put them on")
+    wait(lambda seen: place.server.find("zoe").bone == "domino-easy-bone", "it to be worn")
+    tap("Dominoes")
+    tap("Start game")
+    drawn("^M\t.*\tdomino-easy-bone", "the backs of the dominoes")
+    rest(6)
+    shot("domino-backs")
+    leave_dominoes()
+
+    print("a picture of a game from the server", flush=True)
+    folder = Path("pc-data/banners")
+    folder.mkdir(parents=True, exist_ok=True)
+    red = A.pygame.Surface((960, 540))
+    red.fill((200, 30, 30))
+    A.pygame.image.save(red, str(folder / "Rummy (Coming Soon).png"))
+    place.loop.call_soon_threadsafe(lambda: setattr(place.server, "banners", S.Banners(folder)))
+    place.loop.call_soon_threadsafe(lambda: place.server.banners.tell(place.server.find("zoe")))
+    drawn("^N\t.*\tbanner-rummy", "the server's picture of Rummy")
+    shot("banner")
     pc.close()
     PC.clear()
     update_itself(Path("newer/app-debug.apk").read_bytes())

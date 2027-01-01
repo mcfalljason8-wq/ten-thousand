@@ -23,11 +23,14 @@ from .rummy_match import read_rules as read_rummy
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
 GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em", "domino": "Dominoes"}      # older versions only know the first ones
-REWARDED = "dice", "rummy", "holdem"    # those with sets to win
+REWARDED = "dice", "rummy", "holdem", "domino"         # those with sets to win
 SETS = {f"{game}-{level}": (game, level) for game in REWARDED for level in LEVELS}         # what there is to win: one for each level of each game
-PARTS = "cards", "dice", "face"         # of a set: "holdem-easy-cards" is a picture like any other
-CAN = ["throw", "show", "sets"]     # what this version does beyond that: everyone throws their own die in the roll-off,
-                            # the players are introduced before a game, and it knows about sets
+PARTS = "cards", "dice", "face", "bone" # of a set: "holdem-easy-cards" is a picture like any other. bone: for the back of dominoes
+# The pictures of the games on the first screen that a server may have instead of ours: how the names of their files start
+BANNERS = {"dice": ("10000", "dice"), "rummy": ("rummy",), "holdem": ("texasholdem", "holdem"), "domino": ("domino",),
+           "spades": ("spades",), "war": ("war",)}
+CAN = ["throw", "show", "sets", "banners"]     # what this version does beyond that: everyone throws their own die in the roll-off,
+                            # the players are introduced before a game, and it knows about sets and banners
 AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
 PICTURE = 400_000       # bytes at most for a picture on dice or cards
 LARGE = 700_000         # and for the large one of it, which is shown before and after a game
@@ -58,16 +61,17 @@ def read_skin(value):
 
 
 def picture_for(data):
-    """What a picture is for: "dice" if it is square, "cards" if it has about the shape of a card, 5 by 7.
+    """What a picture is for: "dice" if it is square, "cards" if it has about the shape of a card, 5 by 7,
+    "bone" if it has that of a domino, twice as high as wide.
     None if we cannot use it. It has to be a PNG, 32 to 512 pixels wide."""
     w, h = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     if len(data) > PICTURE or data[:8] != b"\x89PNG\r\n\x1a\n" or not 32 <= w <= 512:
         return None
-    return "dice" if w == h else "cards" if 1.3 <= h / w <= 1.6 else None
+    return "dice" if w == h else "cards" if 1.3 <= h / w <= 1.6 else "bone" if 1.95 <= h / w <= 2.05 else None
 
 
 def size_of(data):
-    """(width, height) of a PNG or WebP picture, or None."""
+    """(width, height) of a PNG, WebP or JPEG picture, or None."""
     def number(at, size, order="little"):
         return int.from_bytes(data[at:at + size], order)
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -79,7 +83,19 @@ def size_of(data):
             return number(26, 2) & 0x3fff, number(28, 2) & 0x3fff
         if data[12:16] == b"VP8L":
             return 1 + (number(21, 4) & 0x3fff), 1 + (number(21, 4) >> 14 & 0x3fff)
+    if data[:2] == b"\xff\xd8":
+        at = 2
+        while at + 9 < len(data) and data[at] == 0xff:         # from one part to the next, until the one with the size
+            if 0xc0 <= data[at + 1] <= 0xcf and data[at + 1] not in (0xc4, 0xc8, 0xcc):
+                return number(at + 7, 2, "big"), number(at + 5, 2, "big")
+            at += 2 + number(at + 2, 2, "big")
     return None
+
+
+def read_banner(data):
+    """What identifies this picture of a game, or None if it is not one we can use: 16 by 9."""
+    w, h = size_of(data) or (0, 1)
+    return hashlib.sha256(data).hexdigest()[:16] if len(data) <= LARGE and 320 <= w <= 2000 and 1.7 <= w / h <= 1.86 else None
 
 
 def read_large(data):
@@ -173,8 +189,8 @@ class Online:
     CHAT = 50
     INVITED, NOTED = 120, 12                    # seconds an invitation and a note are shown
 
-    def __init__(self, server, user, body, pips, token="", password="", code=None, skin="", back="", face="", plays=tuple(GAMES)):
-        self.look_of, self.plays = (body, pips, skin, back, face), plays
+    def __init__(self, server, user, body, pips, token="", password="", code=None, skin="", back="", face="", plays=tuple(GAMES), bone=""):
+        self.look_of, self.plays = (body, pips, skin, back, face, bone), plays
         self.name, self.token = user, token
         self.hello = {**self.about_us, "user": user}
         self.hello.update({"token": token} if token else {"password": password})
@@ -187,9 +203,11 @@ class Online:
         self.tell("")
         self.games, self.can = {"dice"}, set()  # what the server knows, and what else it does
         self.sets = None                        # news about sets: (those there are, those we have won, those we have not been told about)
-        self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, for cards, next to our name)
+        self.skins = None                       # news about pictures: ({skin: (name, digest)}, ours for dice, for cards, next to our name, for dominoes)
         self.large = {}                         # those that also come large: {skin: digest}
         self.pictures = deque()                 # (skin, picture, whether it is the large one) that have arrived
+        self.banners = None                     # news about the pictures of the games: {game: [digest, whether it is still to come]}
+        self.prints = deque()                   # (game, its picture) that have arrived
         self.rooms, self.people = [], []        # the lobby: games to choose from, who is online
         self.hall_chat = deque(maxlen=self.CHAT)
         self.looks = {}                         # name -> (body, pips, avatar): what stands next to it
@@ -216,13 +234,14 @@ class Online:
 
     @property
     def about_us(self):
-        body, pips, skin, back, face = self.look_of
-        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "back": back, "face": face,
+        body, pips, skin, back, face, bone = self.look_of
+        return {"t": "hello", "p": PROTOCOL, "body": body, "pips": pips, "skin": skin, "back": back, "face": face, "bone": bone,
                 "games": list(self.plays), "can": CAN}
 
     def forget_room(self):
         self.room, self.players, self.rules = None, [], Rules()
         self.wearing, self.holding = [], []     # per seat: the picture on their dice, and on the back of their cards
+        self.bone = ""                          # the picture on the back of the dominoes on the table
         self.thrown = []                        # [seat, die] in the roll-off
         self.game, self.view, self.step = "dice", None, 0     # view: the cards, in Rummy
         self.you = self.owner = -1
@@ -365,13 +384,18 @@ class Online:
             self.sets = tuple([s for s in SETS if s in msg[which]] for which in ("there", "won", "news"))
         elif kind == "skins":
             skins = {read_skin(s): (read_text(name, 20), read_text(digest, 16)) 
-                     for s, (name, digest) in {**msg["skins"], **msg.get("backs", {}), **msg.get("faces", {})}.items()}
+                     for s, (name, digest) in {**msg["skins"], **msg.get("backs", {}), **msg.get("faces", {}), **msg.get("bones", {})}.items()}
             skins = {s: about for s, about in skins.items() if s and re.fullmatch("[0-9a-f]{16}", about[1])}
             self.large = {s: digest for s, digest in msg.get("large", {}).items()
                           if s in skins and re.fullmatch("[0-9a-f]{16}", str(digest))}
-            self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold", "show"))
+            self.skins = skins, *([s for s in map(read_skin, msg.get(ours, [])) if s in skins] for ours in ("wear", "hold", "show", "tops"))
         elif kind == "skin":
             self.pictures.append((read_skin(msg["id"]), base64.b64decode(msg["data"]), msg.get("large") is True))
+        elif kind == "banners":
+            self.banners = {key: [str(about[0]), about[1] is True] for key, about in msg["all"].items()
+                            if key in BANNERS and re.fullmatch("[0-9a-f]{16}", str(about[0]))}
+        elif kind == "banner":
+            self.prints.append((str(msg["id"]), base64.b64decode(msg["data"])))
         elif kind == "invite":
             self.invites = [i for i in self.invites if i["room"] != msg["room"]][-4:] + [{
                 "room": int(msg["room"]), "game": str(msg.get("game", "dice")), "by": read_name(msg["by"]),
@@ -446,6 +470,7 @@ class Online:
             self.players, self.you, self.owner = players, you, owner
             self.wearing = [read_skin(p[5]) if len(p) > 5 else "" for p in msg["players"]]
             self.holding = [read_skin(p[6]) if len(p) > 6 else "" for p in msg["players"]]
+            self.bone = read_skin(msg.get("bone"))
             self.thrown = [[int(seat), read_dice([face], 6, 1)[0]] for seat, face in msg.get("off", [])]
             self.game_no, self.room = int(msg["g"]), int(msg["room"])
         elif kind == "watchers":
@@ -501,13 +526,13 @@ class Online:
         self.invites = [i for i in self.invites if i["room"] != room]
         self.say(t="decline", room=room)
 
-    def look(self, body, pips, skin="", back="", face=""):
-        """The dice and cards we play with, and what stands next to our name, if they changed."""
-        now = tuple(body), tuple(pips), skin, back, face
+    def look(self, body, pips, skin="", back="", face="", bone=""):
+        """The dice, cards and dominoes we play with, and what stands next to our name, if they changed."""
+        now = tuple(body), tuple(pips), skin, back, face, bone
         if now != (tuple(self.look_of[0]), tuple(self.look_of[1]), *self.look_of[2:]):
             self.look_of = now
-            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin, "back": back, "face": face}
-            self.say(t="look", body=body, pips=pips, skin=skin, back=back, face=face)
+            self.hello = {**self.hello, "body": body, "pips": pips, "skin": skin, "back": back, "face": face, "bone": bone}
+            self.say(t="look", body=body, pips=pips, skin=skin, back=back, face=face, bone=bone)
 
     def leave(self):
         self.leaving = self.on

@@ -75,6 +75,8 @@ class Settings:
         self.skin = self.back = ""      # and the ones we do use
         self.show = []                  # our avatars: pictures for next to our name, and for nothing else
         self.face = ""                  # and the one we use, or "" for a plain die in our colors
+        self.tops, self.top = [], ""    # those for the back of our dominoes, and the one we use
+        self.banners = {}               # what the server has for the first screen: {game: [digest, whether it is still to come]}
         self.sets, self.won = [], []    # the sets there are pictures for, and those we have won
         self.owed = []                  # [account, set]: won, but the server does not know yet
         self.token = ""                 # keeps this device signed in; the password is not kept
@@ -122,8 +124,11 @@ class Settings:
             self.skin = pictures["on"] if pictures.get("on") in self.wear else ""
             self.back = pictures["back"] if pictures.get("back") in self.hold else ""
             self.face = pictures["face"] if pictures.get("face") in self.show else ""
+            self.tops = [s for s in pictures.get("tops", []) if s in self.skins]
+            self.top = pictures["top"] if pictures.get("top") in self.tops else ""
             self.sets, self.won = ([s for s in net.SETS if s in pictures.get(name, [])] for name in ("sets", "won"))
             self.owed = [[str(name), s] for name, s in pictures.get("owed", []) if s in net.SETS]
+            self.banners = {game: [str(digest), soon is True] for game, (digest, soon) in data.get("banners", {}).items() if game in net.BANNERS}
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass                        # first run or a damaged file: use the defaults
 
@@ -134,8 +139,9 @@ class Settings:
                 {"players": self.players, "rules": asdict(self.rules), "sound": self.sound,
                  "busts": self.busts, "rummy": self.rummy, "holdem": self.holdem, "domino": self.domino, "tiles": self.tiles[2:],
                  "skins": {"all": self.skins, "large": self.large, "wear": self.wear, "on": self.skin,
-                           "hold": self.hold, "back": self.back, "show": self.show, "face": self.face,
+                           "hold": self.hold, "back": self.back, "show": self.show, "face": self.face, "tops": self.tops, "top": self.top,
                            "sets": self.sets, "won": self.won, "owed": self.owed},
+                 "banners": self.banners,
                  "online": {"server": self.server, "code": self.code, "user": self.user, "token": self.token, "game": self.game}},
                 indent=1), "utf-8")
         except OSError:
@@ -178,11 +184,20 @@ class Settings:
     def face_name(self):
         return self.skins[self.face][0] if self.face else "none"
 
+    def next_top(self):
+        """Another picture for the back of our dominoes, or none."""
+        choices = ["", *self.tops]
+        self.top = choices[(choices.index(self.top) + 1) % len(choices)]
+
+    @property
+    def top_name(self):
+        return self.skins[self.top][0] if self.top else "plain"
+
     def pieces(self, s):
         """[(what for, picture)] of a set, as far as they have been made."""
         return [(use, f"{s}-{use}") for use in net.PARTS if f"{s}-{use}" in self.skins]
 
-    WORN = {"cards": "back", "dice": "skin", "face": "face"}        # what for -> where we keep which one we use
+    WORN = {"cards": "back", "dice": "skin", "face": "face", "bone": "top"}        # what for -> where we keep which one we use
 
     def wears(self, use, skin):
         return getattr(self, self.WORN[use]) == skin
@@ -192,8 +207,8 @@ class Settings:
 
     @property
     def look(self):
-        """What others see of us: the colors of our dice, the picture on them, on our cards and next to our name."""
-        return *self.me[2:], self.skin, self.back, self.face
+        """What others see of us: the colors of our dice, the picture on them, on our cards, next to our name and on our dominoes."""
+        return *self.me[2:], self.skin, self.back, self.face, self.top
 
     def set_rule(self, **change):
         self.rules = Rules(**{**asdict(self.rules), **change})
@@ -1725,8 +1740,8 @@ class App:
         self.hang_up()
         cfg = self.settings
         if password or cfg.token:
-            body, pips, skin, back, face = cfg.look
-            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, skin, back, face, self.PLAYS)
+            body, pips, skin, back, face, bone = cfg.look
+            self.line = net.Online(cfg.server, cfg.user.strip(), body, pips, "" if password else cfg.token, password, code, skin, back, face, self.PLAYS, bone)
 
     def hang_up(self):
         if self.line:

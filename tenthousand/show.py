@@ -286,7 +286,7 @@ class Versus(Stage):
 
 class Prize(Stage):
     """A set of pictures that was won lands, one piece after the other."""
-    USES = {"cards": "For the back of your cards", "dice": "For your dice", "face": "For next to your name"}
+    USES = {"cards": "For the back of your cards", "dice": "For your dice", "face": "For next to your name", "bone": "For the back of your dominoes"}
 
     def __init__(self, app, which, pieces):
         super().__init__(app, [])
@@ -311,9 +311,13 @@ class Prize(Stage):
         w, h, wide = self.page
         n = len(self.pieces)
         if wide:
-            return [(640 + (k - (n - 1) / 2) * 380, 400, 330, 600) for k in range(n)]
+            pitch, size = (380, 330) if n < 4 else (300, 270)
+            return [(640 + (k - (n - 1) / 2) * pitch, 400, size, 600) for k in range(n)]
         if n < 3:
             return [(w / 2 + (k - (n - 1) / 2) * 340, h * .45, 310, h * .45 + 230) for k in range(n)]
+        if n == 4:
+            size = min(320, (h - 660) / 2)
+            return [(x, y, size, y + size / 2 + 30) for y in (270 + size / 2, 360 + size * 1.5) for x in (190, 530)]
         size = min(400, (h - 660) / 2)
         top = 270 + size / 2
         return [(w / 2, top, size, top + size / 2 + 30)] + [(x, top + size + 90, min(size, 320), top + size * 1.5 + 100) for x in (190, 530)]
@@ -347,8 +351,8 @@ class Prize(Stage):
                 continue
             fall = min(1, t / .24)
             ui.glow(x, y, size * .8, self.color, .5 * fall)
-            wide_ = size * (.68 if use == "cards" else 1)
-            ui.picture("cards" if use == "cards" else "dice", skin, x, y + 5 * math.sin(self.t * 1.7 + at * 4) * (fall == 1), wide_,
+            wide_ = size * {"cards": .68, "bone": .5}.get(use, 1)
+            ui.picture(use if use in ("cards", "bone") else "dice", skin, x, y + 5 * math.sin(self.t * 1.7 + at * 4) * (fall == 1), wide_,
                        between(2.2, 1, fall * fall), (1 - fall) * 14 + 1.5 * math.sin(self.t * 1.3 + at * 5) * (fall == 1), int(255 * min(1, fall * 1.6)))
             ui.text(self.USES[use], x, below, "ui", 20 if wide else 26, CREAM, "center", int(255 * min(1, max(0, (t - .3) / .2))))
         ui.text("You can change them at any time under Rewards.", w / 2, 660 if wide else h - 166, "ui", 18 if wide else 26, SOFT, "center")
