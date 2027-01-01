@@ -152,9 +152,7 @@ def test_at_every_table(app, go):
     assert app.overlay == "emojis"
     tick(app, click=(950 + 60, 250 + 100))
     assert app.overlay is None and [now[2] for now in app.ui.emotes.now.values()] == [True]
-    for _ in range(30):
-        tick(app, dt=.05)
-    assert not app.ui.emotes.now
+    until(lambda: not app.ui.emotes.now, app)
     tick(app, click=(x + w / 2, y + h / 2))
     tick(app, keys=[pygame.K_ESCAPE])
     assert app.overlay is None
@@ -358,3 +356,23 @@ def test_a_damaged_list(tmp_path):
     (tmp_path / "gifts.json").write_text(json.dumps({"got": []}))
     with pytest.raises((KeyError, AttributeError)):
         Gifts(tmp_path / "gifts.json")
+
+
+def test_the_picture_keeps_up_with_the_sound(monkeypatch):
+    """A frame that takes long must not leave the pictures behind."""
+    from types import SimpleNamespace as Some
+
+    from tenthousand import emotes
+    now = [100.0]
+    monkeypatch.setattr(emotes.time, "monotonic", lambda: now[0])
+    about = E.About("Happy", "0" * 16, 64, 20, 60, 1, 0)
+    app = Some(ui=None, scene=Some(wire=None), line=None)
+    playing = emotes.Emotes(app, Some(all={"happy": about}))
+    playing.frames[about.digest], playing.ring = ["picture"], lambda key: None
+    playing.play("Ann", "happy", True)
+    now[0] += .5
+    playing.update(.05)                     # dt is never more than that
+    assert playing.at(about, playing.now["Ann"][1]) == 8
+    now[0] += .8
+    playing.update(.05)
+    assert not playing.now

@@ -54,6 +54,9 @@ class Platform:
         self.skins[name] = pygame.image.load(path)
         return True
 
+    def ready(self, path):
+        self.log.append(("ready", Path(path).name))
+
     def sound(self, path, volume):
         self.log.append(("sound", Path(path).name))
 

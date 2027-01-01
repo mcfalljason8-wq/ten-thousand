@@ -1,5 +1,6 @@
 """Emojis on the PC: playing them, in the chat and over the table, and choosing one."""
 import io
+import time
 
 import pygame
 
@@ -17,7 +18,7 @@ class Emotes:
     def __init__(self, app, emojis):
         self.app, self.ui, self.emojis = app, app.ui, emojis
         self.frames, self.sizes = {}, {}    # digest -> its pictures; (digest, number, width) -> one of them
-        self.now = {}                       # who -> [key, seconds, whether it is over the table]
+        self.now = {}                       # who -> [key, seconds, whether it is over the table, when it began]
         self.page, self.to = 0, "table"     # of the picker; and where what is chosen goes: "table", "room" or "hall"
 
     def __bool__(self):
@@ -56,7 +57,7 @@ class Emotes:
     @staticmethod
     def at(about, seconds):
         """Which of its pictures is seen."""
-        return about.frames // 3 if seconds is None else min(about.frames - 1, int(seconds * 1000 / about.ms))
+        return about.frames // 2 if seconds is None else min(about.frames - 1, int(seconds * 1000 / about.ms))
 
     def line(self, name, text, x, y, size):
         """A line of the chat that is an emoji, if it is one. y: its bottom. Returns how high it is, or 0."""
@@ -80,8 +81,8 @@ class Emotes:
     def play(self, name, key, large):
         if name in self.now or not self.load(key):     # one at a time from everyone
             return
-        self.now[name] = [key, 0.0, large]
         self.ring(key)
+        self.now[name] = [key, 0.0, large, time.monotonic()]
 
     def ring(self, key):
         self.app.sounds.play("emoji " + self.emojis.all[key].digest, .9)
@@ -104,12 +105,16 @@ class Emotes:
         line = self.app.scene.wire or self.app.line
         self.seen = set()
         for now in self.now.values():
-            now[1] += dt
+            now[1] = time.monotonic() - now[3]      # like its sound, which does not wait when a frame takes long
         self.now = {name: now for name, now in self.now.items() if now[0] in self.emojis.all and now[1] < self.length(now[0])}
         if line:
             self.emojis.keep_up(line)
             while line.emotes:
                 self.heard(*line.emotes.popleft())
+        # get them ready one at a time, before anybody uses one
+        new = next((key for key, about in self.emojis.all.items() if about.digest not in self.frames), None)
+        if new:
+            self.load(new)
 
     @property
     def me(self):
@@ -140,7 +145,7 @@ class Emotes:
         if not isinstance(scene, Playing):
             return
         names = list(getattr(scene.game, "names", ()))
-        for name, (key, t, large) in self.now.items():
+        for name, (key, t, large, _) in self.now.items():
             if not large:
                 continue
             x, y = scene.emote_at(names.index(name)) if name in names else self.MIDDLE

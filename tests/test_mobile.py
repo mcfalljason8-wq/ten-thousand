@@ -1,5 +1,6 @@
 """The phone version: its own screens by touch, and phones against PCs."""
 import random
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -535,7 +536,8 @@ def test_emojis_on_the_phone(world, place, tmp_path):
         assert phone.overlay == "emojis", go
         press(drawn()[-1])
         assert phone.overlay is None and max(float(a[2]) for a in drawn()) < 600
-        touch.go(3)
+        time.sleep(.3)                      # an emoji goes by the clock, like its sound
+        touch.go(1)
         large = max(drawn(), key=lambda a: float(a[2]))
         assert float(large[2]) > 400 and large[7] == f"emoji-{about.digest}"
         half = float(large[2]) / 2

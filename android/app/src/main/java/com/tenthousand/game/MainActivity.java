@@ -89,6 +89,12 @@ public class MainActivity extends Activity {
         pool = new SoundPool.Builder().setMaxStreams(16).setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+        pool.setOnLoadCompleteListener((p, id, status) -> {
+            synchronized (ready) {
+                String path = loading.remove(id);
+                if (path != null && status == 0) ready.put(path, id);
+            }
+        });
         try {
             for (String file : getAssets().list("game"))
                 if (file.endsWith(".wav"))
@@ -183,8 +189,26 @@ public class MainActivity extends Activity {
 
     private final Set<MediaPlayer> playing = new HashSet<>();       // until they are done
 
+    private final Map<Integer, String> loading = new HashMap<>();   // sounds that the server sent, by their number in the pool
+    private final Map<String, Integer> ready = new HashMap<>();     // those that can start at once
+
+    /** Get a short sound that the server sent ready. */
+    public void ready(String path) {
+        synchronized (ready) {
+            loading.put(pool.load(path, 1), path);
+        }
+    }
+
     /** Play a sound that the server sent, of any length. */
     public void sound(String path, double volume) {
+        Integer id;
+        synchronized (ready) {
+            id = ready.get(path);
+        }
+        if (id != null && pool.play(id, (float) volume, (float) volume, 1, 0, 1) != 0) {
+            if (BuildConfig.DEBUG) Log.d("TenThousand", "sound of " + path + ", at once");
+            return;
+        }
         MediaPlayer player = new MediaPlayer();
         playing.add(player);
         try {

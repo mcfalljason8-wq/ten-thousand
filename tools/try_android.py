@@ -811,7 +811,8 @@ def main():
     drawn("^E(\t[^\t]*){2}\t[2-9]\\d\\d", "it over the table")
     shot("emoji-large")
     rest(2)
-    assert "sound of " in adb("logcat", "-d", "-s", "TenThousand"), "it was not heard"
+    heard = adb("logcat", "-d", "-s", "TenThousand")
+    assert "sound of " in heard and ", at once" in heard, "it was not heard at once"
     adb("shell", "input", "keyevent", "4")
     tap("End game for everyone")
     tap("Leave")

@@ -209,7 +209,7 @@ class Emojis:
     def all(self):
         """{key: About} of those we could show now."""
         if self.ready is None:
-            self.ready = {**self.own.all, **{key: about for key, about in self.sent.items() if self.here(key)}}
+            self.ready = {**{key: about for key, about in self.sent.items() if self.here(key)}, **self.own.all}
         return self.ready
 
     @property
@@ -225,9 +225,9 @@ class Emojis:
 
     def read(self, key):
         """(pictures, sound) as bytes."""
-        if self.here(key):
-            return tuple(self.path(key, kind).read_bytes() for kind in KINDS)
-        return tuple(self.own.data[key][kind] for kind in KINDS)
+        if key in self.own.data:
+            return tuple(self.own.data[key][kind] for kind in KINDS)
+        return tuple(self.path(key, kind).read_bytes() for kind in KINDS)
 
     def keep_up(self, line):
         """Every frame while signed in: ask for what we do not have yet, one part after the other."""

@@ -224,12 +224,15 @@ class Emotes(emotes.Emotes):
     def load(self, key):
         about = self.emojis.all[key]
         if about.digest not in self.frames:
+            good = False
             try:
                 good = self.emojis.here(key) and self.app.platform.emoji(f"emoji-{about.digest}", str(self.emojis.path(key, "sheet")))
                 w, h = size_of(self.emojis.read(key)[0]) if good else (0, 0)
             except (OSError, KeyError, TypeError):
                 w = h = 0
             self.frames[about.digest] = (w // about.size, h // about.size) if w and h else None
+            if good and about.sound and self.length(key) <= 5:      # so that it starts at once; Android has no room for longer ones
+                self.app.platform.ready(str(self.emojis.path(key, "sound")))
         return self.frames[about.digest]
 
     def ring(self, key):
