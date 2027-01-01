@@ -124,6 +124,38 @@ def hello():
     save("hello", mix(1.9, [(0, bell(988, 1.2, 3.2)), (.34, bell(784, 1.5, 2.6)), (.68, bell(1175, 1.2, 3.4) * .5)]), 0.75)
 
 
+def bones(sec=2.5, circles=3.0, density=70, slide=.14, pitch=1.0, seed=28):
+    """Dominoes shuffled face down on a wooden table: many small knocks, tiles sliding, and the table humming
+    along, all of it swelling with every circle of the hand."""
+    own, s = np.random.default_rng(seed), t(sec)
+    hand = np.minimum(1, s / .18) * np.clip((sec - .25 - s) / .45, 0, 1) ** .7
+    push = hand * (.45 + .55 * np.sin(np.pi * circles * s / (sec - .3)) ** 2)
+    x = np.zeros(len(s))
+    for at in np.sort(own.uniform(0, sec - .12, int(density * sec * 1.6))):
+        force = push[int(at * SR)]
+        if own.random() > force:
+            continue
+        n, p = t(.05), pitch * own.uniform(.78, 1.28)
+        knock = sum(a * own.uniform(.5, 1.2) * np.sin(2 * np.pi * f * p * n + own.uniform(0, 6)) * np.exp(-n * d)
+                    for f, a, d in ((1450, .7, 260), (2380, .8, 340), (3900, .6, 460), (6200, .35, 600)))
+        knock += smooth(own.normal(size=len(n)), 4) * np.exp(-n * 700) * .7 + .5 * np.sin(2 * np.pi * 240 * p * n) * np.exp(-n * 90)
+        i = int(at * SR)
+        size = len(x[i:i + len(n)])
+        x[i:i + size] += (knock * force * min(3, own.lognormal(-.7, .6)))[:size]
+    air = own.normal(size=len(s))
+    grit = 1 + .5 * smooth(own.normal(size=len(s)), 900) * 30         # never quite even
+    x += slide * (smooth(air, 9) - smooth(air, 40)) * push * grit
+    x += slide * 2.2 * (smooth(air, 110) - smooth(air, 700)) * push
+    room = own.normal(size=int(SR * .16)) * np.exp(-t(.16) * 38)        # a little of the room around it
+    wet = np.fft.irfft(np.fft.rfft(x, 2 * len(x)) * np.fft.rfft(smooth(room, 5), 2 * len(x)))[:len(x)]
+    x = x + .1 * wet / np.abs(wet).max() * np.abs(x).max()
+    return np.tanh(x / (4.5 * np.sqrt((x ** 2).mean())))        # no single knock far above the rest
+
+
+def dominoes():
+    save("bones", bones(), .75)
+
+
 def sounds():
     for i in range(6):
         save(f"clack{i}", clack(rng.uniform(0.82, 1.2), rng.uniform(.5, .9)))
@@ -143,6 +175,7 @@ def sounds():
     show()
     poker()
     hello()
+    dominoes()
     win = [(0, 523), (.15, 659), (.3, 784), (.45, 1046), (.75, 784), (.9, 1046), (.9, 1318), (.9, 1568)]
     save("win", mix(2.6, [(at, bell(f, 1.7, 3)) for at, f in win]), 0.6)
 

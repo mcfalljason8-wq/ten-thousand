@@ -304,7 +304,7 @@ class DominoTable(CardTable):
     KEY = "domino"
     KEYS = "Space draws, knocks or plays, C counts your points"
     LAST = "Last hand"
-    MIX = 1.5                                       # seconds the tiles are shuffled
+    MIX = 2.2                                       # seconds the tiles are shuffled
 
     def __init__(self, app, names, target=100, kind="draw", level="easy", partners=False, muggins=False, rng=None):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
@@ -333,7 +333,7 @@ class DominoTable(CardTable):
         for k, tile in enumerate([*order, *game.yard]):
             self.sprites[tile].delay = self.MIX + .05 * k
         self.wait = self.MIX + .05 * 28 + .7
-        self.sounds.play("shake", .8)
+        self.sounds.play("bones")
         self.dealing = [self.MIX + .05 * k for k in range(len(order))]
         self.tell(f"{self.name(game.starter)} {'start' if game.starter == self.ME else 'starts'} with the {label(game.opener)}."
                   if not game.rules.fives else f"{self.name(game.starter)} {'have' if game.starter == self.ME else 'has'} the highest double.")
