@@ -283,6 +283,9 @@ public class GameView extends View {
             case "C":
                 cards.draw(c, a);
                 break;
+            case "M":
+                domino(c, a);
+                break;
             case "Y": {                 // any shape: color, corners
                 android.graphics.Path p = new android.graphics.Path();
                 p.moveTo(num(a[2]), num(a[3]));
@@ -325,6 +328,65 @@ public class GameView extends View {
             default:
                 throw new IllegalArgumentException("unknown command " + a[0]);
         }
+    }
+
+    /** M, middle x, y, width, turn against the clock, share of the width that shows while it turns over, its two
+     *  numbers or -1 for the back, colors of the body, edge, pin, pips and the line between the halves, alpha, shadow.
+     *  Like Bones in tenthousand/domino_table.py. */
+    private void domino(Canvas c, String[] a) {
+        float w = num(a[3]), share = num(a[5]), h = w / 2, r = w / 6, rim = Math.max(1, w / 22);
+        int alpha = Math.max(0, Math.min(255, Integer.parseInt(a[13])));
+        c.save();
+        c.translate(num(a[1]), num(a[2]));
+        if (a[14].equals("1")) {
+            c.save();
+            c.translate(w * .07f, w * .07f);
+            c.rotate(-num(a[4]));
+            fill.setColor(0x6e041212);
+            fill.setAlpha(110 * alpha / 255);
+            c.drawRoundRect(-h * share, -w, h * share, w, r, r, fill);
+            c.restore();
+        }
+        c.rotate(-num(a[4]));
+        c.scale(share, 1);
+        plate(c, h, w, r, ink(a[9]), alpha);
+        plate(c, h - rim, w - rim, r - rim / 2, ink(a[8]), alpha);
+        if (a[6].equals("-1")) {
+            float in = w / 7;
+            plate(c, h - in, w - in, r / 2, ink(a[10]), alpha);
+            plate(c, h - in - Math.max(1, w / 34), w - in - Math.max(1, w / 34), r / 2, ink(a[8]), alpha);
+            android.graphics.Path p = new android.graphics.Path();
+            p.moveTo(0, -.4f * w);
+            p.lineTo(.2f * w, 0);
+            p.lineTo(0, .4f * w);
+            p.lineTo(-.2f * w, 0);
+            p.close();
+            fill.setColor(ink(a[10]));
+            fill.setAlpha(alpha);
+            c.drawPath(p, fill);
+        } else {
+            fill.setColor(ink(a[12]));
+            fill.setAlpha(alpha);
+            float line = Math.max(1, w / 28) / 2;
+            c.drawRect(-.36f * w, -line, .36f * w, line, fill);
+            fill.setColor(ink(a[10]));
+            fill.setAlpha(alpha);
+            c.drawCircle(0, 0, w / 13, fill);
+            fill.setColor(ink(a[11]));
+            fill.setAlpha(alpha);
+            for (int half = 0; half < 2; half++)
+                for (int spot : SPOTS[Integer.parseInt(a[6 + half])])        // column and row, 0 to 2
+                    c.drawCircle((spot / 3 - 1) * .25f * w, (half - .5f + (spot % 3 - 1) * .25f) * w, w * .095f, fill);
+        }
+        c.restore();
+    }
+
+    private static final int[][] SPOTS = {{}, {4}, {0, 8}, {0, 4, 8}, {0, 2, 6, 8}, {0, 2, 4, 6, 8}, {0, 1, 2, 6, 7, 8}};
+
+    private void plate(Canvas c, float halfWidth, float halfHeight, float r, int color, int alpha) {
+        fill.setColor(color);
+        fill.setAlpha(alpha);
+        c.drawRoundRect(-halfWidth, -halfHeight, halfWidth, halfHeight, r, r, fill);
     }
 
     private void softShadow(Canvas c, float k) {

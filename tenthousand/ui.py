@@ -265,12 +265,12 @@ class UI:
 
     bones = None
 
-    def bone(self, tile, paint, x, y, w, turn, alpha):
+    def bone(self, tile, paint, x, y, w, turn, alpha=255, shadow=False):
         """A domino, w wide, with its middle at x, y."""
         from .domino_table import Bones
         self.bones = self.bones or Bones(self)
         self.bones.paint = paint
-        self.bones.draw(tile, x, y, w, turn, 1, alpha, False)
+        self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1, alpha, shadow)
 
     def big_die(self, x, y, side, r, body, pips):
         img = dice3d.render(r, self.px(side), body=body, pips=pips)

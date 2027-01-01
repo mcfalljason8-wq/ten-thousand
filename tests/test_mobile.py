@@ -6,10 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from tests import test_domino_net as DN
 from tests import test_net as N
 from tests import test_rummy_net as RN
 from tests.test_net import place, tick, until, world  # noqa: F401
 from tenthousand import app as A
+from tenthousand import domino as D
+from tenthousand import domino_ai as DA
+from tenthousand import domino_table as DT
 from tenthousand import holdem as H
 from tenthousand import holdem_match as HM
 from tenthousand import mobile as M
@@ -221,6 +225,154 @@ def test_rummy_by_touch(touch, size, computers):
         assert phone.settings.rummy["target"] == 75
     touch.go(1, "back")
     assert isinstance(phone.scene, M.Home)
+
+
+def domino_by_touch(touch, rng):
+    """One step of a person who plays with a finger: by tapping twice, by pulling, or with the button."""
+    s, g, ui = touch.phone.scene, touch.phone.scene.game, touch.phone.ui
+    move, before = DA.choose(g, rng, DA.HARD), len(g.yard)
+
+    def at(x, y):
+        return "{} {}".format(*ui.pt(x, y))
+
+    def press(x, y):
+        touch.go(1, f"down {at(x, y)}", dt=0)
+        touch.go(1, f"up\ntap {at(x, y)}", dt=0)
+    if not move:
+        spots = s.yard_spots()
+        if g.can_draw and rng.random() < .5:
+            press(*spots[rng.randrange(len(spots))][1:3])
+        else:
+            touch.tap("Take a tile" if g.can_draw else "Knock")
+        assert len(g.yard) < before or g.phase == D.OVER or g.current != 0
+        return
+    tile, side = move
+    x, y = next((x, y) for t, x, y, _ in s.hand_spots() if t == tile)
+    if rng.random() < .3:
+        touch.go(1, f"down {at(x, y)}", dt=0)
+        touch.go(1, f"move {at(x, y - 60)}", dt=0)
+        assert s.picked == tile and s.pulled
+        tx, ty = next((x, y) for k, x, y, *_ in s.targets() if k == side)
+        touch.go(1, f"move {at(tx, ty + 70)}", dt=0)
+        assert g.last != tile, "not before the finger is up"
+        touch.go(1, "up", dt=0)
+    else:
+        press(x, y)
+        assert s.picked == tile
+        targets = s.targets()
+        if len(targets) == 1 and rng.random() < .5:
+            touch.tap("Play it")
+        else:
+            press(*next((x, y) for k, x, y, *_ in targets if k == side))
+    assert g.last == tile and tile not in g.hands[0]
+
+
+@pytest.mark.parametrize("size, kind, computers, partners", [((1080, 2340), "All Fives", 3, True), ((720, 1280), "Cross", 4, False),
+                                                             ((1600, 2000), "Draw", 1, False), ((720, 1280), "Fives and Threes", 1, False)])
+def test_dominoes_by_touch(touch, size, kind, computers, partners):
+    touch.size, rng = size, random.Random(4)
+    phone = touch.phone
+    phone.settings.domino.update(computers=computers, partners=partners, target=60)
+    touch.go(1, "back")
+    touch.tap("Dominoes")
+    touch.tap(kind)
+    touch.tap("Hard")
+    touch.tap("Start game")
+    s = phone.scene
+    assert isinstance(s, M.DominoTable) and s.game.rules.name == kind and len(s.game.names) == computers + 1 and s.level is DA.HARD
+    for _ in range(30_000):
+        if s.mode == "over":
+            touch.go()
+            if s.game.winners:
+                break
+            touch.tap("Next hand")
+        elif s.mine:
+            domino_by_touch(touch, rng)
+        else:
+            touch.go()
+        if len(s.game.line) > 2:                    # nothing lies on top of something else
+            x, y, w, h = s.BOARD
+            assert all(x <= a <= x + w and y <= b <= y + h for a, b, _ in s.table[1].values())
+    assert s.game.winners
+    touch.tap("Play again")
+    assert isinstance(phone.scene, M.DominoTable) and phone.scene is not s
+    touch.tap("Scores")
+    touch.tap("Close")
+    touch.go(1, "back")
+    touch.tap("End game, change setup")
+    assert isinstance(phone.scene, M.DominoSetup)
+    touch.tap("150")
+    touch.tap("150")
+    if touch.platform.asked:
+        touch.go(1, "text 7x5")
+        assert phone.settings.domino["target"] == 75
+    touch.tap("Rules")
+    touch.tap("Back")
+    touch.tap("Colors")
+    touch.tap("Backs")
+    phone.scene.set_color((1, 2, 3))
+    touch.tap("Done")
+    assert A.Settings().tiles[4] == (1, 2, 3) and phone.overlay is None
+    touch.go(1, "back")
+    assert isinstance(phone.scene, M.Home)
+
+
+def test_many_tiles_still_fit_under_a_finger(touch):
+    phone = touch.phone
+    s = phone.scene = M.DominoTable(phone, ["Ann", "Ruby"], kind="draw", rng=random.Random(1))
+    for size in ((720, 1280), (1080, 2340)):
+        touch.size = size
+        touch.go()
+        for n in range(1, 25):
+            s.game.hands[0] = list(range(n))
+            spots = s.hand_spots()
+            assert len(spots) == n and all(w >= 42 for *_, w in spots)
+            for k, (_, x, y, w) in enumerate(spots):
+                assert w / 2 <= x <= 720 - w / 2 and phone.ui.H - 330 < y - w and y + w < phone.ui.H - 106
+                assert all(abs(x - x2) >= w or abs(y - y2) >= 2 * w for _, x2, y2, _ in spots[:k])
+
+
+@pytest.mark.parametrize("phone_runs", [True, False])
+def test_dominoes_phone_against_pc(world, place, monkeypatch, phone_runs):
+    monkeypatch.setattr(DN.DM, "PACE", dict.fromkeys(DN.DM.PACE, .01))
+    touch, kinds = Touch(), []
+
+    def make():
+        kinds.append(1)
+        app = touch.phone if (len(kinds) == 1) == phone_runs else world()
+        app.settings.game = "domino"
+        app.settings.domino.update(kind="fives", target=50, partners=True)
+        return app
+    apps = N.connect(None, place, ("Ann", "Bo"), Rules(), 2, make)
+    touch.go()
+    assert any(" and " in text for text in touch.labels()), "who plays with whom"
+    if phone_runs:
+        before = [p[0] for p in touch.phone.line.players]
+        touch.tap("Change partners")
+        until(lambda: [p[0] for p in touch.phone.line.players] != before, *apps)
+    apps[0].scene.wire.say(t="start")
+    until(lambda: all(isinstance(a.scene, DT.DominoTable) for a in apps), *apps)
+    assert isinstance(touch.phone.scene, M.DominoTable)
+    DN.play(apps, lambda: all(a.scene.mode == "over" and a.scene.game.winners for a in apps))
+    DN.same(apps, place)
+    assert apps[0].scene.game.rounds == apps[1].scene.game.rounds
+    touch.go(3)
+    touch.phone.close()
+
+
+def test_choosing_dominoes_in_the_lobby(world, place):
+    touch = Touch()
+    N.enter(touch.phone, place, "Ann")
+    until(lambda: touch.phone.scene.where == "hall", touch.phone)
+    touch.tap("New game")
+    touch.tap("Dominoes")
+    touch.tap("Cross")
+    touch.tap("Open game")
+    until(lambda: touch.phone.scene.where == "room", touch.phone)
+    assert place.room.rules.kind == "cross"
+    touch.tap("Rules")
+    touch.tap("Back")
+    touch.phone.close()
 
 
 @pytest.mark.parametrize("phone_runs", [True, False])

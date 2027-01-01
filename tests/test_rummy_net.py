@@ -404,7 +404,7 @@ def test_choosing_rummy_in_the_lobby(world, place):  # noqa: F811
     until(lambda: a.scene.others, a, b)
     tick(a, click=(526, 268))                   # Invite
     assert a.scene.where == "new" and a.scene.guest == "Bo"
-    tick(a, click=(330, 460))
+    tick(a, click=(330, 413))
     tick(a, click=(1100, 535))                  # hard
     tick(a, click=(1100, 746))
     until(lambda: b.overlay == "invite" and a.scene.where == "room", a, b)

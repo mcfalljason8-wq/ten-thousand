@@ -17,8 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tenthousand import app as A  # noqa: E402
 from tenthousand import holdem as H  # noqa: E402
 from tenthousand import holdem_table as HT  # noqa: E402
+from tenthousand import domino_table as DT  # noqa: E402
 from tenthousand import rummy_table as T  # noqa: E402
+from tenthousand.ui import BRASS  # noqa: E402
 from tenthousand import server as S  # noqa: E402
+from tests import test_domino_net as DN  # noqa: E402
 from tests import test_rummy_net as RN  # noqa: E402
 from tests.test_net import CODE, Place, act, enter, state, tick  # noqa: E402
 
@@ -40,6 +43,8 @@ def rest(seconds):
                 act(pc.scene)
             elif isinstance(pc.scene, T.RummyTable):
                 RN.act(pc)
+            elif isinstance(pc.scene, DT.DominoTable):
+                DN.act(pc, random)
             elif isinstance(pc.scene, HT.HoldemTable) and pc.scene.mine:
                 pc.scene.act(H.CALL if pc.scene.game.to_call else H.CHECK)
         time.sleep(.01)
@@ -238,6 +243,50 @@ def play_holdem(seconds, stop=lambda: False):
         rest(.4)
 
 
+def play_domino(seconds, stop=lambda: False):
+    """Tap a tile of mine, then its place; or take a tile, or knock."""
+    end, k, shots = time.monotonic() + seconds, 0, set()
+
+    def once(name):
+        if name not in shots:
+            shots.add(name)
+            shot(name)
+
+    def press_at(x, y):
+        adb("shell", "input", "tap", str(round(x)), str(round(y)))
+        rest(.4)
+    while time.monotonic() < end and not stop():
+        text = frame()
+        seen = screen(text)[1]
+        live = [t for t, (_, _, on) in seen.items() if on]
+        label = next((t for t in ("Play again", "Next hand", "Take a tile", "Knock", "Play it") if t in live), None)
+        if label == "Play again":
+            return
+        if label:
+            once({"Next hand": "domino-result", "Take a tile": "domino-drawing", "Play it": "domino-picked"}.get(label, "domino-knock"))
+            now = screen()[1]
+            if label in now:
+                press_at(*now[label][:2])
+            continue
+        lines = [line.split("\t") for line in text.split("\n")]
+        brass = "78%02x%02x%02x" % BRASS
+        places = [list(map(float, a[1:5])) for a in lines if a[0] == "B" and a[6] == brass]
+        if places:                              # a tile was picked that fits in more than one place
+            once("domino-places")
+            x, y, w, h = places[0]
+            press_at(x + w / 2, y + h / 2)
+            continue
+        tiles = [(float(a[1]), float(a[2]), float(a[3]), a[13]) for a in lines if a[0] == "M" and len(a) == 15 and a[6] != "-1"]
+        if tiles and any(t.startswith("Your turn") or t.startswith("You start") for t in seen):
+            low = max(y for _, y, _, _ in tiles)        # mine are the lowest; those that fit are not dim
+            mine = [(x, y) for x, y, w, alpha in tiles if y > low - 2 * w and alpha == "255"]
+            if mine:
+                k += 1
+                press_at(*mine[k % len(mine)])
+                continue
+        rest(.2)
+
+
 def between(seen, share):
     """A place on the slider: between − and +."""
     (x1, y1, _), (x2, y2, _) = seen["−"], seen["+"]
@@ -386,6 +435,33 @@ def main():
     if "Scores" in screen()[1]:
         adb("shell", "input", "keyevent", "4")
     tap("End game, change setup")
+    tap("Back")
+
+    print("dominoes alone", flush=True)
+    tap("Dominoes")
+    tap("Fives and Threes")
+    shot("domino-setup")
+    tap("Colors")
+    shot("domino-colors")
+    tap("Done")
+    tap("Rules")
+    shot("domino-rules")
+    tap("Back")
+    tap("Start game")
+    rest(2)
+    shot("domino-versus")
+    drawn("^M\t", "the tiles")
+    shot("domino-shuffle")
+    play_domino(50)
+    shot("domino")
+    if "Play again" not in screen()[1]:
+        if "Menu" not in screen()[1]:
+            adb("shell", "input", "keyevent", "4")
+        else:
+            tap("Menu")
+        tap("End game, change setup")
+    else:
+        tap("Change setup")
     tap("Back")
 
     print("hold 'em alone", flush=True)
@@ -559,6 +635,31 @@ def main():
     tap("Back")
     wait(lambda seen: "Sit down" in seen or "Start game" in seen, "the setup")
     pc.scene.quit_game()
+    pc.go_lobby()
+
+    print("dominoes against the PC", flush=True)
+    tap(next(t for t in screen()[1] if t.startswith(("Play online", "Chat: "))))
+    wait(lambda seen: pc.line.room is None and pc.scene.where == "hall", "the PC in the lobby")
+    tap("New game")
+    tap("Dominoes")
+    tap("Draw")
+    shot("choosing-domino")
+    tap("Open game")
+    wait(lambda seen: any(r["game"] == "domino" for r in pc.line.rooms), "the phone's game of Dominoes")
+    pc.line.join(next(r["room"] for r in pc.line.rooms if r["game"] == "domino"))
+    wait(lambda seen: "PC" in seen, "the PC in it")
+    tap("Start game")
+    wait(lambda seen: isinstance(pc.scene, DT.DominoTable), "Dominoes on the PC")
+    match = next(r for r in place.server.rooms.values() if r.game == "domino").match
+    play_domino(100, lambda: match.step > 14)
+    shot("domino-against-pc")
+    assert match.step > 14, match.step
+    print("domino moves", match.step, match.game.totals, flush=True)
+    adb("shell", "input", "keyevent", "4")
+    tap("End game for everyone")
+    tap("Leave")
+    tap("Back")
+    pc.line.leave()
     pc.go_lobby()
 
     print("looking on", flush=True)

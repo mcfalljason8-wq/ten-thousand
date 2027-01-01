@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT))
 import pygame  # noqa: E402
 
 from tenthousand import dice3d  # noqa: E402
+from tenthousand.domino import TILES  # noqa: E402
+from tenthousand.domino_table import Bones  # noqa: E402
 from tenthousand.rummy_table import Art  # noqa: E402
 
 FONTS = ROOT / "android/app/src/main/assets/fonts"
@@ -32,6 +34,7 @@ class Platform:
     def __init__(self):
         self.fonts, self.log = {}, []
         self.asked, self.skins = None, {}
+        self.bones = Bones(self)
         self.s, self.cards = 1, Art(self)       # which wants to know a scale and fonts
 
     def font(self, name, size):
@@ -140,6 +143,14 @@ class Platform:
                                     skin=self.skins[a[15]] if a[15] else None)
                 if a[14] == "1":
                     img.fill((150, 158, 160, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                screen.blit(img, img.get_rect(center=(x, y)))
+            elif kind == "M":
+                x, y, w, turn, share = map(float, a[:5])
+                ends, body, pip = (int(a[5]), int(a[6])), color(a[7])[:3], color(a[10])[:3]
+                back = ends[0] < 0
+                img = self.bones.make(None if back else TILES.index(ends), max(4, round(w)), body, pip, body)
+                img = pygame.transform.rotozoom(pygame.transform.smoothscale(img, (max(1, round(img.get_width() * share)), img.get_height())), turn, 1)
+                img.set_alpha(int(a[12]))
                 screen.blit(img, img.get_rect(center=(x, y)))
             elif kind == "S":
                 x, y, side, soft = map(float, a)

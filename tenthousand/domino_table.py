@@ -72,6 +72,14 @@ def about_rules(rules):
 
 
 # ---- the tiles ----------------------------------------------------------------------------
+def trim(body, back=False):
+    """The color of the edge, and of the pin and the pattern."""
+    edge = [int(c * (.55 if back else .78)) for c in body]
+    if max(body) < 70:                              # a dark tile needs a lighter edge to be seen
+        edge = [c + 50 for c in body]
+    return edge, GOLD if contrast(GOLD, body) > 1.7 else (48, 34, 20)
+
+
 class Bones:
     """Pictures of the tiles, upright, with the lower number at the top."""
     def __init__(self, ui, paint=CLASSIC):
@@ -95,10 +103,7 @@ class Bones:
         W = w * k
         s = pygame.Surface((W, 2 * W), pygame.SRCALPHA)
         r, body = W // 6, back if tile is None else ivory
-        edge = [int(c * (.55 if tile is None else .78)) for c in body]
-        if max(body) < 70:                          # a dark tile needs a lighter edge to be seen
-            edge = [c + 50 for c in body]
-        gold = GOLD if contrast(GOLD, body) > 1.7 else (48, 34, 20)
+        edge, gold = trim(body, tile is None)
         s.fill((*edge, 0))
         pygame.draw.rect(s, edge, (0, 0, W, 2 * W), border_radius=r)
         e = max(k // 2, W // 22)
@@ -203,7 +208,7 @@ def walk(pieces, start, way, side, low, high, long):
     return found
 
 
-def lay(line, up, down, middle, four, area):
+def lay(line, up, down, middle, four, area, sizes=SIZES):
     """Where every tile goes, for the largest size that fits: (size, {tile: (x, y, turn)}), from the middle of the area.
     middle: the place in the line that lies there. four: the arms keep to a quarter each instead of a half."""
     tile, _, right = line[middle]
@@ -212,7 +217,7 @@ def lay(line, up, down, middle, four, area):
             ([[t, b, a] for t, a, b in reversed(line[:middle])], (-1, 0), (0, -1)),
             (up, (0, -1), (1, 0)), (down, (0, 1), (-1, 0)))
     tried = None
-    for size in SIZES:
+    for size in sizes:
         w, h = area[0] / size / 2 - .15, area[1] / size / 2 - .15
         for long in (4, 2):
             found = [(tile, 0, 0, angle(tile, (1, 0), right), .5 if double else 1, 1 if double else .5)]
@@ -299,7 +304,6 @@ class DominoSetup(DominoOptions, Picker, RummySetup):
     LINE = "Match the ends, watch what the others cannot play, and get rid of your tiles."
     PAINT = (2, "Tiles"), (3, "Pips"), (4, "Backs")
     CLASSIC, painting = CLASSIC, "Your dominoes"
-    bones = None
 
     @property
     def most(self):
@@ -325,10 +329,8 @@ class DominoSetup(DominoOptions, Picker, RummySetup):
 
     def show_bones(self, *tiles):
         """[(tile or None for a back, x, y, width, turn)]"""
-        self.bones = self.bones or Bones(self.ui)
-        self.bones.paint = self.painted[2:]
         for tile, x, y, w, turn in tiles:
-            self.bones.draw(tile, x, y, w, turn, 0 if tile is None else 1)
+            self.ui.bone(tile, self.painted[2:], x, y, w, turn, 255, True)
 
     def show_painted(self, player):
         sway = 5 * math.sin(self.turn * 1.4)
@@ -366,13 +368,17 @@ class DominoTable(CardTable):
     KEYS = "Space draws, knocks or plays, C counts your points"
     LAST = "Last hand"
     MIX = 2.2                                       # seconds the tiles are shuffled
+    BONES = Bones
+    BOARD, SIZES, YARD, HAND = BOARD, SIZES, YARD, HAND
+    HELD, SMALL, BIG, SHUFFLED, DOWN = HELD, SMALL, BIG, 30, 42     # widths of tiles; how far down a plate they stand
+    NEAR = 0                                        # how close to its place one always may click
 
     def __init__(self, app, names, target=100, kind="draw", level="easy", partners=False, muggins=False, rng=None):
         self.app, self.ui, self.sounds = app, app.ui, app.sounds
         pygame.key.set_repeat()
         self.rng = rng or random.Random()
         self.game = D.Dominoes(names, target, kind, partners, muggins, self.rng)
-        self.level, self.bones = ai.LEVELS[level], Bones(self.ui, app.settings.tiles[2:])
+        self.level, self.bones = ai.LEVELS[level], self.BONES(self.ui, app.settings.tiles[2:])
         self.people, self.bots = [self.ME], len(names) > 1
         self.broken = 0                             # records of the whole game
         self.new_hand()
@@ -383,7 +389,7 @@ class DominoTable(CardTable):
         t = cls.__new__(cls)
         t.app, t.ui, t.sounds, t.wire, t.ME = app, app.ui, app.sounds, wire, wire.you
         pygame.key.set_repeat()
-        t.rng, t.level, t.bones, t.broken = random.Random(), ai.LEVELS[wire.rules.level], Bones(t.ui, wire.rules.colors), 0
+        t.rng, t.level, t.bones, t.broken = random.Random(), ai.LEVELS[wire.rules.level], cls.BONES(t.ui, wire.rules.colors), 0
         t.people = [] if wire.watching else [i for i, p in enumerate(wire.players) if not p[1]]     # nothing for my record book if I only watch
         t.bots = any(p[1] for p in wire.players)
         t.game = Seen([p[0] for p in wire.players], wire.rules, None if wire.watching else wire.you)
@@ -403,10 +409,10 @@ class DominoTable(CardTable):
         self.mode, self.picked, self.drag = "play", None, None      # the tile I picked, and where I hold it
         self.news, self.toast, self.callers, self.floats, self.did = [], None, [], [], {}
         self.key = self.where = None                # the line as it was laid last, and where it went
-        x, y, w, h = BOARD
+        x, y, w, h = self.BOARD
         mid, spread = (x + w / 2, y + h / 2 + 10), random.Random(self.rng.random())
         self.heap = [(spread.uniform(.25, 1), spread.uniform(0, 2 * math.pi), spread.uniform(-1.6, 1.6)) for _ in range(28)]
-        self.sprites = {t: Bone(*mid, 30) for t in (*range(28), *game.yard, *(t for hand in game.hands for t in hand))}
+        self.sprites = {t: Bone(*mid, self.SHUFFLED) for t in (*range(28), *game.yard, *(t for hand in game.hands for t in hand))}
         self.age = 0.0
         self.shake()
         for bone in self.sprites.values():
@@ -422,14 +428,14 @@ class DominoTable(CardTable):
 
     def shake(self):
         """The tiles face down, going round under a flat hand."""
-        x, y, w, h = BOARD
+        x, y, w, h = self.BOARD
         game = self.game
         for tile, (r, a, spin) in zip((*game.yard, *(t for hand in game.hands for t in hand)), self.heap):
             bone = self.sprites[tile]
             if bone.delay > 0 or not self.age:
                 a += self.age * 2.6 * (1.4 - r) * min(1, max(0, self.MIX - self.age) * 2 + .1)
-                bone.x, bone.y = x + w / 2 + math.cos(a) * r * 250, y + h / 2 + 10 + math.sin(a) * r * 150
-                bone.turn, bone.w, bone.face = math.degrees(spin * (1 + min(self.age, self.MIX))), 30, 0
+                bone.x, bone.y = x + w / 2 + math.cos(a) * r * w * .28, y + h / 2 + 10 + math.sin(a) * r * h * .35
+                bone.turn, bone.w, bone.face = math.degrees(spin * (1 + min(self.age, self.MIX))), self.SHUFFLED, 0
 
     # -- little helpers --
     @property
@@ -453,7 +459,7 @@ class DominoTable(CardTable):
     def seat(self, p):
         """The middle of a player's place."""
         if p == self.ME:
-            return HAND[0] + HAND[2] / 2, 600
+            return self.HAND[0] + self.HAND[2] / 2, 600
         x, y, w, h = self.plates()[p]
         return x + w / 2, y + h / 2
 
@@ -572,7 +578,7 @@ class DominoTable(CardTable):
         for tile, before in was.items():            # turned over: it goes on from where it was
             self.sprites[tile] = self.sprites.pop(before, None) or self.sprites[tile]
         for tile in (*game.yard, *(t for hand in game.hands for t in hand)):
-            self.sprites.setdefault(tile, Bone(YARD[0], YARD[1] + SMALL, SMALL))
+            self.sprites.setdefault(tile, Bone(self.YARD[0], self.YARD[1] + self.SMALL, self.SMALL))
         if do == "play":
             self.played(who, event["tile"], int(event["points"]))
         elif do == "draw":
@@ -688,9 +694,13 @@ class DominoTable(CardTable):
         middle = g.at(g.spinner) if four else g.root
         g.line, g.up, g.down, g.root, g.spinner = keep
         if not line:
-            return SIZES[0], {}
-        size, found = lay(line, up, down, middle, four, BOARD[2:])
-        x, y = BOARD[0] + BOARD[2] / 2, BOARD[1] + BOARD[3] / 2
+            return self.SIZES[0], {}
+        left, top, w, h = self.BOARD
+        x, y = left + w / 2, top + h / 2
+        if h > w:                                   # a tall table: the line runs down instead of to the right
+            size, found = lay(line, up, down, middle, four, (h, w), self.SIZES)
+            return size, {t: (x - b, y + a, (turn - 90) % 360) for t, (a, b, turn) in found.items()}
+        size, found = lay(line, up, down, middle, four, (w, h), self.SIZES)
         return size, {t: (x + a, y + b, turn) for t, (a, b, turn) in found.items()}
 
     @property
@@ -715,14 +725,14 @@ class DominoTable(CardTable):
     def hand_spots(self):
         """[(tile, x, y, width)] of mine, with their middle."""
         hand = sorted(self.game.hands[self.ME], key=lambda t: D.TILES[t]) if self.ME >= 0 else []
-        step = min(BIG + 12, HAND[2] / max(1, len(hand)))
-        w = min(BIG, step * .92)
-        x = HAND[0] + HAND[2] / 2 - step * (len(hand) - 1) / 2
-        return [(t, x + step * i, HAND[1] - (12 if t == self.picked else 0), w) for i, t in enumerate(hand)]
+        step = min(self.BIG + 12, self.HAND[2] / max(1, len(hand)))
+        w = min(self.BIG, step * .92)
+        x = self.HAND[0] + self.HAND[2] / 2 - step * (len(hand) - 1) / 2
+        return [(t, x + step * i, self.HAND[1] - (12 if t == self.picked else 0), w) for i, t in enumerate(hand)]
 
     def yard_spots(self):
         step = 26
-        return [(t, YARD[0] + SMALL / 2 + step * i, YARD[1] + SMALL, SMALL) for i, t in enumerate(self.game.yard)]
+        return [(t, self.YARD[0] + self.SMALL / 2 + step * i, self.YARD[1] + self.SMALL, self.SMALL) for i, t in enumerate(self.game.yard)]
 
     def place(self):
         """Give every tile its goal."""
@@ -731,9 +741,9 @@ class DominoTable(CardTable):
             self.sprites[t].goal = x, y, w, 0, 0
         for p, (x, y, w, h) in self.plates().items():
             hand = sorted(game.hands[p]) if over else game.hands[p]
-            step = min(HELD + 4, (w - 24) / max(1, len(hand)))
+            step = min(self.HELD + 4, (w - 24) / max(1, len(hand)))
             for i, t in enumerate(hand):
-                self.sprites[t].goal = x + 12 + HELD / 2 + step * i, y + 42, HELD, 0, int(over)
+                self.sprites[t].goal = x + 12 + self.HELD / 2 + step * i, y + self.DOWN, self.HELD, 0, int(over)
         for t, x, y, w in self.hand_spots():
             self.sprites[t].goal = x, y, w, 0, 1
         size, where = self.table
@@ -772,11 +782,11 @@ class DominoTable(CardTable):
                 ui.text(ui.fit(note, "ui", 14, r[2] - 40 - ui.width(name, "bold", 16)), r[0] + 20 + ui.width(name, "bold", 16), r[1] + 15, "ui", 14, PALE)
             ui.text(f"{len(game.hands[p])}", r[0] + r[2] - 12, r[1] + 14, "bold", 16, PALE, "midright")
         if game.yard and self.age > self.MIX:
-            x = YARD[0] + 26 * len(game.yard) + 10
+            x = self.YARD[0] + 26 * len(game.yard) + 10
             left = len(game.yard) - game.rules.leave
-            ui.text("sleeping" if not game.rules.draws else "boneyard" if left > 0 else "the last two stay", x, YARD[1] + SMALL, "ui", 15, PALE)
+            ui.text("sleeping" if not game.rules.draws else "boneyard" if left > 0 else "the last two stay", x, self.YARD[1] + self.SMALL, "ui", 15, PALE)
         if game.rules.fives and not game.muggins and game.line:
-            ui.text(f"The ends add up to {game.count}", FELT[0] + FELT[2] - 18, YARD[1] + SMALL, "bold", 17, BRASS if game.points_for(game.count) else PALE, "midright")
+            ui.text(f"The ends add up to {game.count}", FELT[0] + FELT[2] - 18, self.YARD[1] + self.SMALL, "bold", 17, BRASS if game.points_for(game.count) else PALE, "midright")
         self.draw_tiles()
         self.draw_pad()
         for text, x, y, age, color in self.floats:
@@ -814,7 +824,7 @@ class DominoTable(CardTable):
         """The place a click or a dragged tile means."""
         x, y = self.ui.mouse
         best = min(targets, key=lambda t: math.hypot(t[1] - x, t[2] - y), default=None)
-        return best if best and math.hypot(best[1] - x, best[2] - y) < (90 if self.drag is not None else 1.1 * best[4]) else None
+        return best if best and math.hypot(best[1] - x, best[2] - y) < (90 if self.drag is not None else max(self.NEAR, 1.1 * best[4])) else None
 
     def draw_pad(self):
         ui, game = self.ui, self.game

@@ -7,7 +7,6 @@ from collections import namedtuple
 import pygame
 
 from . import VERSION, dice3d
-from .domino_table import Bones
 from .holdem_table import draw_chips
 from .rummy_table import Art
 from .ui import BRASS, CREAM, FADED, INK, SOFT, UI
@@ -33,7 +32,6 @@ class Home:
         self.app, self.ui = app, app.ui
         self.pictures = {}
         self.art = Art(self.ui) if type(self.ui) is UI else None
-        self.bones = Bones(self.ui) if self.art else None
 
     def update(self, dt):
         pass
@@ -141,6 +139,5 @@ class Home:
         draw_chips(self.ui, x + size * .92, y + size * .5, 4490, size * .36, 2)
 
     def draw_domino(self, x, y, size):
-        self.bones.paint = self.app.settings.tiles[2:]
         for tile, at, down, turn in ((27, -.62, .05, 14), (23, .02, -.04, -4), (12, .66, .06, -20)):
-            self.bones.draw(tile, x + at * size, y + down * size, size * .5, turn)
+            self.ui.bone(tile, self.app.settings.tiles[2:], x + at * size, y + down * size, size * .5, turn, 255, True)
