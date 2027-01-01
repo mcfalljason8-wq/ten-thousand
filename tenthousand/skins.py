@@ -1,5 +1,7 @@
 """Pictures on dice, on the back of cards and dominoes, next to names and of the games themselves. The server says who may use which ones and hands them out; this device
 keeps them, so that they also work without a connection. None of them are part of the game itself."""
+import time
+
 from .net import SETS, read_banner, read_large, read_picture
 
 
@@ -99,7 +101,9 @@ class Skins:
             cfg.owed = [[name, s] for name, s in cfg.owed if name != line.name or s not in cfg.won]
             cfg.save()
             for name, s in cfg.owed:            # won while there was no connection
-                if name == line.name:
+                # A server that does not know this set yet answers with the same again, so not at once.
+                if name == line.name and time.monotonic() - self.asked.get("claim " + s, -99) > 30:
+                    self.asked["claim " + s] = time.monotonic()
                     self.claim(line, s)
         if line.skins is not None:
             skins, wear, hold, show, tops = line.skins

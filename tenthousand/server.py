@@ -61,7 +61,7 @@ WORDS = ("amber apple birch bread brook cedar cherry cloud clover coral daisy em
 log = logging.getLogger("tenthousand")
 
 
-SHORT = {"dice": "10,000", "rummy": "Rummy", "holdem": "Hold ’Em", "domino": "Dominoes"}
+SHORT = {"dice": "10,000", "rummy": "Rummy", "holdem": "Hold ’Em", "domino": "Dominoes", "spades": "Spades"}
 
 
 def clean(text, limit):

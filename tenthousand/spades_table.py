@@ -287,6 +287,8 @@ class SpadesTable(CardTable):
         self.record("s_close", ours - theirs, me, f"{ours:,} to {theirs:,}")
         self.record("s_quick", len(game.rounds), me, rest)
         if self.bots:
+            if not self.wire:                       # online the server notices
+                self.app.beat("spades", self.level.name.lower())
             self.record("s_level", list(ai.LEVELS.values()).index(self.level) + 1, me, rest)
 
     # -- time --

@@ -1,16 +1,16 @@
 """The sets that can be won: for each game and level a picture for the back of cards, one for dice and one for next
-to one's name, and in Dominoes one for the back of the tiles. The server keeps who has won what (wins.py).
+to one's name, and in Dominoes and Spades one for the back of the tiles. The server keeps who has won what (wins.py).
 
 Drawn with what the PC (ui.UI) and the phone (mobile.Screen) can do alike, like show.py."""
 import pygame
 
 from .domino_match import CLASSIC
-from .net import PARTS, REWARDED, SETS
+from .net import PARTS, REWARDED, SETS, WITH_BONE
 from .rules import LEVELS
 from .show import METAL
 from .ui import BRASS, FELT_DARK, SOFT
 
-NAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Hold ’Em", "domino": "Dominoes"}
+NAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Hold ’Em", "domino": "Dominoes", "spades": "Spades"}
 MARK = dict(zip(LEVELS, (METAL[3], METAL[2], METAL[1])))        # bronze, silver and gold
 PALE = (158, 196, 188)
 
@@ -38,7 +38,7 @@ class Rewards:
         if self.tall:
             h = min(330, (self.tall - 400) / 3)
             return [(f"{self.game}-{level}", (20, 260 + (h + 10) * k, 680, h)) for k, level in enumerate(LEVELS)]
-        return [(f"{game}-{level}", (58 + 293 * i, 184 + 178 * k, 285, 168)) for i, game in enumerate(REWARDED) for k, level in enumerate(LEVELS)]
+        return [(f"{game}-{level}", (58 + 234.5 * i, 184 + 178 * k, 226, 168)) for i, game in enumerate(REWARDED) for k, level in enumerate(LEVELS)]
 
     @property
     def hint(self):
@@ -55,14 +55,14 @@ class Rewards:
             for k, line in enumerate(ui.wrap(self.hint, "ui", 25, 650)[:2]):
                 ui.text(line, 36, 122 + 32 * k, "ui", 25, SOFT)
             for k, (game, name) in enumerate(NAMES.items()):
-                if ui.button((20 + 171.5 * k, 184, 165.5, 64), name, primary=self.game == game, size=26):
+                if ui.button((20 + 137.5 * k, 184, 130, 64), name, primary=self.game == game, size=23):
                     self.game = game
         else:
             ui.screen.blit(self.app.backdrop("wood"), (0, 0))
             ui.text("Rewards", 58, 62, "display", 56)
             ui.text(self.hint, 60, 108, "ui", 19, SOFT)
             for k, name in enumerate(NAMES.values()):
-                ui.text(name, 200.5 + 293 * k, 154, "display", 28, anchor="center")
+                ui.text(name, 171 + 234.5 * k, 154, "display", 28, anchor="center")
         for s, r in self.cells:
             self.draw_set(s, r)
         if ui.button((20, tall - 104, 680, 84) if tall else (58, 734, 160, 48), "Back", size=32 if tall else 18, key=(pygame.K_ESCAPE,)):
@@ -85,11 +85,11 @@ class Rewards:
                     cfg.put_on(use, "" if on else skin)
                 self.changed()
         else:
-            text = "Won! Its pictures come soon" if won else "coming soon" if cfg.sets and not there else f"beat {'an' if level == 'easy' else 'a'} {level} computer"
-            ui.text(ui.fit(text, "ui", size * .95, w * .72), x + w - size * .8, top, "ui", size * .95, PALE if won else SOFT, "midright")
+            text = ("Won! Its pictures come soon" if big else "won, pictures soon") if won else "coming soon" if cfg.sets and not there else f"beat {'an' if level == 'easy' else 'a'} {level} computer" if big else "not won yet"
+            ui.text(ui.fit(text, "ui", size * .95, w - size * 2.2 - ui.width(level.title(), "bold", size * 1.1)), x + w - size * .8, top, "ui", size * .95, PALE if won else SOFT, "midright")
         above = size * 2.6
         room = h - above - 10
-        parts = [use for use in PARTS if use != "bone" or SETS[s][0] == "domino" or use in dict(pieces)]
+        parts = [use for use in PARTS if use != "bone" or SETS[s][0] in WITH_BONE or use in dict(pieces)]
         pitch = w * .96 / len(parts)
         for k, use in enumerate(parts):
             cx, cy = x + w * .02 + pitch * (k + .5), y + above + room / 2

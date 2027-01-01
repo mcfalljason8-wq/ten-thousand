@@ -23,8 +23,9 @@ from .rummy_match import read_rules as read_rummy
 PROTOCOL = 2            # raise when the messages or the scoring change; players must match the server
 MAX_PLAYERS = 6
 GAMES = {"dice": "10,000", "rummy": "Rummy", "holdem": "Texas Hold ’Em", "domino": "Dominoes"}      # older versions only know the first ones
-REWARDED = "dice", "rummy", "holdem", "domino"         # those with sets to win
+REWARDED = "dice", "rummy", "holdem", "domino", "spades"         # those with sets to win
 SETS = {f"{game}-{level}": (game, level) for game in REWARDED for level in LEVELS}         # what there is to win: one for each level of each game
+WITH_BONE = "domino", "spades"           # those whose sets all have a back for dominoes
 PARTS = "cards", "dice", "face", "bone" # of a set: "holdem-easy-cards" is a picture like any other. bone: for the back of dominoes
 # The pictures of the games on the first screen that a server may have instead of ours: how the names of their files start
 BANNERS = {"dice": ("10000", "dice"), "rummy": ("rummy",), "holdem": ("texasholdem", "holdem"), "domino": ("domino",),

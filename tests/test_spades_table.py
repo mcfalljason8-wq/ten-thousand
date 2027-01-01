@@ -209,6 +209,35 @@ def test_my_last_card_plays_itself(app):
     assert s.game.trick[-1] == (0, c("AD"))
 
 
+@pytest.mark.parametrize("winner", (0, 1))
+def test_winning_a_set(app, winner):
+    app.settings.token, app.settings.user = "x", "Ann"
+    s = table(app, level="medium")
+    g = s.game
+    g.phase, g.bids, g.won, g.totals = S.PLAY, [4, 3, 3, 3], [4, 3, 3, 3] if winner == 0 else [2, 4, 3, 4], [460, 200] if winner == 0 else [0, 460]
+    g.count()
+    s.ended()
+    assert g.winner == winner and app.settings.owed == ([["Ann", "spades-medium"]] if winner == 0 else [])
+
+
+def test_an_older_server_is_not_asked_over_and_over(app):
+    class Line:
+        name, can, sets, skins, pictures, banners, prints, purse, looks = "Ann", ["sets"], None, None, [], None, [], None, {}
+        bone, tops, wearing, holding, said = "", [], [], [], []
+
+        def say(self, **msg):
+            self.said.append(msg)
+    line, cfg = Line(), app.settings
+    cfg.owed = [["Ann", "spades-easy"]]
+    for _ in range(5):                                      # it answers each time without having it
+        line.sets = [], [], []
+        app.ui.skins.keep_up(line)
+    assert line.said == [{"t": "beat", "game": "spades", "level": "easy"}] and cfg.owed
+    line.sets = [], ["spades-easy"], []
+    app.ui.skins.keep_up(line)
+    assert not cfg.owed
+
+
 def test_closed_by_the_server_but_not_in_a_trial(app, monkeypatch):
     app.settings.banners["spades"] = ["x", True]
     spades = next(x for x in home.CHOICES if x.key == "spades")

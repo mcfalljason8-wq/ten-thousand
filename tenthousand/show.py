@@ -292,7 +292,7 @@ class Prize(Stage):
         super().__init__(app, [])
         self.set, self.pieces = which, pieces
         game, self.level = SETS[which]
-        self.title = GAMES[game]
+        self.title = GAMES.get(game, game.title())
         self.cue(0, lambda: self.sounds.play("drums", .8))
         self.at = [.9 + .55 * k for k in range(len(pieces))]
         for k, at in enumerate(self.at):
