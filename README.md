@@ -115,7 +115,7 @@ The games are `dice` (that is 10,000), `rummy`, `holdem` and `domino`, the level
 Players see their sets under Rewards, on the first screen.
 
 A folder `banners` beside the server can have other pictures of the games for the first screen: WebP, PNG or JPEG, 16 by 9, 320 to
-2000 pixels wide and of 700 kB at most. The name of a file starts with that of the game, as in `Rummy Banner.webp`. With "Coming
+2000 pixels wide and of 700 kB at most; the one of DreadKin is 3 by 1. The name of a file starts with that of the game, as in `Rummy Banner.webp`. With "Coming
 Soon" in the name, as in `Spades (Coming Soon) Banner.webp`, the game stays closed for everyone who is signed in, until that file
 is taken away. Then the newest other picture for the game is shown, or the one that is part of the game. Devices notice within
 seconds, and keep what they were told while they are not connected.

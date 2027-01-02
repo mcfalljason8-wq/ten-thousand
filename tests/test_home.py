@@ -5,6 +5,7 @@ import pytest
 from tenthousand import app as A
 from tenthousand import home
 from tenthousand import mobile as M
+from tenthousand import net
 from tenthousand import domino_table as DT
 from tenthousand import spades_table as ST
 from tenthousand import holdem_table as HT
@@ -68,9 +69,12 @@ def test_sound_window_and_quit(app):
     assert not app.running
 
 
+@pytest.mark.parametrize("wide", [False, True])
 @pytest.mark.parametrize("n", range(1, 7))
-def test_room_for_more_games(app, touch, monkeypatch, n):  # noqa: F811
+def test_room_for_more_games(app, touch, monkeypatch, n, wide):  # noqa: F811
     more = [home.CHOICES[i % 2]._replace(name=f"Game {i}") for i in range(n)]
+    if wide:
+        more[-1] = home.CHOICES[-1]
     monkeypatch.setattr(home, "CHOICES", more)
     app._backdrops.clear()
     tick(app)
@@ -82,12 +86,13 @@ def test_room_for_more_games(app, touch, monkeypatch, n):  # noqa: F811
             rects = [pygame.Rect(*map(round, r)) for _, r in tiles]
             assert len(rects) == n and all(r.right <= right + 1 and r.bottom <= bottom + 1 and r.h > 100 for r in rects)
             assert all(r.collidelist(rects[:i]) < 0 for i, r in enumerate(rects))
+            assert all(abs(r.w / r.h - (3 if wide and r is rects[-1] else home.SHAPE)) < .04 for r in rects), "nothing is squeezed"
 
 
 def test_by_finger(touch):  # noqa: F811
     phone = touch.phone
     phone.go_home()
-    touch.tap("War")
+    touch.tap("DreadKin")
     assert isinstance(phone.scene, M.Home), "coming soon"
     touch.tap("10,000")
     assert isinstance(phone.scene, M.Setup)
@@ -109,4 +114,4 @@ def test_by_finger(touch):  # noqa: F811
 def test_every_banner_is_there():
     for choice in home.CHOICES:
         art = pygame.image.load(str(home.ASSETS / f"banner-{choice.key}.jpg"))
-        assert abs(art.get_width() / art.get_height() - home.SHAPE) < .01
+        assert abs(art.get_width() / art.get_height() - net.WIDE.get(choice.key, home.SHAPE)) < .01

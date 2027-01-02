@@ -1,6 +1,6 @@
 """The first screen: every game there is, and the way to the others online.
 
-Another game needs a line in CHOICES, a picture assets/banner-<key>.jpg, 16 by 9, and an App.go_... for
+Another game needs a line in CHOICES, a picture assets/banner-<key>.jpg, 16 by 9 or as net.WIDE says, and an App.go_... for
 its own setup screen. Without one it is still to come. The server may have other pictures (skins.py), and may say
 that a game is still to come."""
 from collections import namedtuple
@@ -8,6 +8,7 @@ from collections import namedtuple
 import pygame
 
 from . import VERSION
+from .net import WIDE
 from .ui import ASSETS, BRASS, FADED, INK, SOFT
 
 Choice = namedtuple("Choice", "key name line go")
@@ -15,7 +16,7 @@ CHOICES = (Choice("dice", "10,000", "Six dice. Push your luck.", "go_setup"),
            Choice("rummy", "Rummy", "Lay down runs. Dig into the path.", "go_rummy"),
            Choice("holdem", "Texas Hold ’Em", "Two cards, five to share. All in?", "go_holdem"),
            Choice("domino", "Dominoes", "Match the ends. Count the fives.", "go_domino"),
-           Choice("spades", "Spades", "Bid, and take what you bid.", "go_spades"), Choice("war", "War", "Coming soon", ""))
+           Choice("spades", "Spades", "Bid, and take what you bid.", "go_spades"), Choice("dreadkin", "DreadKin", "Coming soon", ""))
 SHAPE = 16 / 9
 TRIAL = not VERSION[-1].isdigit()         # a copy for trying things out: also what the server still keeps closed
 
@@ -61,17 +62,28 @@ class Home:
         getattr(self.app, choice.go)()
 
     def spread(self, across, left, top, width, height, gap):
-        """(choice, where its tile is): rows of as many as across, as large as fits, in the middle of that area."""
-        n = len(self.choices)
-        rows = -(-n // across)
-        h = min((width - gap * (across - 1)) / across / SHAPE, (height - gap * (rows - 1)) / rows)
-        w = h * SHAPE
-        top += (height - rows * h - (rows - 1) * gap) / 2
-        for i, choice in enumerate(self.choices):
-            row, k = divmod(i, across)
-            here = min(across, n - row * across)        # the last row may be shorter
-            x = left + (width - here * w - (here - 1) * gap) / 2 + k * (w + gap)
-            yield choice, (x, top + row * (h + gap), w, h)
+        """(choice, where its tile is): rows of as many as across, as large as fits, in the middle of that area.
+        A wide one fills what is left of its row, or has one of its own if there are only two across."""
+        rows = [[]]
+        for choice in self.choices:
+            if len(rows[-1]) == across or rows[-1] and across < 3 and choice.key in WIDE:
+                rows.append([])
+            rows[-1].append(choice)
+        full, high = (width - gap * (across - 1)) / across / SHAPE, []
+        for row in rows:                                # the last one may be shorter
+            fits = (width - gap * (len(row) - 1)) / sum(WIDE.get(c.key, SHAPE) for c in row)
+            high.append(fits if any(c.key in WIDE for c in row) else min(full, fits))
+        room = height - gap * (len(rows) - 1)
+        shrink = min(1, room / sum(high))
+        top += (room - sum(high) * shrink) / 2
+        for row, h in zip(rows, high):
+            h *= shrink
+            wide = [h * WIDE.get(c.key, SHAPE) for c in row]
+            x = left + (width - sum(wide) - gap * (len(row) - 1)) / 2
+            for choice, w in zip(row, wide):
+                yield choice, (x, top, w, h)
+                x += w + gap
+            top += h + gap
 
     def tiles(self):
         n = len(self.choices)

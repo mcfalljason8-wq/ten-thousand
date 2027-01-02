@@ -77,7 +77,7 @@ class Skins:
             cfg.save()
         while line.prints:
             game, data = line.prints.popleft()
-            if game in cfg.banners and read_banner(data) == cfg.banners[game][0]:
+            if game in cfg.banners and read_banner(data, game) == cfg.banners[game][0]:
                 self.keep(self.banner_path(game), data)
         for game, (digest, _) in cfg.banners.items():
             if "banners" in line.can and self.asked.get("banner " + game) != (line, digest) and not self.banner_path(game).exists():

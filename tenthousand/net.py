@@ -31,7 +31,8 @@ WITH_BONE = "domino", "spades"           # those whose sets all have a back for 
 PARTS = "cards", "dice", "face", "bone" # of a set: "holdem-easy-cards" is a picture like any other. bone: for the back of dominoes
 # The pictures of the games on the first screen that a server may have instead of ours: how the names of their files start
 BANNERS = {"dice": ("10000", "dice"), "rummy": ("rummy",), "holdem": ("texasholdem", "holdem"), "domino": ("domino",),
-           "spades": ("spades",), "war": ("war",)}
+           "spades": ("spades",), "dreadkin": ("dreadkin",)}
+WIDE = {"dreadkin": 3}   # those whose pictures are not 16 by 9, but this many times as wide as high
 CAN = ["throw", "show", "sets", "banners", "emojis", "gifts", "earn"]     # what this version does beyond that: everyone throws their own die in the roll-off,
                             # the players are introduced before a game, and it knows about sets and banners
 AGAIN = 60                  # seconds someone has to have been gone before we are told that they are here again
@@ -95,10 +96,11 @@ def size_of(data):
     return None
 
 
-def read_banner(data):
-    """What identifies this picture of a game, or None if it is not one we can use: 16 by 9."""
+def read_banner(data, game=""):
+    """What identifies this picture of a game, or None if it is not one we can use: 16 by 9, or as wide as WIDE says."""
     w, h = size_of(data) or (0, 1)
-    return hashlib.sha256(data).hexdigest()[:16] if len(data) <= LARGE and 320 <= w <= 2000 and 1.7 <= w / h <= 1.86 else None
+    fits = len(data) <= LARGE and 320 <= w <= 2000 and abs(w / h / WIDE.get(game, 16 / 9) - 1) <= .045
+    return hashlib.sha256(data).hexdigest()[:16] if fits else None
 
 
 def read_large(data):

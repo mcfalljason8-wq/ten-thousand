@@ -45,15 +45,19 @@ def test_the_folder(tmp_path):
     put(folder, "Texas Hold'em Banner.jpg", banner((9, 9, 9)), 100)
     put(folder, "Texas Hold'em Banner 2.jpg", banner((80, 9, 9)), 200)
     put(folder, "Chess Banner.jpg", banner(), 100)
-    put(folder, "War Banner.jpg", b"half of it", 100)
+    put(folder, "DreadKin Banner.jpg", b"half of it", 100)
     put(folder, "notes.txt", b"x", 100)
     assert banners.look() and not banners.look()
     assert {k: soon for k, (_, soon, _) in banners.all.items()} == {"spades": True, "dice": False, "holdem": False}
     assert banners.all["holdem"][2] == banner((80, 9, 9)), "the newest"
     (folder / "Spades (Coming Soon) Banner.jpg").unlink()
     assert banners.look() and banners.all["spades"][1:] == (False, banner((1, 2, 3)))
-    put(folder, "War Banner.jpg", banner(), 101)
-    assert banners.look() and "war" in banners.all
+    put(folder, "DreadKin Banner.jpg", banner(), 101)
+    assert not banners.look(), "that one is wider"
+    put(folder, "DreadKin Banner.jpg", banner(size=(960, 320)), 102)
+    assert banners.look() and "dreadkin" in banners.all
+    put(folder, "Rummy Banner.jpg", banner(size=(960, 320)), 102)
+    assert not banners.look(), "and only that one"
 
 
 def test_who_is_told(tmp_path):
@@ -61,15 +65,15 @@ def test_who_is_told(tmp_path):
     server = S.Server(CODE, Clock(), random.Random(5), banners=tmp_path / "banners")
     old, ann = Guest(server, "Old"), Guest(server, "Ann")
     ann.person.can.add("banners")
-    put(tmp_path / "banners", "War (coming soon).jpg", banner(), 100)
+    put(tmp_path / "banners", "DreadKin (coming soon).jpg", banner(size=(960, 320)), 100)
     server.check_skins()
     assert old.last("banners") is None
-    assert {k: soon for k, (_, soon) in ann.last("banners")["all"].items()} == {"rummy": False, "war": True}
+    assert {k: soon for k, (_, soon) in ann.last("banners")["all"].items()} == {"rummy": False, "dreadkin": True}
     for wrong in ("x", None, [], {}):
         ann.say(t="banner", id=wrong)
     assert ann.last("banner") is None
-    ann.say(t="banner", id="war")
-    assert ann.last("banner")["id"] == "war"
+    ann.say(t="banner", id="dreadkin")
+    assert ann.last("banner")["id"] == "dreadkin"
 
 
 @pytest.mark.parametrize("phone", [False, True])
@@ -95,8 +99,8 @@ def test_on_the_first_screen(world, place, tmp_path, monkeypatch, phone):  # noq
         x, y, w, h = next(r for c, r in a.scene.tiles() if c.key == game)
         tick(a, click=(x + w / 2, y + h / 2))
 
-    choose("war")
-    assert a.notice[0] == "War is coming soon" and isinstance(a.scene, A.Home), "it does not exist yet"
+    choose("dreadkin")
+    assert a.notice[0] == "DreadKin is coming soon" and isinstance(a.scene, A.Home), "it does not exist yet"
     ours = shown("rummy")
     enter(a, place, "Ann")
     until(lambda: a.line and a.line.on, a)
@@ -108,6 +112,11 @@ def test_on_the_first_screen(world, place, tmp_path, monkeypatch, phone):  # noq
     choose("rummy")
     assert isinstance(a.scene, A.Home) and "Rummy is coming soon" in a.notice[0]
     assert A.Settings().banners["rummy"][1] is True
+    wide = banner((0, 250, 0), (960, 320))
+    put(folder, "DreadKin (Coming Soon) Banner.jpg", wide, 100)
+    until(lambda: a.ui.skins.banner("dreadkin"), a)
+    assert shown("dreadkin") == ("banner-dreadkin" if phone else (0, 4, 0)) and a.settings.banners["dreadkin"] == [net.read_banner(wide, "dreadkin"), True]
+    (folder / "DreadKin (Coming Soon) Banner.jpg").unlink()
     # Another picture, and then it goes live
     put(folder, "Rummy (Coming Soon).png", banner((0, 0, 250), kind="png"), 200)
     until(lambda: a.ui.skins.banner("rummy") and a.settings.banners["rummy"][0] == net.read_banner(banner((0, 0, 250), kind="png")), a)

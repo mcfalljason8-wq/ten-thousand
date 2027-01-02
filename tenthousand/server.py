@@ -193,11 +193,11 @@ class Banners:
                 log.warning("%s could not be read yet: %s", path.name, e)
                 self.seen = []
                 continue
-            if not key or not read_banner(data):
+            if not key or not read_banner(data, key):
                 log.error("%s is not a banner we can use: its name has to start with that of a game, and it has to be a WebP, PNG or "
-                          "JPEG, 16 by 9, 320 to 2000 pixels wide, of 700 kB at most", path.name)
+                          "JPEG, 16 by 9 (DreadKin: 3 by 1), 320 to 2000 pixels wide, of 700 kB at most", path.name)
             elif key not in found:
-                found[key] = read_banner(data), "comingsoon" in name, data
+                found[key] = read_banner(data, key), "comingsoon" in name, data
         if found == self.all:
             return False
         self.all = found
